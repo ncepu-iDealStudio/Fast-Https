@@ -1,4 +1,4 @@
-# Windows 的 NSIS 安装包不在本文件里：它由 build/package.ps1 在 goreleaser 结束后
+﻿# Windows 的 NSIS 安装包不在本文件里：它由 build/package.ps1 在 goreleaser 结束后
 # 调用 makensis 生成（需要 NSIS 3.x）。只跑 goreleaser 会得到 zip / tar.gz 与
 # 主程序、桌面端的 deb / rpm / apk，不会出现 setup.exe。
 version: 2
@@ -74,13 +74,26 @@ builds:
     binary: fast-https-monitor
     main: ./monitor
 
-  - id: monitor-windows
+  # Windows 的 zip 是「一个架构一个包」，这里必须按架构拆开：若同一个
+  # build 同时产出 amd64 与 arm64，`windows-amd64` 归档在 amd64 下能拿到
+  # 两份二进制、在 arm64 下只拿得到一份，goreleaser 会以
+  # `invalid archive: ... different count of binaries for each platform` 拒绝。
+  - id: monitor-windows-amd64
     env:
       - CGO_ENABLED=0
     goos:
       - windows
     goarch:
       - amd64
+    binary: fast-https-monitor
+    main: ./monitor
+
+  - id: monitor-windows-arm64
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+    goarch:
       - arm64
     binary: fast-https-monitor
     main: ./monitor
@@ -99,6 +112,7 @@ builds:
     ldflags:
       - "-s -w"
 
+<<<<<<< HEAD
   # 独立 Agent：路径由 -config 给出，不需要 rpm tag。
   - id: agent-unix
     env:
@@ -155,6 +169,11 @@ builds:
       - purego
     ldflags:
       - "-s -w"
+=======
+  # 桌面管理端当前只发布 Windows 版（NSIS 安装包 + 自绘向导）。
+  # Linux 桌面端不在计划内，这里不构建 desktop 的 linux 产物，也不打
+  # deb/rpm/apk 桌面包——需要图形管理时用 Windows 端连同一份服务。
+>>>>>>> develop
 
 archives:
   - id: unix
@@ -177,6 +196,7 @@ archives:
       - config/conf.d/default.json
       - config/fast-https.json
       - config/mime.json
+      - config/monitor.json
       - docs/usage.html
       - httpdoc/root/favicon.ico
       - httpdoc/root/index.html
@@ -186,8 +206,12 @@ archives:
   - id: windows-amd64
     ids:
       - windows-amd64
+<<<<<<< HEAD
       - monitor-windows
       - agent-windows
+=======
+      - monitor-windows-amd64
+>>>>>>> develop
     formats: [zip]
     name_template: >-
       {{ .ProjectName }}_
@@ -203,6 +227,7 @@ archives:
       - config/conf.d/default.json
       - config/fast-https.json
       - config/mime.json
+      - config/monitor.json
       - docs/usage.html
       - httpdoc/root/favicon.ico
       - httpdoc/root/index.html
@@ -212,8 +237,12 @@ archives:
   - id: windows-arm64
     ids:
       - windows-arm64
+<<<<<<< HEAD
       - monitor-windows
       - agent-windows
+=======
+      - monitor-windows-arm64
+>>>>>>> develop
     formats: [zip]
     name_template: >-
       {{ .ProjectName }}_
@@ -229,6 +258,7 @@ archives:
       - config/conf.d/default.json
       - config/fast-https.json
       - config/mime.json
+      - config/monitor.json
       - docs/usage.html
       - httpdoc/root/favicon.ico
       - httpdoc/root/index.html
@@ -352,6 +382,7 @@ nfpms:
   # 桌面管理端：GTK4 / WebKitGTK 6.0 的包名在 deb、rpm、apk 里各不相同，
   # 所以按格式拆成三条，避免 rpm/apk 因为 Debian 包名找不到依赖而装不上。
   # 三种格式共用同一份二进制、图标与 .desktop，只有依赖名与格式字段不同。
+<<<<<<< HEAD
   - id: desktop-deb
     ids:
       - desktop-linux
@@ -667,11 +698,13 @@ nfpms:
       preremove: build/packaging/linux/preremove.sh
       postremove: build/packaging/linux/postremove.sh
 
+=======
+>>>>>>> develop
 checksum:
   name_template: checksums.txt
 
 snapshot:
-  version_template: "1.6.1"
+  version_template: "1.7.0"
 
 changelog:
   sort: asc

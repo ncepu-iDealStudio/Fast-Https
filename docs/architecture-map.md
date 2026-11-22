@@ -56,7 +56,7 @@
 | `management/agentview` | 只读 Agent 的 `agent.db`。不启动 Agent。没有库或没有心跳时 `agent status` 为 `unknown`，30 秒内的心跳为 `online` | `agent status` / `agent tasks` / `agent approvals` |
 | `agent` | 独立运维进程：尾读 `events.jsonl`，采集只读上下文，写规则诊断与待审批。不执行配置、reload、摘除或续期 | 独立可执行程序，尚未打进安装包；Server 不依赖它 |
 | `monitor` | 独立 Monitor 进程：周期读本机 `GET /runtime`，把原始快照追加到 `snapshots.jsonl`；`rules.go` 里的确定性规则（不可达/恢复、进程重启、5xx 比例、端口探测与疑似卡死，后两条可关）写事件到 `events.jsonl`，并原子更新 `status.json`；事件与快照按单文件上限自轮转 | 独立可执行程序，随 deb/rpm/apk 与归档发布，有独立的 systemd 单元；Server 不依赖它 |
-| `desktop/` | Wails v3 桌面管理端，独立 Go module | 独立可执行程序 |
+| `desktop/` | Wails v3 桌面管理端，独立 Go module；CLI 的图形前端，数据与操作全部转交 `fast-https <cmd> --json` | 独立可执行程序 |
 | `tests`、`tests/client_test`、`tests/unit_test/...`、`tests/arch` | 根测试入口、子进程 E2E、集中式单测、分层约束 | 测试专用 |
 
 ## 3. 请求 handler 注册机制
@@ -104,7 +104,7 @@
 | 产物/环境 | 当前入口与构建方式 |
 | --- | --- |
 | 主服务器本地构建 | 仓库根 package：`go build .`；主入口文件为 `fast-https.go` |
-| Docker | `build/Dockerfile` 使用 Go 1.27 Alpine，在 `/app` 执行 `go build -o fast-https .`；运行镜像复制配置、MIME 和默认静态文件 |
+| Docker | `build/docker/alpine.Dockerfile` 使用 `golang:1.27-alpine` 多阶段构建，以 `-tags=rpm` 编译主程序与 Monitor；运行镜像按 FHS 安装到 `/etc/fast-https`、`/usr/share/fast-https`、`/var/log/fast-https` 等，与 deb/rpm/apk 一致 |
 | GoReleaser | `build/goreleaser.yaml` 的主程序 `main` 为 `./fast-https.go`，构建 Linux/Darwin amd64/arm64 和 Windows amd64 |
 | 桌面端 | 独立 module `./desktop`，由 Wails v3 构建 |
 | RPM | `build/spec` 文件执行 `go build -tags=rpm .`，按 FHS 安装：配置到 `%{_sysconfdir}/fast-https`、站点到 `%{_datadir}/fast-https`、日志目录 `%{_localstatedir}/log/fast-https` |

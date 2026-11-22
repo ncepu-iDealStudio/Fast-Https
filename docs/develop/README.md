@@ -31,6 +31,7 @@
 | [ai-agent-execution-plan.md](plans/ai-agent-execution-plan.md) | AI Agent 第一阶段执行计划（Go、SQLite）。依据 [源码扫描报告](../fast-https-AI-Agent源码扫描报告.md)，不假设上游摘除或 Management API 已存在 |
 | [ai-agent-server-gap-plan.md](plans/ai-agent-server-gap-plan.md) | 为 Agent 补齐 Server / Monitor / 管理核心：先只读字段，再热路径计数，最后才是摘除与证书写通道 |
 | [desktop-console-wails3-plan.md](plans/desktop-console-wails3-plan.md) | 桌面管理端：Wails v3 单窗口应用，无托盘，含 NSIS 与 Linux desktop deb 打包（实施中） |
+| [edge-case-hardening-plan.md](plans/edge-case-hardening-plan.md) | 边界加固的**功能需求**：符号链接策略、未知 SNI 兜底、XFF 与 hop-by-hop、压缩协商、Windows 保留名、reload 原子性、拒绝日志字段（全部待实现） |
 
 ### 已实施的方案（archive/）
 
