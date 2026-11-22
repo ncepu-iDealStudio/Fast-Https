@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"fast-https/cmd/internal/servicecmd"
 	"fast-https/config"
 	"fast-https/infra/logging"
 )
@@ -89,7 +90,7 @@ func stateDump(dir string) string {
 }
 
 func TestRenewListenerIsSeparate(t *testing.T) {
-	if renewListenAddr == runtimeListenAddr {
+	if renewListenAddr == servicecmd.RuntimeListenAddr {
 		t.Fatal("renew listener must not share the runtime address")
 	}
 }

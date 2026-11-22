@@ -12,7 +12,7 @@
 
 | Monitor `type` | 结果 |
 | --- | --- |
-| `5xx_ratio`、`port_probe` | 恰好一个地址当前 `unhealthy`、另有 `healthy` 地址、且目标未摘除时，生成一条 `upstream drain`，任务为 `WAITING_APPROVAL`。否则 `WAITING_HUMAN`，步骤为空 |
+| `5xx_ratio`、`port_probe` | 恰好一个未摘除地址明确为 `unhealthy`，且每个使用它的代理组都还有明确 `healthy` 的未摘除备用节点时，才生成 `upstream drain` 计划。其他组的健康节点不能充当备用。快照缺少分组等必要证据时，任务进入 `WAITING_HUMAN`，步骤为空 |
 | `stuck_suspected`、`certificate_expiring` | `WAITING_HUMAN`，没有可执行步骤 |
 | `unreachable`、`collect_error`、无法识别的类型 | `ESCALATED` |
 | `recovered` | 只关闭同一 `started_at` 下恰好一条更早的 `unreachable`。多于一条时都不关闭，恢复任务进入 `WAITING_HUMAN` |
@@ -98,7 +98,7 @@ Agent 读 Monitor 的事件文件，并用 `/usr/bin/fast-https` 的只读命令
 
 ## 已知限制
 
-- 支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`。批准会重算计划哈希，先占住 `pending` 审批，写 operation，再改名单。名单核对通过才把任务标成 `COMPLETED`。`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期。
+- 支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`。批准会重算计划哈希，在同一 SQLite 事务中占用审批并更新任务，再写 operation 和摘除名单。重复批准执行中的计划只返回冲突，不接管或重放操作。验证通过后，审批 `approved` 与任务 `COMPLETED` 一起提交；若执行中断，先核对 operation 和实际名单，不要自动重试。`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期。
 - 模型可选。设置 `FASTHTTPS_AGENT_MODEL_URL`（以及可选的 `FASTHTTPS_AGENT_MODEL_EXTERNAL_URL`）后，只重写诊断说明。没配置、超时，或说明里出现写命令时，仍用规则原文。策略和步骤不交给模型。
 - deb / rpm / apk 带上 `fast-https-agent` 和 `fast-https-agent.service`。单元不依赖 Server。配置在 `/etc/fast-https/agent.json`，状态库在 `/var/lib/fast-https/agent`。归档包里也有这个二进制。
 - 待审批可以查看。`agent approve <plan-id> --yes` 只执行计划里唯一的 `upstream drain` 或 `upstream undrain`。哈希对不上，或会摘掉最后一个地址时，名单不变。不能批准证书续期或其他写命令。

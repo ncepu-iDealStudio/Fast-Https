@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fast-https/cmd/internal/cli"
 	"fmt"
 
 	"fast-https/management/agentview"
@@ -12,8 +13,8 @@ import (
 func newAgentCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "agent",
-		Short: t("查询 AI Agent 的任务与待审批", "query AI agent tasks and pending approvals"),
-		Long: t(
+		Short: cli.T("查询 AI Agent 的任务与待审批", "query AI agent tasks and pending approvals"),
+		Long: cli.T(
 			"只读 Agent 的状态库，不启动 Agent，也不创建任务。\n没有心跳或库文件不存在时 status 为 unknown；心跳超过 30 秒为 offline。",
 			"Read the agent state database. This does not start the agent or create tasks.\nA missing database or heartbeat is unknown. A heartbeat older than 30 seconds is offline."),
 		SilenceUsage: true,
@@ -21,11 +22,11 @@ func newAgentCmd() *cobra.Command {
 			if len(args) == 0 {
 				return nil
 			}
-			return usageError(fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath()))
+			return cli.UsageError(fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath()))
 		},
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
-	root.PersistentFlags().String("state-dir", "", t("Agent 状态目录", "agent state directory"))
+	root.PersistentFlags().String("state-dir", "", cli.T("Agent 状态目录", "agent state directory"))
 	root.AddCommand(newAgentStatusCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd())
 	return root
 }
@@ -33,17 +34,17 @@ func newAgentCmd() *cobra.Command {
 func newAgentStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:          "status",
-		Short:        t("查询 Agent 状态库", "query the agent state database"),
+		Short:        cli.T("查询 Agent 状态库", "query the agent state database"),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, _ := cmd.Flags().GetString("state-dir")
 			st, err := agentview.ReadStatus(agentview.ResolveDir(dir))
 			if err != nil {
-				return &CLIError{Command: "agent.status", Code: CodeInternal, Message: err.Error(), Cause: err}
+				return &cli.CLIError{Command: "agent.status", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
-			if jsonMode(cmd) {
-				return emitOK(cmd, "agent.status", st, nil)
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.status", st, nil)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "agent: %s\n", st.Status)
 			return nil
@@ -54,7 +55,7 @@ func newAgentStatusCmd() *cobra.Command {
 func newAgentTasksCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:          "tasks",
-		Short:        t("列出 Agent 任务", "list agent tasks"),
+		Short:        cli.T("列出 Agent 任务", "list agent tasks"),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -62,10 +63,10 @@ func newAgentTasksCmd() *cobra.Command {
 			status, _ := cmd.Flags().GetString("status")
 			tasks, err := agentview.ListTasks(agentview.ResolveDir(dir), status)
 			if err != nil {
-				return &CLIError{Command: "agent.tasks", Code: CodeInternal, Message: err.Error(), Cause: err}
+				return &cli.CLIError{Command: "agent.tasks", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
-			if jsonMode(cmd) {
-				return emitOK(cmd, "agent.tasks", map[string]any{"tasks": tasks}, nil)
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.tasks", map[string]any{"tasks": tasks}, nil)
 			}
 			if len(tasks) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "(no tasks)")
@@ -77,28 +78,28 @@ func newAgentTasksCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().String("status", "", t("按状态过滤", "filter by status"))
+	c.Flags().String("status", "", cli.T("按状态过滤", "filter by status"))
 	return c
 }
 
 func newAgentTaskCmd() *cobra.Command {
 	get := &cobra.Command{
 		Use:          "get <task-id>",
-		Short:        t("查看一条 Agent 任务", "show one agent task"),
+		Short:        cli.T("查看一条 Agent 任务", "show one agent task"),
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, _ := cmd.Flags().GetString("state-dir")
 			task, err := agentview.GetTask(agentview.ResolveDir(dir), args[0])
 			if err != nil {
-				code := CodeInternal
+				code := cli.CodeInternal
 				if errors.Is(err, agentview.ErrNotFound) {
-					code = CodeNotFound
+					code = cli.CodeNotFound
 				}
-				return &CLIError{Command: "agent.task.get", Code: code, Message: err.Error(), Cause: err}
+				return &cli.CLIError{Command: "agent.task.get", Code: code, Message: err.Error(), Cause: err}
 			}
-			if jsonMode(cmd) {
-				return emitOK(cmd, "agent.task.get", task, nil)
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.task.get", task, nil)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", task.TaskID, task.Status, task.Classification)
 			return nil
@@ -106,7 +107,7 @@ func newAgentTaskCmd() *cobra.Command {
 	}
 	root := &cobra.Command{
 		Use:          "task",
-		Short:        t("查看 Agent 任务", "show an agent task"),
+		Short:        cli.T("查看 Agent 任务", "show an agent task"),
 		SilenceUsage: true,
 		RunE:         func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
@@ -117,17 +118,17 @@ func newAgentTaskCmd() *cobra.Command {
 func newAgentApprovalsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:          "approvals",
-		Short:        t("列出待审批计划", "list pending approvals"),
+		Short:        cli.T("列出待审批计划", "list pending approvals"),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, _ := cmd.Flags().GetString("state-dir")
 			items, err := agentview.ListApprovals(agentview.ResolveDir(dir))
 			if err != nil {
-				return &CLIError{Command: "agent.approvals", Code: CodeInternal, Message: err.Error(), Cause: err}
+				return &cli.CLIError{Command: "agent.approvals", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
-			if jsonMode(cmd) {
-				return emitOK(cmd, "agent.approvals", map[string]any{"approvals": items}, nil)
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.approvals", map[string]any{"approvals": items}, nil)
 			}
 			if len(items) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "(no approvals)")

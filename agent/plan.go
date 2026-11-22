@@ -68,15 +68,14 @@ func makePlan(taskID, eventID, classification string, steps []string) Plan {
 }
 
 type upstreamFact struct {
-	Address string `json:"address"`
-	Healthy *bool  `json:"healthy,omitempty"`
-	Health  string `json:"health"`
-	Drained bool   `json:"drained"`
+	Address     string `json:"address"`
+	Healthy     *bool  `json:"healthy,omitempty"`
+	Health      string `json:"health"`
+	Drained     bool   `json:"drained"`
+	LocationIDs []int  `json:"location_ids"`
 }
 
-// drainStep 只根据网络健康提出摘除：一个地址当前 unhealthy，且另有明确 healthy 的地址。
-// 5xx 事件本身不是摘除证据。unknown 既不能当故障，也不能当备用。
-// unknown 既不算可摘除，也不算备用。已经 drained 的地址不再生成计划。
+// drainStep 只在一个地址 unhealthy 且其每个 location 均有明确健康、未摘除的备用时提出摘除。
 func drainStep(classification, contextJSON string) []string {
 	if classification != "http_5xx_spike" && classification != "port_unreachable" {
 		return nil
@@ -85,22 +84,38 @@ func drainStep(classification, contextJSON string) []string {
 	if len(rows) < 2 {
 		return nil
 	}
-	var bad, good []string
+	var bad upstreamFact
+	covered := map[int]bool{}
+	seen := map[string]bool{}
 	for _, item := range rows {
 		if item.Address == "" || item.Drained {
 			continue
 		}
+		if seen[item.Address] {
+			return nil
+		}
+		seen[item.Address] = true
 		switch interpretHealth(item.Health, item.Healthy) {
 		case "healthy":
-			good = append(good, item.Address)
+			for _, id := range item.LocationIDs {
+				covered[id] = true
+			}
 		case "unhealthy":
-			bad = append(bad, item.Address)
+			if bad.Address != "" {
+				return nil
+			}
+			bad = item
 		}
 	}
-	if len(bad) != 1 || len(good) < 1 {
+	if len(bad.LocationIDs) == 0 {
 		return nil
 	}
-	return []string{"upstream drain " + bad[0]}
+	for _, id := range bad.LocationIDs {
+		if !covered[id] {
+			return nil
+		}
+	}
+	return []string{"upstream drain " + bad.Address}
 }
 
 func upstreamFacts(contextJSON string) []upstreamFact {

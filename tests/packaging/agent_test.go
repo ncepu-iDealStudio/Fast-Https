@@ -7,25 +7,7 @@ import (
 )
 
 func TestGoreleaserShipsAgent(t *testing.T) {
-	yaml := readPkgFile(t, "build/goreleaser.yaml")
-	if n := strings.Count(yaml, "main: ./agent"); n < 3 {
-		t.Errorf("builds 里只有 %d 处 main: ./agent，期望至少 3 处", n)
-	}
-	if n := strings.Count(yaml, "- agent-linux-pkg"); n != nfpmEntries {
-		t.Errorf("nfpms 里有 %d 处 agent-linux-pkg，期望 %d", n, nfpmEntries)
-	}
-	if n := strings.Count(yaml, "dst: /usr/lib/systemd/system/fast-https-agent.service"); n != nfpmEntries {
-		t.Errorf("安装 Agent 单元 %d 处，期望 %d", n, nfpmEntries)
-	}
-	conffile := "dst: /etc/fast-https/agent.json\n        type: config|noreplace"
-	if n := strings.Count(yaml, conffile); n != nfpmEntries {
-		t.Errorf("agent.json 只有 %d 处 config|noreplace，期望 %d", n, nfpmEntries)
-	}
-	for _, want := range []string{"- agent-unix", "- agent-windows"} {
-		if !strings.Contains(yaml, want) {
-			t.Errorf("archives 缺少 %q", want)
-		}
-	}
+	checkPackagedService(t, "agent")
 }
 
 func TestAgentUnitIsIndependentOfServer(t *testing.T) {

@@ -32,7 +32,7 @@ func RegisterHandlers() {
 // RegisterServices installs connection filters, location limits, authentication,
 // TCP proxy, WebSocket, and the post-listen security initialization.
 // A nil hook inside core allows the event, so this must run before ServerInit.
-func RegisterServices() {
+func RegisterServices(stopRenewEndpoint func()) {
 	core.SetServices(core.Services{
 		RejectConn:     rejectConn,
 		HandleListen:   handleListen,
@@ -47,7 +47,7 @@ func RegisterServices() {
 		AfterListen:        afterListen,
 		AfterStop: func() {
 			StopRuntimeEndpoint()
-			StopRenewEndpoint()
+			stopRenewEndpoint()
 			afterStop()
 		},
 	})

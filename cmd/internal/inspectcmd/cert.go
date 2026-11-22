@@ -22,7 +22,7 @@ func NewCertCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE:         func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
-	root.AddCommand(newCertListCmd(), newCertCheckCmd(), newCertRenewCmd())
+	root.AddCommand(newCertListCmd(), newCertCheckCmd())
 	return root
 }
 

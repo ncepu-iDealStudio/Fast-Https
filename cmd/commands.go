@@ -75,7 +75,11 @@ func commandList() []command {
 		{
 			name:        "cert",
 			description: cli.T("查看证书状态与检查证书", "list and check certificates"),
-			register:    inspectcmd.NewCertCmd,
+			register: func() *cobra.Command {
+				root := inspectcmd.NewCertCmd()
+				root.AddCommand(newCertRenewCmd())
+				return root
+			},
 		},
 		{
 			name:        "logs",
@@ -94,7 +98,7 @@ func commandList() []command {
 		},
 		{
 			name:        "agent",
-			description: t("查询 AI Agent 的任务与待审批", "query AI agent tasks and pending approvals"),
+			description: cli.T("查询 AI Agent 的任务与待审批", "query AI agent tasks and pending approvals"),
 			register:    newAgentCmd,
 		},
 		{
@@ -119,7 +123,7 @@ func commandList() []command {
 		},
 		{
 			name:        "upstream",
-			description: t("临时摘除或恢复一个上游地址", "drain or restore one upstream address"),
+			description: cli.T("临时摘除或恢复一个上游地址", "drain or restore one upstream address"),
 			register:    newUpstreamCmd,
 		},
 	}
@@ -281,13 +285,9 @@ func StartHandler() error {
 
 	// 本机只读快照：写完 PID 就监听，InitSystem（含首次生成 CA）期间
 	// 返回 state:starting。绑定失败不影响业务端口。
-<<<<<<< HEAD
-	_ = StartRuntimeEndpoint()
+	_ = servicecmd.StartRuntimeEndpoint()
 	// 续期通道是另一个端口。令牌每次启动重写。绑定失败不影响业务端口。
 	_ = StartRenewEndpoint()
-=======
-	_ = servicecmd.StartRuntimeEndpoint()
->>>>>>> develop
 
 	// output logo, make initialization and start server
 	banner.PrintLogo(config.CURRENT_VERSION)
@@ -297,7 +297,7 @@ func StartHandler() error {
 	banner.PrintInitialEnd()
 
 	servicecmd.RegisterHandlers()
-	servicecmd.RegisterServices()
+	RegisterServices()
 	server := server.ServerInit()
 	// 监听已经建立（端口全部绑定成功）：通知父进程启动成功。
 	// 前台运行或 Windows 上没有父进程等待，这里是空操作。
@@ -540,7 +540,7 @@ func WritePid(path string) error { return procctl.WritePid(path) }
 func RegisterHandlers() { servicecmd.RegisterHandlers() }
 
 // RegisterServices 注册所有自定义服务。
-func RegisterServices() { servicecmd.RegisterServices() }
+func RegisterServices() { servicecmd.RegisterServices(StopRenewEndpoint) }
 
 // StartRuntimeEndpoint 启动运行时查询端点。
 func StartRuntimeEndpoint() error { return servicecmd.StartRuntimeEndpoint() }

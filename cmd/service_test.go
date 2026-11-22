@@ -237,11 +237,18 @@ func TestRuntimeStartingState(t *testing.T) {
 
 func TestRuntimeClosedAfterStop(t *testing.T) {
 	addr := startTestRuntime(t)
-	core.SetServices(core.Services{
-		AfterStop: servicecmd.StopRuntimeEndpoint,
-	})
+	if err := startRenewEndpoint("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(StopRenewEndpoint)
+	renewAddr := renewLn.Addr().String()
+	RegisterServices()
 	t.Cleanup(func() { core.SetServices(core.Services{}) })
 	core.RunAfterStop()
+	if conn, err := net.DialTimeout("tcp", renewAddr, time.Second); err == nil {
+		_ = conn.Close()
+		t.Fatal("renew endpoint still accepting after AfterStop")
+	}
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

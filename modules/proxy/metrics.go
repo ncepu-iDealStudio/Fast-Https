@@ -125,6 +125,8 @@ type AddrStats struct {
 	// Healthy 只在 Health 为 healthy 时为 true。累计失败次数不单独决定它。
 	Health  string `json:"health"`
 	Drained bool   `json:"drained"`
+	// LocationIDs identify proxy locations within this snapshot only.
+	LocationIDs []int `json:"location_ids,omitempty"`
 }
 
 // Stats 是 /runtime 的 upstream 分段。没有代理流量时各字段为 0，那是真实的零。
@@ -162,9 +164,16 @@ func Snapshot() (Stats, bool) {
 		seen[host] = struct{}{}
 		hosts = append(hosts, host)
 	}
-	for _, host := range configuredMetricAddrs() {
+	locations := map[string][]int{}
+	visitConfiguredPeers(func(host string, id int) {
 		addHost(host)
-	}
+		if _, listed := seen[host]; listed {
+			ids := locations[host]
+			if len(ids) == 0 || ids[len(ids)-1] != id {
+				locations[host] = append(ids, id)
+			}
+		}
+	})
 	for host := range counters {
 		addHost(host)
 	}
@@ -178,7 +187,7 @@ func Snapshot() (Stats, bool) {
 			c := counters[host]
 			state := healthState(c, now)
 			_, isDrained := drained[host]
-			row := AddrStats{Address: host, Health: state, Healthy: state == "healthy", Drained: isDrained}
+			row := AddrStats{Address: host, Health: state, Healthy: state == "healthy", Drained: isDrained, LocationIDs: locations[host]}
 			if c != nil {
 				row.DialFailTotal = c.dial.Load()
 				row.SendTimeoutTotal = c.send.Load()
@@ -213,36 +222,27 @@ func healthState(c *addrCounters, now time.Time) string {
 	return "unknown"
 }
 
-func configuredMetricAddrs() []string {
+func visitConfiguredPeers(visit func(string, int)) {
 	cfg := config.Current()
 	if cfg == nil {
-		return nil
+		return
 	}
-	var out []string
-	seen := map[string]struct{}{}
-	add := func(addr string) {
-		host := metricAddr(addr)
-		if host == "" {
-			return
-		}
-		if _, ok := seen[host]; ok {
-			return
-		}
-		seen[host] = struct{}{}
-		out = append(out, host)
-	}
+	id := 0
 	for _, server := range cfg.Servers {
 		for _, path := range server.Path {
-			if len(path.ProxyPeers) > 0 {
-				for _, peer := range path.ProxyPeers {
-					add(peer)
-				}
+			if path.PathType != config.PROXY_HTTP && path.PathType != config.PROXY_HTTPS {
 				continue
 			}
-			add(path.ProxyData)
+			id++
+			peers := path.ProxyPeers
+			if len(peers) == 0 {
+				peers = []string{path.ProxyData}
+			}
+			for _, peer := range peers {
+				visit(metricAddr(peer), id)
+			}
 		}
 	}
-	return out
 }
 
 // ResetMetricsForTest 清空上游失败计数。空闲连接数是池的当前值，不清。

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fast-https/cmd/internal/cli"
 	"io"
 	"net"
 	"net/http"
@@ -111,7 +112,7 @@ func StopRenewEndpoint() {
 }
 
 func renewTokenPath() string {
-	return filepath.Join(stateDir().Root, "renew.token")
+	return filepath.Join(cli.StateDir().Root, "renew.token")
 }
 
 func writeRenewToken() error {
@@ -165,7 +166,7 @@ func serveRenew(w http.ResponseWriter, r *http.Request) {
 		writeRenew(w, http.StatusNotFound, renewStages{})
 		return
 	}
-	store := operation.Store{Dir: stateDir()}
+	store := operation.Store{Dir: cli.StateDir()}
 	rec, err := store.Begin(operation.BeginInput{
 		RequestID: requestID,
 		Command:   renewCommandID,

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ func TestHealthUsesRecentWindow(t *testing.T) {
 	t.Cleanup(func() { config.Store(cfg, nil) })
 	config.Store(&config.Fast_Https{Servers: []config.Server{{
 		Path: []config.Path{{
+			PathType:   config.PROXY_HTTP,
 			ProxyPeers: []string{"10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.3:8080", "10.0.0.4:8080"},
 		}},
 	}}}, nil)
@@ -53,6 +55,20 @@ func TestHealthUsesRecentWindow(t *testing.T) {
 	}
 	if got["10.0.0.3:8080"].Health != "healthy" {
 		t.Fatalf("recovered = %+v", got["10.0.0.3:8080"])
+	}
+}
+
+func TestSnapshotLocationMembership(t *testing.T) {
+	cfg := config.Current()
+	t.Cleanup(func() { config.Store(cfg, nil) })
+	config.Store(&config.Fast_Https{Servers: []config.Server{
+		{Path: []config.Path{{PathType: config.PROXY_HTTP, ProxyPeers: []string{"a:80", "b:80"}}}},
+		{Path: []config.Path{{PathType: config.PROXY_HTTPS, ProxyPeers: []string{"a:80", "c:80"}}}},
+	}}, nil)
+	rows := healthByAddr(t)
+	a, b, c := rows["a:80"].LocationIDs, rows["b:80"].LocationIDs, rows["c:80"].LocationIDs
+	if len(a) != 2 || len(b) != 1 || len(c) != 1 || b[0] == c[0] || !slices.Contains(a, b[0]) || !slices.Contains(a, c[0]) {
+		t.Fatalf("location memberships: a=%v b=%v c=%v", a, b, c)
 	}
 }
 
