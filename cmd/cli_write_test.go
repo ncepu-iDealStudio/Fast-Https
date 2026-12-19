@@ -5,6 +5,7 @@ import (
 	"fast-https/management/cfgver"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -240,9 +241,20 @@ func TestSiteAddDuplicateCLI(t *testing.T) {
 	f := writeFixture(t, defaultAcmeJSON)
 	root := t.TempDir()
 	_, _, code := runCLI(t, "site", "add", "--config", f.main, "--domain", "demo.example",
-		"--root", root, "--yes", "--json")
+		"--listen", strconv.Itoa(f.port), "--root", root, "--yes", "--json")
 	if code != 10 {
-		t.Fatalf("同 server_name exit = %d, want 10", code)
+		t.Fatalf("同域名同端口 exit = %d, want 10", code)
+	}
+}
+
+func TestSiteAddSameDomainDifferentPortCLI(t *testing.T) {
+	t.Setenv("FASTHTTPS_STATE_DIR", t.TempDir())
+	f := writeFixture(t, defaultAcmeJSON)
+	// 夹具监听临时端口，新增站点使用默认的 80。
+	_, _, code := runCLI(t, "site", "add", "--config", f.main, "--domain", "demo.example",
+		"--root", t.TempDir(), "--yes", "--json")
+	if code != 0 {
+		t.Fatalf("同域名不同端口 exit = %d, want 0", code)
 	}
 }
 
