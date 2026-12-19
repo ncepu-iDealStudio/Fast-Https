@@ -12,6 +12,9 @@ export interface SiteInput {
   type: string;
   root: string;
   proxyPass: string;
+  /** 证书 / 私钥路径；留空表示走默认约定（./cert/<域名>.pem，首次启动生成）。 */
+  cert: string;
+  certKey: string;
   zip: string[];
   limitRate: number;
   limitBurst: number;
@@ -81,6 +84,9 @@ export interface DesktopServiceContract {
   ListCerts(): Promise<Cert[]>;
   TailLog(name: string, lines: number): Promise<LogEntry[]>;
   Paths(): Promise<RuntimePaths>;
+  /** 开机自启动：Windows 读写 HKCU\...\Run，其它平台恒为 false。 */
+  GetAutoStart(): Promise<boolean>;
+  SetAutoStart(enabled: boolean): Promise<boolean>;
   StartServer(): Promise<string>;
   StopServer(): Promise<string>;
   ReloadServer(): Promise<string>;

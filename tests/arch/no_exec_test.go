@@ -16,7 +16,7 @@ import (
 )
 
 // TestNoExecInProduction 守住「管理命令不执行任意 Shell」。
-// 只允许 Unix 守护进程和服务重启路径按约定重新执行自身。
+// 只允许 Unix、Windows 后台启动及服务重启路径按约定重新执行自身。
 func TestNoExecInProduction(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -71,7 +71,7 @@ func checkExec(fset *token.FileSet, path string, file *ast.File) error {
 	var function string
 	var allowed []string
 	switch path {
-	case "cmd/internal/servicecmd/daemon_unix.go":
+	case "cmd/internal/servicecmd/daemon_unix.go", "cmd/internal/servicecmd/daemon_windows.go":
 		function, allowed = "Daemonize", []string{"exec.Command(exe, os.Args[1:]...)"}
 	case "cmd/internal/cli/txn.go":
 		function, allowed = "restartService", []string{`exec.Command(self, "stop")`, `exec.Command(self, "start")`}
@@ -145,6 +145,32 @@ func checkExec(fset *token.FileSet, path string, file *ast.File) error {
 		}
 	}
 	return nil
+}
+
+func TestDaemonSelfExecOnly(t *testing.T) {
+	for _, platform := range []string{"unix", "windows"} {
+		path := "cmd/internal/servicecmd/daemon_" + platform + ".go"
+		for _, tc := range []struct {
+			body   string
+			wantOK bool
+		}{
+			{`command := exec.Command(exe, os.Args[1:]...); command.Start()`, true},
+			{`command := exec.Command(exe, os.Args[1:]...); command.Path = other; command.Start()`, false},
+			{`command := exec.Command(other, os.Args[1:]...); command.Start()`, false},
+			{`command := exec.Command(exe, other); command.Start()`, false},
+		} {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, path, `package servicecmd
+import ("os"; "os/exec")
+func Daemonize(other string) { exe, _ := os.Executable(); `+tc.body+` }`, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := checkExec(fset, path, file); (err == nil) != tc.wantOK {
+				t.Errorf("%s: %s: want allowed=%v, got %v", platform, tc.body, tc.wantOK, err)
+			}
+		}
+	}
 }
 
 func TestRejectUnsafeExec(t *testing.T) {
