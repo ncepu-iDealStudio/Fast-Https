@@ -42,12 +42,23 @@ func main() {
 		}
 		return
 	}
+	// 首次启动先串行完成迁移，避免观测与事件两个连接并发 ALTER TABLE。
+	observations, err := OpenStore(cfg.StateDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent: %v\n", err)
+		os.Exit(1)
+	}
+	defer observations.Close()
+	// 诊断可能等待外部命令或模型。最新指标独立刷新，不受事件积压影响。
+	done := make(chan struct{})
+	go func() { defer close(done); observations.watchObservations(ctx, cfg.MonitorDir) }()
+	defer func() { stop(); <-done }()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var nextCertCheck time.Time
 	for {
 		checkCerts := !time.Now().Before(nextCertCheck)
-		err := runCycle(ctx, cfg, checkCerts)
+		err := runEventCycle(ctx, cfg, checkCerts)
 		if checkCerts && err == nil {
 			nextCertCheck = time.Now().Add(time.Minute)
 		}
@@ -63,7 +74,19 @@ func main() {
 }
 
 func runOnce(ctx context.Context, cfg Config) error { return runCycle(ctx, cfg, true) }
-func runCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr error) {
+func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
+	st, err := OpenStore(cfg.StateDir)
+	if err != nil {
+		return err
+	}
+	_, err = st.refreshObservation(cfg.MonitorDir)
+	st.Close()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)
+	}
+	return runEventCycle(ctx, cfg, checkCerts)
+}
+func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -108,7 +131,7 @@ func runCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr error) {
 			return err
 		}
 	}
-	if _, err := CollectPending(cfg.StateDir, CollectOptions{Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
+	if _, err := CollectPending(cfg.StateDir, CollectOptions{MonitorDir: cfg.MonitorDir, Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
 		return err
 	}
 	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), cfg.models(), time.Duration(cfg.ApprovalTTLSeconds)*time.Second)

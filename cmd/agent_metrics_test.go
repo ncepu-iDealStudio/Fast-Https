@@ -1,0 +1,55 @@
+package cmd
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAgentMetricsFreshStaleAndInvalid(t *testing.T) {
+	dir := t.TempDir()
+	read := func() map[string]any {
+		out, _, code := runCLI(t, "agent", "metrics", "--state-dir", dir, "--json")
+		if code != 0 || strings.Contains(out, "hidden-key") {
+			t.Fatalf("code=%d %s", code, out)
+		}
+		return decodeOneDocument(t, out)["data"].(map[string]any)
+	}
+	if d := read(); d["monitor_status"] != "unknown" {
+		t.Fatal(d)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE agent_observation(id INTEGER PRIMARY KEY,sample TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	put := func(at time.Time, collection string) {
+		sample := fmt.Sprintf(`{"schema_version":"1","sampled_at":"%s","interval_ms":5000,"collection":"%s","server":{"pid":123,"started_at":"start","state":"running","key":"hidden-key"},"requests":{"total":4},"rates":{"qps":2,"window_seconds":2},"process":{"state":"alive","memory_bytes":2048}}`, at.UTC().Format(time.RFC3339Nano), collection)
+		if _, err := db.Exec("INSERT OR REPLACE INTO agent_observation VALUES(1,?)", sample); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(time.Now(), "ok")
+	d := read()
+	if d["monitor_status"] != "fresh" || d["agent_status"] != "unknown" || d["service_state"] != "running" || d["rates"].(map[string]any)["qps"] != float64(2) || d["process"].(map[string]any)["memory_bytes"] != float64(2048) {
+		t.Fatal(d)
+	}
+	put(time.Now().Add(-16*time.Second), "ok")
+	if d = read(); d["monitor_status"] != "stale" || d["service_state"] != "unknown" || d["rates"] != nil || d["process"] != nil {
+		t.Fatal(d)
+	}
+	put(time.Now(), "unreachable")
+	if d = read(); d["monitor_status"] != "fresh" || d["service_state"] != "unknown" || d["rates"] != nil || d["process"] == nil {
+		t.Fatal(d)
+	}
+	put(time.Now().Add(time.Hour), "ok")
+	if d = read(); d["service_state"] != "unknown" || d["rates"] != nil {
+		t.Fatal(d)
+	}
+}

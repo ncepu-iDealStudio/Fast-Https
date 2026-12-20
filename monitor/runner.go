@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"time"
@@ -20,7 +21,12 @@ type Runner struct {
 	engine *Engine
 	certs  *certChecker
 
-	lastEventAt string
+	lastEventAt       string
+	confirmedIdentity string
+	previous          Snapshot
+	lastSuccess       string
+	lastObserved      time.Time
+	lastServer        ServerInfo
 }
 
 // NewRunner 按配置组装采集器、规则引擎与落盘器。
@@ -59,7 +65,25 @@ func (r *Runner) endpointID() string {
 
 // RunOnce 采一次、判一次、落一次盘。返回采集结果与本轮产生的事件。
 func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
+	before := r.processSample()
 	obs := r.col.Collect(ctx, r.clk.Now())
+	if obs.Kind == CollectOK {
+		s := obs.Snapshot
+		at, err := time.Parse(time.RFC3339Nano, s.ObservedAt)
+		age := obs.At.Sub(at)
+		same := r.lastServer.PID == s.Server.PID && r.lastServer.StartedAt == s.Server.StartedAt
+		if err != nil || age > 3*r.cfg.Interval.D() || age < -r.cfg.Interval.D() || (same && !at.After(r.lastObserved)) {
+			obs = Observation{At: obs.At, Kind: FailInvalidSample, Err: errors.New("stale or invalid runtime timestamp")}
+		} else {
+			r.lastObserved = at
+			r.lastServer = s.Server
+		}
+	}
+	obs.Process = r.verifyProcess(before, obs)
+	latest := r.latest(obs)
+	if err := r.sink.writeJSON("latest.json", latest); err != nil {
+		r.logger.Printf("write latest: %v", err)
+	}
 	events := r.engine.Observe(obs)
 	events = append(events, r.certs.Check(obs.At)...)
 

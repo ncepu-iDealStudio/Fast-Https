@@ -34,3 +34,14 @@ func ConnClosedTotal() uint64 {
 func ConnActive() int64 {
 	return active.Load()
 }
+
+// TrafficInfo counts successful business TCP payload bytes, including TLS framing.
+type TrafficInfo struct {
+	InBytes  uint64 `json:"in_bytes_total"`
+	OutBytes uint64 `json:"out_bytes_total"`
+}
+
+var incomingBytes, outgoingBytes atomic.Uint64
+
+func AddIncomingBytes(n uint64) { incomingBytes.Add(n) }
+func AddOutgoingBytes(n uint64) { outgoingBytes.Add(n) }

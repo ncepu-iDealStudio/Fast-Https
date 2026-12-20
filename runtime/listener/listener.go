@@ -461,13 +461,13 @@ func listenTcp(laddr string, reuse bool) net.Listener {
 		if err != nil {
 			logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
 		}
-		return listener
+		return trafficListener{listener}
 	} else {
 		listener, err := net.Listen("tcp", laddr)
 		if err != nil {
 			logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
 		}
-		return listener
+		return trafficListener{listener}
 	}
 }
 

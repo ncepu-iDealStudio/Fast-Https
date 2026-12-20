@@ -54,12 +54,29 @@ go run ./agent -once -config .\agent.json
 
 ```powershell
 fast-https agent status --json --state-dir .\state\agent
+fast-https agent metrics --json
 fast-https agent tasks --json
 fast-https agent task get t_<event_id> --json
 fast-https agent approvals --json
 ```
 
 库文件不存在或没有心跳时 `agent status` 为 `unknown`，退出码 0。心跳在 30 秒内是 `online`，更旧是 `offline`。
+
+### 无事件时查看运行指标
+
+启动 Server、Monitor 和 Agent，确保 Agent 的 `monitor_dir` 与 Monitor 的输出目录一致。执行 `fast-https agent metrics` 查看简报，或执行 `fast-https agent metrics --json` 查看完整指标。默认采样周期为 5 秒，至少需要两轮连续成功采样才能显示速率。
+
+Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQLite 的 `agent_observation` 中仅保存最新一条，正常采样不创建任务、不调用模型。事件发生时的记录与诊断复查的 `monitor_observation` 采集时间可能不同。命令只读 Agent 状态库，支持 `--state-dir`。
+
+| 字段 | 口径 |
+|---|---|
+| `agent_status`、`monitor_status`、`service_state` | 分别反映 Agent 心跳、最新样本是否新鲜、Server 报告的状态。旧库或没有样本时监控状态为 `unknown`。样本达到 3 个采样周期或时间在未来时为 `stale`，隐藏旧读数 |
+| `sampled_at`、`last_success_at`、`collection` | 本轮采集时间、Monitor 本次运行最近成功时间和结果。采集失败后仍可能有可信的系统进程读数。不可达不能证明进程已停止 |
+| `requests`、`connections`、`rates.qps` | 累计与活跃请求、连接以及相邻快照请求增量除以实际时间差。重启、计数回退和采集失败都会中断窗口 |
+| `traffic`、`rates.in_bytes_per_second`、`rates.out_bytes_per_second` | 业务 TCP 连接累计字节及每秒增量。包含 TLS 握手和加密开销，排除上游拨号、管理接口及 TCP/IP 头。旧版 Server 缺少计数时不展示字节速率 |
+| `rates.http_5xx_ratio`、`request_duration` | 采样窗口内的 5xx 占已完成 2xx 至 5xx 响应的比例。没有完成响应时省略。延迟直方图为实例启动以来的累计值，单位毫秒 |
+| `process.memory_bytes`、`process.source` | Windows 工作集或 Linux VmRSS，以字节计。仅在本机 PID 文件、进程身份和服务实例匹配时提供，未取得读数时省略。容器中需确保进程命名空间一致 |
+| `listeners`、`upstream` | 监听端口配置及上游被动健康统计。没有近期样本时为未知。最近返回 5xx 的节点单独计数，不暴露上游地址 |
 
 ### 事件审计与人工处理
 

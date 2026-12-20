@@ -14,7 +14,7 @@ import (
 
 // snapshotBody 造一份最小快照。字段名与 Server 的 /runtime 一致。
 func snapshotBody(pid int, startedAt string, total uint64) string {
-	return fmt.Sprintf(`{"schema_version":"1","observed_at":"2026-11-08T10:00:00.000+08:00",`+
+	return fmt.Sprintf(`{"schema_version":"1","observed_at":"2026-11-08T10:00:00.000Z",`+
 		`"server":{"state":"running","pid":%d,"version":"1.6.0","started_at":%q},`+
 		`"connections":{"active":0,"accepted_total":1,"closed_total":1},`+
 		`"requests":{"active":0,"total":%d},"responses_5xx_total":0,`+

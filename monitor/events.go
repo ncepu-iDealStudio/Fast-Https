@@ -13,7 +13,7 @@ import (
 // TimeFormat 与 infra/logging 的时间字段一致，CLI 的 monview 按同一布局解析。
 const TimeFormat = "2006-01-02T15:04:05.000Z07:00"
 
-// 三个落盘文件的名字与 CLI 侧 monview 的约定一致。
+// 落盘文件的名字与 CLI 侧 monview 的约定一致。
 const (
 	SnapshotsFile = "snapshots.jsonl"
 	EventsFile    = "events.jsonl"
@@ -114,15 +114,19 @@ func (s *Sink) AppendEvent(ev Event) error {
 
 // WriteStatus 原子写状态文件：先写临时文件再改名，读侧不会读到半个 JSON。
 func (s *Sink) WriteStatus(st MonitorStatus) error {
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", s.Dir, err)
-	}
 	st.SchemaVersion = StatusSchemaVersion
-	raw, err := json.Marshal(st)
-	if err != nil {
-		return fmt.Errorf("marshal status: %w", err)
+	return s.writeJSON(StatusFile, st)
+}
+
+func (s *Sink) writeJSON(name string, value any) error {
+	if err := os.MkdirAll(s.Dir, 0755); err != nil {
+		return err
 	}
-	final := s.path(StatusFile)
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", name, err)
+	}
+	final := s.path(name)
 	tmp := final + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", tmp, err)

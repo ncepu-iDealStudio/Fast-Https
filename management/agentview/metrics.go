@@ -1,0 +1,143 @@
+package agentview
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+)
+
+// Metrics 只暴露本地观测协议的已知字段，不透传地址或任意 JSON。
+type Metrics struct {
+	AgentStatus   string          `json:"agent_status"`
+	MonitorStatus string          `json:"monitor_status"`
+	ServiceState  string          `json:"service_state"`
+	SampledAt     string          `json:"sampled_at,omitempty"`
+	LastSuccess   string          `json:"last_success_at,omitempty"`
+	IntervalMS    int64           `json:"interval_ms,omitempty"`
+	Collection    string          `json:"collection,omitempty"`
+	Process       *ProcessMetrics `json:"process,omitempty"`
+	*ServiceMetrics
+}
+
+type ProcessMetrics struct {
+	State       string  `json:"state"`
+	PID         int     `json:"pid,omitempty"`
+	Identity    string  `json:"identity,omitempty"`
+	SampledAt   string  `json:"sampled_at,omitempty"`
+	MemoryBytes *uint64 `json:"memory_bytes,omitempty"`
+	Source      string  `json:"source,omitempty"`
+}
+
+type ServiceMetrics struct {
+	Server struct {
+		PID       int    `json:"pid"`
+		State     string `json:"state"`
+		StartedAt string `json:"started_at"`
+	} `json:"server"`
+	Requests *struct {
+		Total  *uint64 `json:"total"`
+		Active int64   `json:"active"`
+	} `json:"requests,omitempty"`
+	Connections *struct {
+		Accepted uint64 `json:"accepted_total"`
+		Active   int64  `json:"active"`
+	} `json:"connections,omitempty"`
+	Listeners []struct {
+		Port string `json:"port"`
+		SSL  bool   `json:"ssl"`
+		H2   bool   `json:"h2"`
+	} `json:"listeners,omitempty"`
+	Traffic *struct {
+		InBytes  uint64 `json:"in_bytes_total"`
+		OutBytes uint64 `json:"out_bytes_total"`
+	} `json:"traffic,omitempty"`
+	Rates *struct {
+		Seconds    float64  `json:"window_seconds"`
+		QPS        float64  `json:"qps"`
+		InBPS      *float64 `json:"in_bytes_per_second,omitempty"`
+		OutBPS     *float64 `json:"out_bytes_per_second,omitempty"`
+		ErrorRatio *float64 `json:"http_5xx_ratio,omitempty"`
+	} `json:"rates,omitempty"`
+	Duration *struct {
+		Unit    string `json:"unit"`
+		Count   uint64 `json:"count"`
+		Buckets []struct {
+			Le    any    `json:"le"`
+			Count uint64 `json:"count"`
+		} `json:"buckets"`
+	} `json:"request_duration,omitempty"`
+	Upstream *struct {
+		Healthy   int `json:"healthy"`
+		Unhealthy int `json:"unhealthy"`
+		Unknown   int `json:"unknown"`
+		Drained   int `json:"drained"`
+		HTTP5xx   int `json:"last_http_5xx"`
+	} `json:"upstream,omitempty"`
+}
+
+func ReadMetrics(dir string) (Metrics, error) {
+	st, err := ReadStatus(dir)
+	out := Metrics{AgentStatus: st.Status, MonitorStatus: "unknown", ServiceState: "unknown"}
+	if err != nil {
+		return out, err
+	}
+	db, err := openReadOnly(dir)
+	if os.IsNotExist(err) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	defer db.Close()
+	var exists int
+	err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='agent_observation'").Scan(&exists)
+	if err != nil || exists == 0 {
+		return out, err
+	}
+	var raw string
+	err = db.QueryRow("SELECT sample FROM agent_observation WHERE id=1 AND length(sample)<=65536").Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	return decodeMetrics([]byte(raw), out, time.Now()), nil
+}
+
+func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
+	var s struct {
+		Version     string          `json:"schema_version"`
+		At          time.Time       `json:"sampled_at"`
+		Interval    int64           `json:"interval_ms"`
+		LastSuccess string          `json:"last_success_at"`
+		Collection  string          `json:"collection"`
+		Process     *ProcessMetrics `json:"process"`
+		ServiceMetrics
+	}
+	if json.Unmarshal(raw, &s) != nil || s.Version != "1" || s.At.IsZero() || s.Interval < 100 || s.Collection == "" {
+		return out
+	}
+	out.SampledAt = s.At.Format(time.RFC3339Nano)
+	out.LastSuccess = s.LastSuccess
+	out.IntervalMS = s.Interval
+	age := now.Sub(s.At)
+	if age < 0 || age.Milliseconds()/3 >= s.Interval {
+		out.MonitorStatus = "stale"
+		return out
+	}
+	out.MonitorStatus = "fresh"
+	out.Collection = s.Collection
+	out.Process = s.Process
+	if s.Collection == "ok" {
+		if s.Server.PID <= 0 || s.Server.StartedAt == "" || s.Server.State == "" || s.Requests == nil || s.Requests.Total == nil {
+			out.Collection = "invalid_sample"
+			return out
+		}
+		out.ServiceState = s.Server.State
+		out.ServiceMetrics = &s.ServiceMetrics
+	}
+	return out
+}

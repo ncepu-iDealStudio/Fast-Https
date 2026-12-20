@@ -26,6 +26,7 @@ const (
 	FailUnreachable
 	FailStatus
 	FailJSON
+	FailInvalidSample
 	FailSchema
 )
 
@@ -39,6 +40,8 @@ func (k FailKind) String() string {
 		return "bad_status"
 	case FailJSON:
 		return "bad_json"
+	case FailInvalidSample:
+		return "invalid_sample"
 	case FailSchema:
 		return "unsupported_schema"
 	}
@@ -48,16 +51,19 @@ func (k FailKind) String() string {
 // Snapshot 是 Monitor 侧对 /runtime 的最小复制。
 // 它只声明自己要用的字段，不依赖 runtime/metrics，也不跟着 Server 的结构体走。
 type Snapshot struct {
-	SchemaVersion string       `json:"schema_version"`
-	ObservedAt    string       `json:"observed_at"`
-	Server        ServerInfo   `json:"server"`
-	Requests      RequestsInfo `json:"requests"`
-	Connections   struct {
-		Active   int64  `json:"active"`
-		Accepted uint64 `json:"accepted_total"`
-	} `json:"connections"`
-	Responses5xx uint64         `json:"responses_5xx_total"`
-	Listeners    []ListenerInfo `json:"listeners"`
+	SchemaVersion string          `json:"schema_version"`
+	ObservedAt    string          `json:"observed_at"`
+	Server        ServerInfo      `json:"server"`
+	Requests      RequestsInfo    `json:"requests"`
+	Connections   ConnectionsInfo `json:"connections"`
+	Upstream      *UpstreamInfo   `json:"upstream"`
+	Duration      *Histogram      `json:"request_duration"`
+	Traffic       *Traffic        `json:"traffic,omitempty"`
+	Responses2xx  uint64          `json:"responses_2xx_total"`
+	Responses3xx  uint64          `json:"responses_3xx_total"`
+	Responses4xx  uint64          `json:"responses_4xx_total"`
+	Responses5xx  uint64          `json:"responses_5xx_total"`
+	Listeners     []ListenerInfo  `json:"listeners"`
 }
 
 // ServerInfo 是快照里的 server 对象中 Monitor 用到的部分。
@@ -83,6 +89,7 @@ type ListenerInfo struct {
 
 // Observation 是一次采集的结果。Raw 只在成功时有值，用于原样追加到快照文件。
 type Observation struct {
+	Process  ProcessSample
 	At       time.Time
 	Kind     FailKind
 	Err      error
@@ -141,18 +148,38 @@ func (c *Collector) Collect(ctx context.Context, at time.Time) Observation {
 		return obs
 	}
 
-	var snap Snapshot
-	if err := json.Unmarshal(body, &snap); err != nil {
+	var wire struct {
+		Snapshot
+		Requests struct {
+			Active int64   `json:"active"`
+			Total  *uint64 `json:"total"`
+		} `json:"requests"`
+		Traffic *struct {
+			In  *uint64 `json:"in_bytes_total"`
+			Out *uint64 `json:"out_bytes_total"`
+		} `json:"traffic"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
 		obs.Kind = FailJSON
 		obs.Err = fmt.Errorf("snapshot is not valid JSON: %w", err)
 		return obs
 	}
+	snap := wire.Snapshot
 	if snap.SchemaVersion != SchemaVersion {
 		obs.Kind = FailSchema
 		obs.Err = fmt.Errorf("snapshot schema_version %q is not supported (want %q)", snap.SchemaVersion, SchemaVersion)
 		return obs
 	}
 
+	if wire.Requests.Total == nil || snap.Server.PID <= 0 || snap.Server.State == "" || snap.Server.StartedAt == "" {
+		obs.Kind = FailInvalidSample
+		obs.Err = fmt.Errorf("missing server identity, state or request count")
+		return obs
+	}
+	snap.Requests = RequestsInfo{Active: wire.Requests.Active, Total: *wire.Requests.Total}
+	if tr := wire.Traffic; tr != nil && tr.In != nil && tr.Out != nil {
+		snap.Traffic = &Traffic{InBytes: *tr.In, OutBytes: *tr.Out}
+	}
 	raw, err := compactJSON(body)
 	if err != nil {
 		obs.Kind = FailJSON

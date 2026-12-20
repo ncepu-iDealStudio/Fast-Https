@@ -28,7 +28,7 @@ func newAgentCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	root.PersistentFlags().String("state-dir", "", cli.T("Agent 状态目录", "agent state directory"))
-	root.AddCommand(newAgentStatusCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd(), newAgentReconcileCmd(), newAgentRejectCmd(), newAgentAuditCmd(), newAgentEscalationsCmd(), newAgentResolveCmd())
+	root.AddCommand(newAgentStatusCmd(), newAgentMetricsCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd(), newAgentReconcileCmd(), newAgentRejectCmd(), newAgentAuditCmd(), newAgentEscalationsCmd(), newAgentResolveCmd())
 	return root
 }
 

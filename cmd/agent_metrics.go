@@ -1,0 +1,61 @@
+package cmd
+
+import (
+	"fmt"
+
+	"fast-https/cmd/internal/cli"
+	"fast-https/management/agentview"
+	"github.com/spf13/cobra"
+)
+
+func newAgentMetricsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:          "metrics",
+		Short:        cli.T("查看 Agent 最新运行指标和采样状态", "show the latest agent metrics and sample freshness"),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir, _ := cmd.Flags().GetString("state-dir")
+			m, err := agentview.ReadMetrics(agentview.ResolveDir(dir))
+			if err != nil {
+				return &cli.CLIError{Command: "agent.metrics", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.metrics", m, nil)
+			}
+			w := cmd.OutOrStdout()
+			fmt.Fprintf(w, "agent: %s  monitor: %s  service: %s\n", m.AgentStatus, m.MonitorStatus, m.ServiceState)
+			if m.SampledAt != "" {
+				fmt.Fprintf(w, "sample: %s  collection: %s\n", m.SampledAt, m.Collection)
+			}
+			if p := m.Process; p != nil {
+				fmt.Fprintf(w, "process: %s", p.State)
+				if p.PID > 0 {
+					fmt.Fprintf(w, "  pid: %d", p.PID)
+				}
+				if p.MemoryBytes != nil {
+					fmt.Fprintf(w, "  memory: %.2f MiB (%s)", float64(*p.MemoryBytes)/(1<<20), p.Source)
+				}
+				fmt.Fprintln(w)
+			}
+			if m.ServiceMetrics != nil {
+				fmt.Fprintf(w, "requests: %d", *m.Requests.Total)
+				if m.Connections != nil {
+					fmt.Fprintf(w, "  connections: %d", m.Connections.Active)
+				}
+				fmt.Fprintln(w)
+				if r := m.Rates; r != nil {
+					fmt.Fprintf(w, "QPS: %.2f", r.QPS)
+					if r.InBPS != nil && r.OutBPS != nil {
+						fmt.Fprintf(w, "  in: %.2f B/s  out: %.2f B/s", *r.InBPS, *r.OutBPS)
+					}
+					if r.ErrorRatio != nil {
+						fmt.Fprintf(w, "  5xx: %.2f%%", 100**r.ErrorRatio)
+					}
+					fmt.Fprintln(w)
+				}
+			}
+			return nil
+		},
+	}
+}

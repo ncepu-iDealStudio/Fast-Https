@@ -76,6 +76,7 @@ type RequestsInfo struct {
 
 // Snapshot 是 /runtime 的可序列化结构。只 Load 原子值。
 type Snapshot struct {
+	Traffic          TrafficInfo       `json:"traffic"`
 	SchemaVersion    string            `json:"schema_version"`
 	ObservedAt       string            `json:"observed_at"`
 	Server           ServerInfo        `json:"server"`
@@ -99,12 +100,16 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 	if err != nil || len(s.extra) == 0 {
 		return raw, err
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, err
 	}
 	for k, v := range s.extra {
-		m[k] = v
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		m[k] = encoded
 	}
 	return json.Marshal(m)
 }
@@ -136,6 +141,7 @@ func TakeSnapshot() Snapshot {
 	}
 
 	snap := Snapshot{
+		Traffic:       TrafficInfo{InBytes: incomingBytes.Load(), OutBytes: outgoingBytes.Load()},
 		SchemaVersion: SchemaVersion,
 		ObservedAt:    time.Now().Format(logging.TimeFormat),
 		Server:        srv,

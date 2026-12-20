@@ -9,6 +9,7 @@ import (
 
 // CollectOptions 控制一次上下文采集。Run 为空时用 exec.Command。
 type CollectOptions struct {
+	MonitorDir string
 	Binary     string
 	RuntimeURL string
 	Run        cmdRunner
@@ -17,10 +18,11 @@ type CollectOptions struct {
 }
 
 type contextDoc struct {
-	RuntimeURL string                     `json:"runtime_url,omitempty"`
-	Runtime    json.RawMessage            `json:"runtime"`
-	Commands   map[string]json.RawMessage `json:"commands"`
-	Warnings   []string                   `json:"warnings"`
+	Observation json.RawMessage            `json:"monitor_observation,omitempty"`
+	RuntimeURL  string                     `json:"runtime_url,omitempty"`
+	Runtime     json.RawMessage            `json:"runtime"`
+	Commands    map[string]json.RawMessage `json:"commands"`
+	Warnings    []string                   `json:"warnings"`
 }
 
 // CollectPending 给还没有上下文的 PENDING / COLLECTING 任务写 context_json。
@@ -68,6 +70,10 @@ func buildContext(ctx context.Context, opt CollectOptions) contextDoc {
 		RuntimeURL: opt.RuntimeURL,
 		Commands:   map[string]json.RawMessage{},
 		Warnings:   []string{},
+	}
+	if opt.MonitorDir != "" {
+		raw, _, _ := readObservation(opt.MonitorDir)
+		doc.Observation = raw
 	}
 	snap, err := fetchRuntime(ctx, opt.RuntimeURL)
 	if err != nil {
