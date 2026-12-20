@@ -111,7 +111,7 @@ func runCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr error) {
 	if _, err := CollectPending(cfg.StateDir, CollectOptions{Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
 		return err
 	}
-	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), cfg.models())
+	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), cfg.models(), time.Duration(cfg.ApprovalTTLSeconds)*time.Second)
 	return err
 }
 

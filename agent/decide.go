@@ -24,14 +24,23 @@ type openTask struct {
 // DiagnosePending 处理已有上下文的 PENDING 任务。narrator 只改写说明文字；为 nil 时保留规则原文。
 // 分类、步骤和策略不交给模型。
 func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (int, error) {
-	return diagnosePending(context.Background(), stateDir, now, narrator)
+	return diagnosePending(context.Background(), stateDir, now, narrator, 0)
 }
-func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrator model.Provider) (int, error) {
+func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrator model.Provider, ttl time.Duration) (int, error) {
+	if ttl <= 0 {
+		ttl = time.Duration(defaultConfig().ApprovalTTLSeconds) * time.Second
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
 	st, err := OpenStore(stateDir)
 	if err != nil {
 		return 0, err
 	}
 	defer st.Close()
+	if err := st.expireApprovals(now); err != nil {
+		return 0, err
+	}
 	tasks, err := st.pendingDiagnose()
 	if err != nil {
 		return 0, err
@@ -59,7 +68,7 @@ func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrat
 		p := makePlan(task.taskID, task.eventID, d.Classification, drainStep(d.Classification, task.context))
 		decision := policyOf(d.Classification, p.Steps)
 		status := statusFor(d.Classification, decision, p.Steps)
-		if err := st.saveDiagnosis(task, d, p, decision, status, now); err != nil {
+		if err := st.saveDiagnosis(task, d, p, decision, status, now, ttl); err != nil {
 			return n, err
 		}
 		n++
@@ -125,6 +134,9 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
 			return err
 		}
 		status = "COMPLETED"
+		if err := appendAudit(tx, at, ids[0], "recovery", map[string]any{"status": status, "recovery_task_id": task.taskID}); err != nil {
+			return err
+		}
 	} else if len(ids) > 1 || task.incidentID != "" {
 		status = "WAITING_HUMAN"
 	}
@@ -135,6 +147,11 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
 	if n, _ := res.RowsAffected(); n != 1 {
 		return fmt.Errorf("recovery task changed: %s", task.taskID)
 	}
+	if status == "WAITING_HUMAN" {
+		if err := appendAudit(tx, at, task.taskID, "escalation", map[string]any{"status": status, "reason": "unmatched_recovery"}); err != nil {
+			return err
+		}
+	}
 	detail, _ := json.Marshal(map[string]any{"status": status, "matched": ids})
 	if _, err = tx.Exec("INSERT INTO agent_audit(at,task_id,kind,payload_json) VALUES(?,?,'recovery',?)", at, task.taskID, string(detail)); err != nil {
 		return err
@@ -142,7 +159,7 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
 	return tx.Commit()
 }
 
-func (s *Store) saveDiagnosis(task openTask, d Diagnosis, p Plan, decision, status string, now time.Time) error {
+func (s *Store) saveDiagnosis(task openTask, d Diagnosis, p Plan, decision, status string, now time.Time, ttl time.Duration) error {
 	at := now.UTC().Format(time.RFC3339)
 	evidence, _ := json.Marshal(d.Evidence)
 	steps, _ := json.Marshal(p.Steps)
@@ -173,8 +190,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	if decision == policyApproval && executableDrain(p.Steps) {
 		if _, err := tx.Exec(`
-INSERT INTO agent_approval (plan_id, status, reason, created_at) VALUES (?, 'pending', ?, ?)`,
-			p.ID, d.Cause, at); err != nil {
+INSERT INTO agent_approval (plan_id,status,reason,created_at,expires_at) VALUES (?, 'pending', ?, ?, ?)`,
+			p.ID, d.Cause, at, now.Add(ttl).UTC().Format(time.RFC3339)); err != nil {
 			return err
 		}
 	}
@@ -185,10 +202,7 @@ INSERT INTO agent_approval (plan_id, status, reason, created_at) VALUES (?, 'pen
 	if n, _ := res.RowsAffected(); n != 1 {
 		return fmt.Errorf("task %s was not PENDING", task.taskID)
 	}
-	audit, _ := json.Marshal(map[string]any{"decision": decision, "classification": d.Classification, "executable": approval == 1})
-	if _, err := tx.Exec(`
-INSERT INTO agent_audit (at, task_id, kind, payload_json) VALUES (?, ?, 'diagnosis', ?)`,
-		at, task.taskID, string(audit)); err != nil {
+	if err := auditDiagnosis(tx, at, d, p, decision, status); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -97,7 +97,7 @@ func commandList() []command {
 		},
 		{
 			name:        "agent",
-			description: cli.T("查询 AI Agent 的任务与待审批", "query AI agent tasks and pending approvals"),
+			description: cli.T("查询 Agent 任务和审计，处理审批与人工升级", "inspect agent history and manage approvals and escalations"),
 			register:    newAgentCmd,
 		},
 		{

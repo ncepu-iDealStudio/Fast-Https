@@ -38,6 +38,7 @@ go run ./agent -monitor-dir .\logs\monitor -state-dir .\state\agent
   "fast_https_bin": "fast-https",
   "runtime_url": "http://127.0.0.1:9088/runtime",
   "cert_warn_days": 30,
+  "approval_ttl_seconds": 1800,
   "model_url": "http://127.0.0.1:11434/v1",
   "model": "local"
 }
@@ -60,7 +61,24 @@ fast-https agent approvals --json
 
 库文件不存在或没有心跳时 `agent status` 为 `unknown`，退出码 0。心跳在 30 秒内是 `online`，更旧是 `offline`。
 
+### 事件审计与人工处理
+
+`agent audit` 按记录 ID 从新到旧返回审计。可按 `--task-id`、`--event-id`、`--kind`、`--resource` 和 `--action` 组合过滤。时间区间按 RFC3339 传入，包含 `--since`，不包含 `--until`。默认取 100 条，`--limit` 允许 1 到 500。将上一页末条记录的 ID 传入 `--before-id` 即可翻页。
+
+```powershell
+fast-https agent audit --kind verification --action drain --limit 20 --json
+fast-https agent audit --resource 127.0.0.1:8080 --since 2026-12-01T00:00:00Z --json
+fast-https agent escalations --json
+```
+
+事件、上下文摘要、模型调用、诊断、策略、计划、审批和验证记录可以通过任务 ID 关联。操作审计中的 `operation_id` 对应 `operation get` 的记录。审计查询只返回白名单元数据，旧版纯文本载荷不显示。旧库升级到版本 5 时会增加索引和到期列，历史任务不会补造审计记录。
+
+`agent escalations` 按严重程度和时间列出需要处理的任务。先用 `agent task get <task-id> --json` 查看诊断，再按任务状态处理。对没有活动审批的 `ESCALATED` 和 `WAITING_HUMAN` 任务，可用 `agent resolve <task-id> --outcome resolved --yes` 记录人工结案，误报可改用 `--outcome false-positive`。这只更新任务和审计，不会执行修复操作。待审批或待复核计划仍需走审批流程。
+
 ### 处理审批
+
+新计划在创建时记录 UTC 到期时间 `expires_at`。`approval_ttl_seconds` 是有效秒数，默认 1800，设为 0 时使用默认值。配置变化只影响后续计划。已过期的待批任务转入 `WAITING_HUMAN`，审批状态改为 `expired`。Agent 离线时，CLI 也会在执行前核对期限。升级前没有期限的计划仍按原有规则复核。执行中或待复核的操作不会因到期被重置。
+
 
 `agent approvals --json` 列出待批、执行中和待复核计划，并展示步骤、风险及验证要求。审批时将 `FASTHTTPS_RUNTIME_URL` 指向与 Agent 相同的实例。新任务会核对采集端点、服务启动时间、PID 和配置代次。
 

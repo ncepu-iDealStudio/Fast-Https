@@ -154,6 +154,9 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 		return err
 	}
 	defer release()
+	if err := expireIfDue(db, planID); err != nil {
+		return err
+	}
 	if err := checkPlanSource(db, plan.taskID); err != nil {
 		return err
 	}
@@ -168,6 +171,9 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
 	if !claimed {
+		if err := expireIfDue(db, planID); err != nil {
+			return err
+		}
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "plan is already being approved"}
 	}
 	return executeClaimedApproval(cmd, db, planID, plan.taskID, action, host, cfgPath)
@@ -281,6 +287,9 @@ func claimApproval(db *sql.DB, planID string) (bool, error) {
 }
 
 func transitionApprovalPair(db *sql.DB, planID, approvalFrom, approvalTo, taskFrom, taskTo string) error {
+	return transitionWithAudit(db, planID, approvalFrom, approvalTo, taskFrom, taskTo, approvalTrace{outcome: approvalTo})
+}
+func transitionWithAudit(db *sql.DB, planID, approvalFrom, approvalTo, taskFrom, taskTo string, trace approvalTrace) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -290,17 +299,29 @@ func transitionApprovalPair(db *sql.DB, planID, approvalFrom, approvalTo, taskFr
 	fields := "status = ?"
 	args := []any{approvalTo}
 	switch approvalTo {
-	case "executing", "rejected":
+	case "executing", "rejected", "expired":
+		if approvalFrom == approvalTo {
+			break
+		}
 		fields += ", actor = 'cli', decided_at = ?"
 		args = append(args, now)
 	case "pending":
 		fields += ", actor = NULL, decided_at = NULL"
 	}
-	if err := changedOne(tx.Exec(`UPDATE agent_approval SET `+fields+` WHERE plan_id = ? AND status = ?`, append(args, planID, approvalFrom)...)); err != nil {
+	guard := ""
+	if approvalFrom == "pending" && approvalTo == "executing" {
+		guard = " AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))"
+	} else if approvalTo == "expired" {
+		guard = " AND expires_at IS NOT NULL AND COALESCE(julianday(expires_at),0)<=julianday('now')"
+	}
+	if err := changedOne(tx.Exec(`UPDATE agent_approval SET `+fields+` WHERE plan_id = ? AND status = ?`+guard, append(args, planID, approvalFrom)...)); err != nil {
 		return err
 	}
 	if err := changedOne(tx.Exec(`UPDATE agent_task SET status = ?, updated_at = ?
 WHERE task_id = (SELECT task_id FROM agent_plan WHERE plan_id = ?) AND status = ?`, taskTo, now, planID, taskFrom)); err != nil {
+		return err
+	}
+	if err := recordApproval(tx, now, planID, approvalFrom, approvalTo, taskFrom, taskTo, trace); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -324,6 +345,15 @@ func executeClaimedApproval(cmd *cobra.Command, db *sql.DB, planID, taskID, acti
 		// 名单还没写。审批和任务一起退回，才能再次批准。
 		return approvalRecoveryError(cli.FromStateError("agent.approve", err), restoreApprovalBeforeAction(db, planID))
 	}
+	// Persist the operation ID before any upstream mutation. The status guard
+	// prevents recording an execution against a task that changed concurrently.
+	if err := transitionWithAudit(db, planID, "executing", "executing", "EXECUTING", "EXECUTING", approvalTrace{kind: "operation", operationID: rec.ID, outcome: "prepared"}); err != nil {
+		var finishErr error
+		if rec.Status == operation.StatusRunning {
+			_, finishErr = store.Finish(rec, operation.StatusFailed, "not-started", nil, &operation.ErrorBody{Message: "could not record operation audit"})
+		}
+		return approvalRecoveryError(err, finishErr, restoreApprovalBeforeAction(db, planID))
+	}
 	if rec.Status == operation.StatusSucceeded || alreadyInState(action, host) {
 		return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, true, rec)
 	}
@@ -334,7 +364,7 @@ func executeClaimedApproval(cmd *cobra.Command, db *sql.DB, planID, taskID, acti
 	}
 	if err := applyApprovedDrain(action, host, cfgPath); err != nil {
 		_, finishErr := store.Finish(rec, operation.StatusUnknown, "unconfirmed", nil, &operation.ErrorBody{Message: "drain result not confirmed"})
-		return approvalRecoveryError(err, finishErr, transitionApprovalPair(db, planID, "executing", "review", "EXECUTING", "WAITING_HUMAN"))
+		return approvalRecoveryError(err, finishErr, transitionWithAudit(db, planID, "executing", "review", "EXECUTING", "WAITING_HUMAN", approvalTrace{kind: "operation", operationID: rec.ID, outcome: "unconfirmed"}))
 	}
 	return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, false, rec)
 }
@@ -407,16 +437,16 @@ func verifyAndFinish(cmd *cobra.Command, db *sql.DB, planID, taskID, action, hos
 	if err != nil {
 		failure := &cli.CLIError{Command: "agent.approve", Code: cli.CodeOperationFailed, Message: err.Error(), Cause: err}
 		_, finishErr := store.Finish(rec, operation.StatusUnknown, "unconfirmed", nil, &operation.ErrorBody{Message: "drain result not confirmed"})
-		return approvalRecoveryError(failure, finishErr, transitionApprovalPair(db, planID, "executing", "review", "VERIFYING", "WAITING_HUMAN"))
+		return approvalRecoveryError(failure, finishErr, transitionWithAudit(db, planID, "executing", "review", "VERIFYING", "WAITING_HUMAN", approvalTrace{kind: "verification", operationID: rec.ID, outcome: "unconfirmed", health: health}))
 	}
 	phase := "committed"
 	if idempotent {
 		phase = "already"
 	}
 	if _, err := store.Finish(rec, operation.StatusSucceeded, phase, map[string]any{"address": host, "plan_id": planID, "applied": !idempotent}, nil); err != nil {
-		return approvalRecoveryError(cli.FromStateError("agent.approve", err), transitionApprovalPair(db, planID, "executing", "review", "VERIFYING", "WAITING_HUMAN"))
+		return approvalRecoveryError(cli.FromStateError("agent.approve", err), transitionWithAudit(db, planID, "executing", "review", "VERIFYING", "WAITING_HUMAN", approvalTrace{kind: "verification", operationID: rec.ID, outcome: "operation_record_failed", health: health}))
 	}
-	if err := transitionApprovalPair(db, planID, "executing", "approved", "VERIFYING", "COMPLETED"); err != nil {
+	if err := transitionWithAudit(db, planID, "executing", "approved", "VERIFYING", "COMPLETED", approvalTrace{kind: "verification", operationID: rec.ID, outcome: phase, health: health}); err != nil {
 		code := cli.CodeInternal
 		if errors.Is(err, errApprovalPairChanged) {
 			code = cli.CodeConflict
@@ -424,7 +454,7 @@ func verifyAndFinish(cmd *cobra.Command, db *sql.DB, planID, taskID, action, hos
 		return &cli.CLIError{Command: "agent.approve", Code: code, Message: err.Error(), Cause: err}
 	}
 	data := map[string]any{
-		"plan_id": planID, "address": host, "action": action, "idempotent": idempotent,
+		"plan_id": planID, "address": host, "action": action, "idempotent": idempotent, "operation_id": rec.ID,
 		"config_verified": true, "runtime_health": health,
 	}
 	if cli.JSONMode(cmd) {
@@ -553,6 +583,7 @@ func ensureApprovalColumns(db *sql.DB) error {
 	for _, col := range []struct{ table, name, decl string }{
 		{"agent_plan", "verify_text", "TEXT"},
 		{"agent_plan", "on_failure", "TEXT"},
+		{"agent_approval", "expires_at", "TEXT"},
 		{"agent_approval", "decided_at", "TEXT"},
 		{"agent_approval", "actor", "TEXT"},
 	} {
@@ -676,7 +707,7 @@ func reconcileApproval(cmd *cobra.Command, db *sql.DB, planID string, plan appro
 			status, next, reason = "approved", "COMPLETED", "verified"
 		}
 	}
-	if err := transitionApprovalPair(db, planID, plan.status, status, task, next); err != nil {
+	if err := transitionWithAudit(db, planID, plan.status, status, task, next, approvalTrace{kind: "reconciliation", operationID: rec.ID, outcome: status}); err != nil {
 		return err
 	}
 	if cli.JSONMode(cmd) {
@@ -725,4 +756,17 @@ func checkPlanSource(db *sql.DB, taskID string) error {
 		return conflict
 	}
 	return nil
+}
+
+// Check before contacting Runtime, and again if a deadline elapsed during preflight.
+func expireIfDue(db *sql.DB, planID string) error {
+	var expired bool
+	if err := db.QueryRow(`SELECT status='expired' OR (status='pending' AND expires_at IS NOT NULL AND COALESCE(julianday(expires_at),0)<=julianday('now')) FROM agent_approval WHERE plan_id=?`, planID).Scan(&expired); err != nil || !expired {
+		return err
+	}
+	err := transitionWithAudit(db, planID, "pending", "expired", "WAITING_APPROVAL", "WAITING_HUMAN", approvalTrace{kind: "expiration", outcome: "deadline_elapsed"})
+	if err != nil && !errors.Is(err, errApprovalPairChanged) {
+		return err
+	}
+	return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "approval has expired"}
 }

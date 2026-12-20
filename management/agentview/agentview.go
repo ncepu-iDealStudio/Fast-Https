@@ -6,11 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"fast-https/config"
 	"fast-https/management/logquery"
+	"fast-https/management/redact"
 
 	_ "modernc.org/sqlite"
 )
@@ -45,6 +47,7 @@ type TaskDetail struct {
 }
 
 type Approval struct {
+	ExpiresAt string `json:"expires_at,omitempty"`
 	PlanID    string `json:"plan_id"`
 	Status    string `json:"status"`
 	Reason    string `json:"reason"`
@@ -193,6 +196,15 @@ func ListApprovals(dir string) ([]Approval, error) {
 	if columns == 2 {
 		extra = "IFNULL(p.verify_text,''),IFNULL(p.on_failure,'')"
 	}
+	var hasDeadline bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_approval') WHERE name='expires_at')`).Scan(&hasDeadline); err != nil {
+		return nil, err
+	}
+	if hasDeadline {
+		extra += ",IFNULL(a.expires_at,'')"
+	} else {
+		extra += ",''"
+	}
 	rows, err := db.Query(`SELECT a.plan_id,a.status,IFNULL(a.reason,''),a.created_at,IFNULL(p.steps_json,''),IFNULL(p.risk,''),` + extra + `
  FROM agent_approval a LEFT JOIN agent_plan p ON a.plan_id=p.plan_id
  WHERE a.status IN ('pending','executing','review') ORDER BY a.created_at`)
@@ -203,7 +215,7 @@ func ListApprovals(dir string) ([]Approval, error) {
 	var out []Approval
 	for rows.Next() {
 		var a Approval
-		if err := rows.Scan(&a.PlanID, &a.Status, &a.Reason, &a.CreatedAt, &a.Steps, &a.Risk, &a.Verify, &a.OnFailure); err != nil {
+		if err := rows.Scan(&a.PlanID, &a.Status, &a.Reason, &a.CreatedAt, &a.Steps, &a.Risk, &a.Verify, &a.OnFailure, &a.ExpiresAt); err != nil {
 			return nil, err
 		}
 		a.Reason = scrub(a.Reason)
@@ -227,8 +239,24 @@ func openReadOnly(dir string) (*sql.DB, error) {
 	return sql.Open("sqlite", dsn)
 }
 
+// 事件说明有时混有 key=value 或 JSON 片段，补充日志脱敏器未处理的独立字段。
+var assignment = regexp.MustCompile(`(?i)(["']?([a-z_][a-z0-9_.-]*)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}\]]+)`)
+
 func scrub(s string) string {
 	s = logquery.Redact(s)
+	s = assignment.ReplaceAllStringFunc(s, func(match string) string {
+		parts := assignment.FindStringSubmatch(match)
+		key := strings.ReplaceAll(strings.ToLower(parts[2]), "-", "_")
+		if !redact.IsSensitiveKey(key) && key != "model_key" && key != "model_external_key" {
+			return match
+		}
+		masked := redact.Mask
+		if parts[3][0] == '"' || parts[3][0] == '\'' {
+			quote := parts[3][:1]
+			masked = quote + masked + quote
+		}
+		return parts[1] + masked
+	})
 	s = strings.ReplaceAll(s, "ssl_certificate_key", "")
 	return s
 }

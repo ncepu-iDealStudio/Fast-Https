@@ -171,9 +171,10 @@ func writeApprovablePlan(t *testing.T, path, eventID string, steps []string) {
 	hash := planHash(eventID, "low", approveVerify, approveOnFailure, steps)
 	if _, err := db.Exec(`
 CREATE TABLE agent_event (event_id TEXT PRIMARY KEY, monitor_type TEXT, severity TEXT, summary TEXT, received_at TEXT, source TEXT, snapshot_started_at TEXT);
+CREATE TABLE agent_audit (id INTEGER PRIMARY KEY, at TEXT, task_id TEXT, kind TEXT, payload_json TEXT);
 CREATE TABLE agent_task (task_id TEXT PRIMARY KEY, event_id TEXT, status TEXT, attempts INTEGER, context_json TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE agent_plan (plan_id TEXT PRIMARY KEY, task_id TEXT, event_id TEXT, risk TEXT, plan_hash TEXT, steps_json TEXT, needs_approval INTEGER, verify_text TEXT, on_failure TEXT);
-CREATE TABLE agent_approval (plan_id TEXT PRIMARY KEY, status TEXT, reason TEXT, created_at TEXT, decided_at TEXT, actor TEXT);
+CREATE TABLE agent_approval (plan_id TEXT PRIMARY KEY, status TEXT, reason TEXT, created_at TEXT, decided_at TEXT, actor TEXT,expires_at TEXT);
 `); err != nil {
 		t.Fatal(err)
 	}

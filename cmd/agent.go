@@ -14,10 +14,10 @@ import (
 func newAgentCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "agent",
-		Short: cli.T("查询 AI Agent 的任务与待审批", "query AI agent tasks and pending approvals"),
+		Short: cli.T("查询 Agent 任务和审计，处理审批与人工升级", "inspect agent history and manage approvals and escalations"),
 		Long: cli.T(
-			"只读 Agent 的状态库，不启动 Agent，也不创建任务。\n没有心跳或库文件不存在时 status 为 unknown；心跳超过 30 秒为 offline。",
-			"Read the agent state database. This does not start the agent or create tasks.\nA missing database or heartbeat is unknown. A heartbeat older than 30 seconds is offline."),
+			"查询命令只读状态库。审批、核对和人工结案需要 --yes。\n没有心跳或库文件不存在时 status 为 unknown；心跳超过 30 秒为 offline。",
+			"Queries are read-only. Decisions and manual resolution require --yes.\nA missing database or heartbeat is unknown. A heartbeat older than 30 seconds is offline."),
 		SilenceUsage: true,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
@@ -28,7 +28,7 @@ func newAgentCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	root.PersistentFlags().String("state-dir", "", cli.T("Agent 状态目录", "agent state directory"))
-	root.AddCommand(newAgentStatusCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd(), newAgentReconcileCmd(), newAgentRejectCmd())
+	root.AddCommand(newAgentStatusCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd(), newAgentReconcileCmd(), newAgentRejectCmd(), newAgentAuditCmd(), newAgentEscalationsCmd(), newAgentResolveCmd())
 	return root
 }
 

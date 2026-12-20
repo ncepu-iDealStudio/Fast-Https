@@ -64,7 +64,7 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5}
 	for i, step := range steps {
 		next := i + 1
 		if version >= next {
@@ -178,6 +178,18 @@ func (s *Store) migrateV3() error {
 
 func (s *Store) migrateV4() error {
 	return ensureColumn(s.db, "agent_event", "incident_id", "TEXT")
+}
+
+func (s *Store) migrateV5() error {
+	if err := ensureColumn(s.db, "agent_approval", "expires_at", "TEXT"); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS agent_approval_expiry_idx ON agent_approval(status,expires_at);
+ CREATE INDEX IF NOT EXISTS agent_audit_task_idx ON agent_audit(task_id,id);
+ CREATE INDEX IF NOT EXISTS agent_audit_kind_idx ON agent_audit(kind,id);
+ CREATE INDEX IF NOT EXISTS agent_task_event_idx ON agent_task(event_id);
+ CREATE INDEX IF NOT EXISTS agent_task_status_idx ON agent_task(status,updated_at);`)
+	return err
 }
 
 // migrationHook 让测试在指定版本失败。0 表示不拦截。
@@ -337,6 +349,9 @@ VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?)`,
 		}
 		return false, err
 	}
+	if err := appendAudit(tx, at, "t_"+id, "event", map[string]any{"monitor_type": ev.Type, "severity": ev.Severity, "incident_id": ev.IncidentID, "status": "PENDING"}); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
@@ -390,10 +405,24 @@ ORDER BY created_at`)
 }
 
 func (s *Store) saveContext(taskID, raw string, now time.Time) error {
-	_, err := s.db.Exec(`
-UPDATE agent_task SET context_json = ?, status = 'PENDING', updated_at = ? WHERE task_id = ?`,
-		raw, now.UTC().Format(time.RFC3339), taskID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	at := now.UTC().Format(time.RFC3339)
+	res, err := tx.Exec(`UPDATE agent_task SET context_json=?,status='PENDING',updated_at=?
+ WHERE task_id=? AND status IN ('PENDING','COLLECTING') AND (context_json IS NULL OR context_json='')`, raw, at, taskID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if err := appendAudit(tx, at, taskID, "context", contextSummary(raw)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ContextJSON(taskID string) (string, error) {

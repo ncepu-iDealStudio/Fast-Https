@@ -6,33 +6,36 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // Config 是 Agent 自己的配置，不读站点 fast-https.json。
 // 优先级：命令行 > 配置文件 > 环境变量 > 默认值。
 type Config struct {
-	MonitorDir       string `json:"monitor_dir"`
-	StateDir         string `json:"state_dir"`
-	FastHTTPSBin     string `json:"fast_https_bin"`
-	RuntimeURL       string `json:"runtime_url"`
-	CertWarnDays     int    `json:"cert_warn_days"`
-	ModelURL         string `json:"model_url"`
-	Model            string `json:"model"`
-	ModelExternalURL string `json:"model_external_url"`
-	ModelExternal    string `json:"model_external"`
-	ModelExternalKey string `json:"model_external_key"`
-	ModelKey         string `json:"model_key"`
+	ApprovalTTLSeconds int    `json:"approval_ttl_seconds"`
+	MonitorDir         string `json:"monitor_dir"`
+	StateDir           string `json:"state_dir"`
+	FastHTTPSBin       string `json:"fast_https_bin"`
+	RuntimeURL         string `json:"runtime_url"`
+	CertWarnDays       int    `json:"cert_warn_days"`
+	ModelURL           string `json:"model_url"`
+	Model              string `json:"model"`
+	ModelExternalURL   string `json:"model_external_url"`
+	ModelExternal      string `json:"model_external"`
+	ModelExternalKey   string `json:"model_external_key"`
+	ModelKey           string `json:"model_key"`
 }
 
 func defaultConfig() Config {
 	return Config{
-		MonitorDir:    "logs/monitor",
-		StateDir:      "state/agent",
-		FastHTTPSBin:  "fast-https",
-		RuntimeURL:    "http://127.0.0.1:9088/runtime",
-		CertWarnDays:  defaultCertWarnDays,
-		Model:         "local",
-		ModelExternal: "external",
+		ApprovalTTLSeconds: 1800,
+		MonitorDir:         "logs/monitor",
+		StateDir:           "state/agent",
+		FastHTTPSBin:       "fast-https",
+		RuntimeURL:         "http://127.0.0.1:9088/runtime",
+		CertWarnDays:       defaultCertWarnDays,
+		Model:              "local",
+		ModelExternal:      "external",
 	}
 }
 
@@ -106,6 +109,9 @@ func mergeConfig(cfg *Config, file Config) {
 	if v := strings.TrimSpace(file.RuntimeURL); v != "" {
 		cfg.RuntimeURL = v
 	}
+	if file.ApprovalTTLSeconds != 0 {
+		cfg.ApprovalTTLSeconds = file.ApprovalTTLSeconds
+	}
 	if file.CertWarnDays > 0 {
 		cfg.CertWarnDays = file.CertWarnDays
 	}
@@ -132,6 +138,9 @@ func mergeConfig(cfg *Config, file Config) {
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.MonitorDir) == "" || strings.TrimSpace(c.StateDir) == "" {
 		return fmt.Errorf("monitor_dir and state_dir must not be empty")
+	}
+	if c.ApprovalTTLSeconds < 0 || int64(c.ApprovalTTLSeconds) > int64((1<<63-1)/time.Second) {
+		return fmt.Errorf("approval_ttl_seconds is outside the supported duration range")
 	}
 	if c.CertWarnDays < 1 {
 		return fmt.Errorf("cert_warn_days must be at least 1")
