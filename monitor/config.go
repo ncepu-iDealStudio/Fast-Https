@@ -74,6 +74,8 @@ func (d *Duration) UnmarshalJSON(raw []byte) error {
 // Config 是 Monitor 自己的配置，独立于站点配置 fast-https.json。
 // 它只决定采什么、多久采一次、往哪里写。
 type Config struct {
+	ServiceIntent string   `json:"service_intent,omitempty"`
+	HealthPort    int      `json:"health_port,omitempty"`
 	Interval      Duration `json:"interval"`
 	Timeout       Duration `json:"timeout"`
 	SnapshotURL   string   `json:"snapshot_url"`
@@ -154,6 +156,8 @@ func LoadConfig(path string) (Config, error) {
 
 // mergeConfig 用配置文件里的非零字段覆盖默认值。
 func mergeConfig(cfg *Config, file configFile) {
+	cfg.ServiceIntent = file.ServiceIntent
+	cfg.HealthPort = file.HealthPort
 	if file.Interval != 0 {
 		cfg.Interval = file.Interval
 	}
@@ -207,6 +211,14 @@ func mergeConfig(cfg *Config, file configFile) {
 
 // Validate 挡住会让采集空转的配置。它不检查目录可写：目录在首次落盘时才需要。
 func (c Config) Validate() error {
+	switch c.ServiceIntent {
+	case "", "unknown", "running", "maintenance", "stopped":
+	default:
+		return fmt.Errorf("invalid service_intent %q", c.ServiceIntent)
+	}
+	if c.HealthPort < 0 || c.HealthPort > 65535 || c.HealthPort == 9088 || c.HealthPort == 9089 {
+		return fmt.Errorf("invalid health_port %d", c.HealthPort)
+	}
 	if c.Interval.D() < 100*time.Millisecond {
 		return fmt.Errorf("interval %s is too small (minimum 100ms)", c.Interval.D())
 	}
@@ -241,5 +253,17 @@ func (c Config) Validate() error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("invalid snapshot_url %q", c.SnapshotURL)
 	}
+	if c.HealthPort != 0 {
+		if u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1" {
+			return fmt.Errorf("health_port requires a local snapshot_url")
+		}
+		if u.Port() == fmt.Sprint(c.HealthPort) {
+			return fmt.Errorf("health_port must be independent of snapshot_url")
+		}
+	}
 	return nil
+}
+
+func (c Config) plannedStop() bool {
+	return c.ServiceIntent == "maintenance" || c.ServiceIntent == "stopped"
 }

@@ -4,14 +4,15 @@ import "encoding/json"
 
 // lineEvent 是 events.jsonl 里 Agent 需要的字段。其余键忽略。
 type lineEvent struct {
-	Time       string        `json:"time"`
-	Type       string        `json:"type"`
-	Severity   string        `json:"severity"`
-	Message    string        `json:"message"`
-	NotAfter   string        `json:"not_after,omitempty"`
-	IncidentID string        `json:"incident_id,omitempty"`
-	EventID    string        `json:"event_id"`
-	Snapshot   *lineSnapshot `json:"snapshot"`
+	Evidence   json.RawMessage `json:"evidence,omitempty"`
+	Time       string          `json:"time"`
+	Type       string          `json:"type"`
+	Severity   string          `json:"severity"`
+	Message    string          `json:"message"`
+	NotAfter   string          `json:"not_after,omitempty"`
+	IncidentID string          `json:"incident_id,omitempty"`
+	EventID    string          `json:"event_id"`
+	Snapshot   *lineSnapshot   `json:"snapshot"`
 }
 
 type lineSnapshot struct {

@@ -143,6 +143,7 @@ func TestUnreachableAfterThreeFailures(t *testing.T) {
 	h.pointAt(deadURL(t))
 
 	for i := 0; i < failThreshold; i++ {
+		h.clock.Advance(time.Second)
 		if obs, _ := h.observe(); obs.Kind != FailUnreachable {
 			t.Fatalf("run %d: kind = %s, want unreachable", i+1, obs.Kind)
 		}
@@ -170,6 +171,7 @@ func TestRecoveredAfterUnreachable(t *testing.T) {
 	h := newHarness(t)
 	h.pointAt(deadURL(t))
 	for i := 0; i < failThreshold; i++ {
+		h.clock.Advance(time.Second)
 		h.observe()
 	}
 	h.pointAt(snapshotServer(t, func() string { return snapshotBody(1, "2026-11-08T09:00:00.000+08:00", 3) }).URL)
@@ -177,6 +179,14 @@ func TestRecoveredAfterUnreachable(t *testing.T) {
 	if obs, _ := h.observe(); obs.Kind != CollectOK {
 		t.Fatalf("kind = %s, want ok", obs.Kind)
 	}
+	if st := h.readStatus(); st.Healthy || st.IncidentID == "" {
+		t.Fatalf("unconfirmed recovery %+v", st)
+	}
+	h.clock.Advance(time.Second)
+	h.pointAt(snapshotServer(t, func() string {
+		return strings.Replace(snapshotBody(1, "2026-11-08T09:00:00.000+08:00", 4), "10:00:00", "10:00:04", 1)
+	}).URL)
+	h.observe()
 	if n := countEvents(h.readEvents(), EventRecovered); n != 1 {
 		t.Fatalf("recovered events = %d, want 1", n)
 	}

@@ -10,17 +10,25 @@ import (
 
 // Metrics 只暴露本地观测协议的已知字段，不透传地址或任意 JSON。
 type Metrics struct {
-	AgentStatus   string          `json:"agent_status"`
-	MonitorStatus string          `json:"monitor_status"`
-	ServiceState  string          `json:"service_state"`
-	SampledAt     string          `json:"sampled_at,omitempty"`
-	LastSuccess   string          `json:"last_success_at,omitempty"`
-	IntervalMS    int64           `json:"interval_ms,omitempty"`
-	Collection    string          `json:"collection,omitempty"`
-	Process       *ProcessMetrics `json:"process,omitempty"`
+	Triage        *IncidentDecision `json:"triage,omitempty"`
+	AgentStatus   string            `json:"agent_status"`
+	MonitorStatus string            `json:"monitor_status"`
+	ServiceState  string            `json:"service_state"`
+	SampledAt     string            `json:"sampled_at,omitempty"`
+	LastSuccess   string            `json:"last_success_at,omitempty"`
+	IntervalMS    int64             `json:"interval_ms,omitempty"`
+	Collection    string            `json:"collection,omitempty"`
+	Process       *ProcessMetrics   `json:"process,omitempty"`
 	*ServiceMetrics
 }
 
+type IncidentDecision struct {
+	At             string `json:"at"`
+	Classification string `json:"classification"`
+	Reason         string `json:"reason"`
+	Action         string `json:"action"`
+	BlockedReason  string `json:"blocked_reason"`
+}
 type ProcessMetrics struct {
 	State       string  `json:"state"`
 	PID         int     `json:"pid,omitempty"`
@@ -109,12 +117,13 @@ func ReadMetrics(dir string) (Metrics, error) {
 
 func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 	var s struct {
-		Version     string          `json:"schema_version"`
-		At          time.Time       `json:"sampled_at"`
-		Interval    int64           `json:"interval_ms"`
-		LastSuccess string          `json:"last_success_at"`
-		Collection  string          `json:"collection"`
-		Process     *ProcessMetrics `json:"process"`
+		Triage      *IncidentDecision `json:"triage"`
+		Version     string            `json:"schema_version"`
+		At          time.Time         `json:"sampled_at"`
+		Interval    int64             `json:"interval_ms"`
+		LastSuccess string            `json:"last_success_at"`
+		Collection  string            `json:"collection"`
+		Process     *ProcessMetrics   `json:"process"`
 		ServiceMetrics
 	}
 	if json.Unmarshal(raw, &s) != nil || s.Version != "1" || s.At.IsZero() || s.Interval < 100 || s.Collection == "" {
@@ -139,5 +148,6 @@ func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 		out.ServiceState = s.Server.State
 		out.ServiceMetrics = &s.ServiceMetrics
 	}
+	out.Triage = s.Triage
 	return out
 }

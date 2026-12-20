@@ -15,7 +15,9 @@ func TestDistinctIncidents(t *testing.T) {
 		for i := 0; i < 3; i++ {
 			pair = append(pair, e.Observe(failObservation(at.Add(time.Duration(i)*time.Second), FailStatus))...)
 		}
-		pair = append(pair, e.Observe(okObservation(at.Add(4*time.Second), 42, "same", 0, 0, 0))...)
+		for _, offset := range []time.Duration{4, 5} {
+			pair = append(pair, e.Observe(okObservation(at.Add(offset*time.Second), 42, "same", 0, 0, 0))...)
+		}
 		incident := ""
 		for _, ev := range pair {
 			if ev.Type != EventUnreachable && ev.Type != EventRecovered {
@@ -43,7 +45,7 @@ func TestDistinctIncidents(t *testing.T) {
 }
 
 func TestRunnerRemembersIncident(t *testing.T) {
-	cfg := Config{Dir: t.TempDir(), SnapshotURL: "http://127.0.0.1:9088/runtime"}
+	cfg := Config{Interval: Duration(DefaultInterval), Dir: t.TempDir(), SnapshotURL: "http://127.0.0.1:9088/runtime"}
 	r := NewRunner(cfg, nil, nil)
 	for i := 0; i < 3; i++ {
 		obs := failObservation(ruleBaseTime.Add(time.Duration(i)*time.Second), FailStatus)
@@ -53,7 +55,8 @@ func TestRunnerRemembersIncident(t *testing.T) {
 		}
 	}
 	restarted := NewRunner(cfg, nil, nil)
-	events := restarted.engine.Observe(okObservation(ruleBaseTime.Add(time.Minute), 8, "new", 0, 0, 0))
+	restarted.engine.Observe(okObservation(ruleBaseTime.Add(time.Minute), 8, "new", 0, 0, 0))
+	events := restarted.engine.Observe(okObservation(ruleBaseTime.Add(time.Minute+time.Second), 8, "new", 0, 0, 0))
 	for _, ev := range events {
 		if ev.Type == EventRecovered && ev.IncidentID == r.engine.incidentID && ev.IncidentID != "" {
 			return

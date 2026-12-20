@@ -34,10 +34,11 @@ func readObservation(dir string) (json.RawMessage, time.Duration, error) {
 		return nil, time.Second, err
 	}
 	var sample struct {
-		Version    string    `json:"schema_version"`
-		At         time.Time `json:"sampled_at"`
-		Interval   int64     `json:"interval_ms"`
-		Collection string    `json:"collection"`
+		Evidence   *incidentEvidence `json:"evidence"`
+		Version    string            `json:"schema_version"`
+		At         time.Time         `json:"sampled_at"`
+		Interval   int64             `json:"interval_ms"`
+		Collection string            `json:"collection"`
 		Server     struct {
 			PID   int    `json:"pid"`
 			State string `json:"state"`
@@ -53,7 +54,7 @@ func readObservation(dir string) (json.RawMessage, time.Duration, error) {
 	if sample.Collection == "ok" && (sample.Server.PID <= 0 || sample.Server.State == "" || sample.Server.Start == "" || sample.Requests == nil || sample.Requests.Total == nil) {
 		return nil, time.Second, nil
 	}
-	return raw, time.Duration(min(sample.Interval/2, 1000)) * time.Millisecond, nil
+	return attachTriage(raw, sample.Evidence, sample.At), time.Duration(min(sample.Interval/2, 1000)) * time.Millisecond, nil
 }
 
 func (s *Store) refreshObservation(dir string) (time.Duration, error) {

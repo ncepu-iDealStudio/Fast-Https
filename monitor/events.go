@@ -46,6 +46,7 @@ const (
 // Event 是一行事件 JSON。字段是白名单：时间、类型、规则、级别、说明、稳定 ID，
 // 以及可选的 snapshot 摘要。不写请求 URI、上游地址、证书路径。
 type Event struct {
+	Evidence   *Evidence     `json:"evidence,omitempty"`
 	Time       string        `json:"time"`
 	Type       string        `json:"type"`
 	Rule       string        `json:"rule"`
@@ -72,6 +73,7 @@ type EventSummary struct {
 // MonitorStatus 与 CLI 读取的状态文件同形。写的是 Monitor 自己的 pid 与最近一次采集结果，
 // 不写被测进程的内部状态。
 type MonitorStatus struct {
+	PlannedStop   bool   `json:"planned_stop,omitempty"`
 	IncidentID    string `json:"incident_id,omitempty"`
 	EndpointID    string `json:"endpoint_id,omitempty"`
 	SchemaVersion string `json:"schema_version"`

@@ -38,6 +38,10 @@ func (u *UpstreamInfo) summary() *UpstreamSummary {
 	}
 	s := &UpstreamSummary{}
 	for _, node := range u.Nodes {
+		if node.Drained {
+			s.Drained++
+			continue
+		}
 		switch node.Health {
 		case "healthy":
 			s.Healthy++
@@ -46,10 +50,7 @@ func (u *UpstreamInfo) summary() *UpstreamSummary {
 		default:
 			s.Unknown++
 		}
-		if node.Drained {
-			s.Drained++
-		}
-		if node.HTTPStatus >= 500 && node.HTTPStatus < 600 {
+		if node.Health == "healthy" && node.HTTPStatus >= 500 && node.HTTPStatus < 600 {
 			s.HTTP5xx++
 		}
 	}
@@ -58,6 +59,7 @@ func (u *UpstreamInfo) summary() *UpstreamSummary {
 
 // Latest 只包含本轮样本。采集失败时仍可单独报告已确认进程的内存。
 type Latest struct {
+	Evidence      *Evidence        `json:"evidence,omitempty"`
 	SchemaVersion string           `json:"schema_version"`
 	SampledAt     time.Time        `json:"sampled_at"`
 	IntervalMS    int64            `json:"interval_ms"`

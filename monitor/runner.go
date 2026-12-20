@@ -21,6 +21,7 @@ type Runner struct {
 	engine *Engine
 	certs  *certChecker
 
+	history           []Signal
 	lastEventAt       string
 	confirmedIdentity string
 	previous          Snapshot
@@ -50,10 +51,11 @@ func NewRunner(cfg Config, clk Clock, logger *log.Logger) *Runner {
 	// 状态文件只保留端点摘要，切换采集目标时不能接续旧故障。
 	var prev MonitorStatus
 	if raw, err := os.ReadFile(r.sink.path(StatusFile)); err == nil && json.Unmarshal(raw, &prev) == nil &&
-		prev.EndpointID == r.endpointID() && prev.Status == StatusUnhealthy && len(prev.IncidentID) == 32 {
+		(!prev.PlannedStop || cfg.plannedStop()) && prev.EndpointID == r.endpointID() && prev.Status == StatusUnhealthy && len(prev.IncidentID) == 32 {
 		if _, err := hex.DecodeString(prev.IncidentID); err == nil {
 			r.engine.unreachable = true
 			r.engine.incidentID = prev.IncidentID
+			r.engine.plannedStop = prev.PlannedStop
 			r.lastEventAt = prev.LastEventAt
 		}
 	}
@@ -80,11 +82,21 @@ func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
 		}
 	}
 	obs.Process = r.verifyProcess(before, obs)
+	if r.cfg.HealthPort > 0 && (obs.Kind != CollectOK || r.engine.unreachable) {
+		obs.Probe = probeHealth(ctx, r.cfg.HealthPort, min(r.cfg.Timeout.D(), portProbeTimeout))
+	}
 	latest := r.latest(obs)
+	events := r.engine.Observe(obs)
+	latest.Evidence = r.evidence(obs, latest)
+	for i := range events {
+		switch events[i].Type {
+		case EventCollectError, EventUnreachable, EventRecovered, EventRestarted:
+			events[i].Evidence = latest.Evidence
+		}
+	}
 	if err := r.sink.writeJSON("latest.json", latest); err != nil {
 		r.logger.Printf("write latest: %v", err)
 	}
-	events := r.engine.Observe(obs)
 	events = append(events, r.certs.Check(obs.At)...)
 
 	if obs.Kind == CollectOK {
@@ -130,11 +142,16 @@ func (r *Runner) statusOf(obs Observation) MonitorStatus {
 		LastCollectAt: obs.At.Format(TimeFormat),
 		LastEventAt:   r.lastEventAt,
 	}
-	if obs.Kind != CollectOK {
+	if obs.Kind != CollectOK || r.engine.unreachable {
 		st.Status = StatusUnhealthy
 		st.Healthy = false
-		st.LastError = r.engine.FailureText(obs)
+		if obs.Kind != CollectOK {
+			st.LastError = r.engine.FailureText(obs)
+		} else {
+			st.LastError = "awaiting two successful observations"
+		}
 		if r.engine.unreachable {
+			st.PlannedStop = r.engine.plannedStop
 			st.IncidentID = r.engine.incidentID
 			st.EndpointID = r.endpointID()
 		}

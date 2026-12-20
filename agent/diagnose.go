@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"strconv"
+	"time"
 )
 
 // Diagnosis 是规则诊断结果。原因引用事件原文，不调用模型。
@@ -114,4 +115,28 @@ func jsonNumber(raw, key string) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatUint(count, 10), true
+}
+
+// 新版事件自带时间对齐的证据。历史事件继续走原来的保守处理路径。
+func (t openTask) triage() (Diagnosis, bool) {
+	if (t.kind != "collect_error" && t.kind != "unreachable") || !validEventID(t.incidentID) {
+		return Diagnosis{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, t.eventTime)
+	var ev incidentEvidence
+	if err != nil || json.Unmarshal([]byte(t.observation), &ev) != nil {
+		return Diagnosis{}, false
+	}
+	d := ev.evaluate(at)
+	if d == nil || ev.History[len(ev.History)-1].Collection == "ok" {
+		return Diagnosis{}, false
+	}
+	if t.kind == "collect_error" && d.Classification != "planned_stop" {
+		d.Classification = "collection_warning"
+		d.Reason = "本次采集错误已记录，同一故障只在确认不可达时升级"
+		d.Action = "record"
+	}
+	return Diagnosis{Classification: d.Classification, Subject: "incident " + t.incidentID,
+		Cause: d.Reason + "。" + d.BlockedReason, Impact: impactText(d.Classification),
+		Evidence: []string{"event.evidence", d.At.Format(time.RFC3339Nano), d.Action}, NeedsHuman: d.Action != "record"}, true
 }

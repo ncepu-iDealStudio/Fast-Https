@@ -28,6 +28,9 @@ func newAgentMetricsCmd() *cobra.Command {
 			if m.SampledAt != "" {
 				fmt.Fprintf(w, "sample: %s  collection: %s\n", m.SampledAt, m.Collection)
 			}
+			if d := m.Triage; d != nil {
+				fmt.Fprintf(w, "triage: %s  action: %s\n%s。%s\n", d.Classification, d.Action, d.Reason, d.BlockedReason)
+			}
 			if p := m.Process; p != nil {
 				fmt.Fprintf(w, "process: %s", p.State)
 				if p.PID > 0 {

@@ -15,7 +15,9 @@
 | `5xx_ratio` | 只在一个未摘除地址明确为 `unhealthy` 且每个受影响的代理组都有健康备用时生成摘除计划。快照包含无法关联的其他代理组、备用节点最近返回 5xx 或证据不充分时，转人工判断 |
 | `port_probe` | 业务端口探测失败无法定位具体上游，转人工判断 |
 | `stuck_suspected`、`certificate_expiring` | `WAITING_HUMAN`，没有可执行步骤 |
-| `unreachable`、`collect_error`、无法识别的类型 | `ESCALATED` |
+| `collect_error` | 新版 Monitor 提供故障编号和有效证据时，记录为 `collection_warning` 并完成，保留原始事件和审计 |
+| `unreachable` | 仅确认后升级一次，明确声明维护或停止时按 `planned_stop` 记录并完成 |
+| 缺少证据的旧版采集故障、无法识别的类型 | 保持保守处理，`ESCALATED` |
 | `recovered` | 按 `incident_id` 关闭同一轮的不可达任务，冷启动时无需快照。旧日志按启动时间匹配。匹配不唯一时转人工复核 |
 | `restarted` | 只记录，`COMPLETED` |
 
@@ -77,6 +79,22 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 | `rates.http_5xx_ratio`、`request_duration` | 采样窗口内的 5xx 占已完成 2xx 至 5xx 响应的比例。没有完成响应时省略。延迟直方图为实例启动以来的累计值，单位毫秒 |
 | `process.memory_bytes`、`process.source` | Windows 工作集或 Linux VmRSS，以字节计。仅在本机 PID 文件、进程身份和服务实例匹配时提供，未取得读数时省略。容器中需确保进程命名空间一致 |
 | `listeners`、`upstream` | 监听端口配置及上游被动健康统计。没有近期样本时为未知。最近返回 5xx 的节点单独计数，不暴露上游地址 |
+
+### 异常判断
+
+`fast-https agent metrics --json` 的 `data.triage` 包含证据时间 `at`、分类 `classification`、依据 `reason`、建议 `action` 及禁止重启原因 `blocked_reason`。样本过期时隐藏旧判断。Monitor 的[配置和独立静态探针](21-monitor.md)决定可用证据。Agent 对事件发生时最多三条连续采样做规则判断，另存任务复查时的上下文。模型不参与这些故障的定性和执行。
+
+| 主要分类 | 运维含义 |
+|---|---|
+| `planned_stop`、`observing`、`recovering` | 已声明维护或停机，或仍需等待连续异常、连续恢复样本 |
+| `management_unavailable` | 管理接口持续失联，静态业务探针仍成功 |
+| `hang_suspected` | 同一已确认进程仍存活，两个通道连续三次失败。需人工排除负载过高和探针配置错误 |
+| `process_missing`、`unavailable_unknown` | 声明应运行却连续缺少 PID 文件，或退出原因、进程、业务证据不足。还需核对托管器状态 |
+| `monitor_fault`、`probe_invalid`、`business_probe_failed` | 采集协议或状态异常、静态响应不符合预期、管理面恢复但静态探测仍失败 |
+| `memory_rising`、`load_rising` | 同一实例三次内存递增，或 QPS 连续上升且三个窗口均有 5xx。仅提示观察趋势 |
+| `upstream_failure`、`all_upstreams_unhealthy`、`upstream_http_error` | 连续观察到部分或全部未摘除上游网络失败、近期有效的 HTTP 5xx。无样本的节点保持未知 |
+
+部署意图由 Monitor 配置明确声明。仅凭 PID 文件缺失无法区分管理员停服和崩溃。规则不会触发重启或授予审批权限。旧版事件没有本轮证据时保持原处理方式，不批量关闭历史人工任务。
 
 ### 事件审计与人工处理
 

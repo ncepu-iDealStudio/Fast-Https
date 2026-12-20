@@ -11,14 +11,15 @@ import (
 )
 
 type openTask struct {
-	taskID     string
-	eventID    string
-	kind       string
-	message    string
-	startedAt  string
-	eventTime  string
-	incidentID string
-	context    string
+	taskID      string
+	eventID     string
+	kind        string
+	message     string
+	startedAt   string
+	eventTime   string
+	incidentID  string
+	observation string
+	context     string
 }
 
 // DiagnosePending 处理已有上下文的 PENDING 任务。narrator 只改写说明文字；为 nil 时保留规则原文。
@@ -58,7 +59,13 @@ func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrat
 			continue
 		}
 		d := diagnose(task.kind, task.message, task.startedAt, task.context)
-		text, audit := narrate(ctx, narrator, d)
+		text, audit := d.Cause, ""
+		if triage, ok := task.triage(); ok {
+			d = triage
+			text = d.Cause
+		} else {
+			text, audit = narrate(ctx, narrator, d)
+		}
 		d.Cause = text
 		if audit != "" {
 			if _, err := st.db.Exec("INSERT INTO agent_audit(at,task_id,kind,payload_json) VALUES(?,?,'model_call',?)", time.Now().UTC().Format(time.RFC3339), task.taskID, audit); err != nil {
@@ -78,7 +85,7 @@ func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrat
 
 func (s *Store) pendingDiagnose() ([]openTask, error) {
 	rows, err := s.db.Query(`
-SELECT t.task_id, t.event_id, e.monitor_type, e.summary, IFNULL(e.snapshot_started_at, ''), IFNULL(e.event_time, ''), IFNULL(e.incident_id,''), IFNULL(t.context_json, '')
+SELECT t.task_id, t.event_id, e.monitor_type, e.summary, IFNULL(e.snapshot_started_at, ''), IFNULL(e.event_time, ''), IFNULL(e.incident_id,''), IFNULL(e.observation_json,''), IFNULL(t.context_json, '')
 FROM agent_task t
 JOIN agent_event e ON e.event_id = t.event_id
 WHERE t.status = 'PENDING' AND t.context_json IS NOT NULL AND t.context_json != ''
@@ -90,7 +97,7 @@ ORDER BY t.created_at, t.rowid`)
 	var out []openTask
 	for rows.Next() {
 		var t openTask
-		if err := rows.Scan(&t.taskID, &t.eventID, &t.kind, &t.message, &t.startedAt, &t.eventTime, &t.incidentID, &t.context); err != nil {
+		if err := rows.Scan(&t.taskID, &t.eventID, &t.kind, &t.message, &t.startedAt, &t.eventTime, &t.incidentID, &t.observation, &t.context); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -111,7 +118,8 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
  AND ((?1<>'' AND e.incident_id=?1) OR
       (?1='' AND IFNULL(e.incident_id,'')='' AND ?2<>'' AND e.snapshot_started_at=?2
        AND (IFNULL(e.event_time,'')='' OR e.event_time<=?3)))
- AND t.status IN ('PENDING','ESCALATED','WAITING_HUMAN') LIMIT 2`, task.incidentID, task.startedAt, task.eventTime)
+ AND (t.status IN ('PENDING','ESCALATED','WAITING_HUMAN')
+ OR (?1<>'' AND t.status='COMPLETED' AND EXISTS(SELECT 1 FROM agent_diagnosis d WHERE d.task_id=t.task_id AND d.classification='planned_stop'))) LIMIT 2`, task.incidentID, task.startedAt, task.eventTime)
 	if err != nil {
 		return err
 	}

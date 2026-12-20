@@ -89,6 +89,7 @@ type ListenerInfo struct {
 
 // Observation 是一次采集的结果。Raw 只在成功时有值，用于原样追加到快照文件。
 type Observation struct {
+	Probe    string
 	Process  ProcessSample
 	At       time.Time
 	Kind     FailKind
