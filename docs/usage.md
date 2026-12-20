@@ -196,6 +196,7 @@ fast-https site delete blog --yes
 ```
 
 - **site add**：`--domain` 必填，站点名由域名规范化得到；`--root` 或 `--proxy-pass` 二选一。同名或同 `server_name` 已存在时退出码 10。`--root` 必须是已存在的目录，不能含 `..`，也不能指向配置、证书、状态或日志目录。非 dry-run 必须 `--yes`。
+- 多上游可用 `--proxy-pass '["http://a:80","http://b:80"]'`。桌面端在反代地址框中用空格分隔完整 URL。
 - **site update**：只允许 `--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`。内联在主配置 `http.server[]` 里的站点返回退出码 11。注释与未建模字段由补丁保留。
 - **site disable / enable**：把 `<name>.json` 改名为 `<name>.json.disabled` 或改回（`include` 只加载 `*.json`）。`site list --json` 里停用站点为 `enabled: false`。
 - **site delete**：必须 `--yes`。只删站点配置文件，不删内容目录、证书、私钥；配置仍留在版本快照里，可用 `config rollback` 找回。
@@ -514,8 +515,10 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `monitor events` | 只读 `events.jsonl`。`--since`、`--limit`（默认 100，上限 1000）、`--severity`（`info`、`warning`、`error`、`critical`）。坏行跳过并计数，事件文本只作为数据返回。有 `snapshot` 时 JSON 带回白名单摘要 |
 | `upstream drain <address>` / `upstream undrain <address>` | 把地址放进或移出摘除名单，必须 `--yes`。不改 `proxy_pass`。某个 location 因此没有剩余地址时退出码 6，名单不变 |
 | `agent status` | 只读 Agent 状态库。没有库或没有心跳时 `status` 为 `unknown`，心跳超过 30 秒为 `offline`，30 秒内为 `online`（退出码 0）。不启动 Agent，不创建任务 |
-| `agent tasks` / `agent task get` / `agent approvals` | 只读任务、一条任务的诊断与计划、以及 `pending` 审批。审批原因会脱敏 |
+| `agent tasks` / `agent task get` / `agent approvals` | 只读任务、一条任务的诊断与计划、以及待审批、执行中和待复核计划。审批原因会脱敏 |
 | `agent approve <plan-id> --yes` | 只执行计划中唯一的 `upstream drain` 或 `upstream undrain`。步骤哈希不一致时退出码 10，名单不变。会摘掉最后一个地址时退出码 6，名单和 `proxy_pass` 都不变 |
+| `agent reconcile <plan-id> --yes` | 核对操作记录、名单及运行时，更新中断的审批和任务。不会重放操作。不能确认时转人工复核 |
+| `agent reject <plan-id> --yes` | 拒绝待批计划或人工关闭待复核计划，保留已生效的名单修改 |
 | `site add` | 受控新增站点（`--domain`、`--root` 或 `--proxy-pass`、`--listen`、`--tls`）。走配置事务，非 dry-run 必须 `--yes`。同名或同 `server_name` 退出码 10 |
 | `site update <name>` | 受控更新白名单字段（`--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`）。内联主配置站点退出码 11 |
 | `site delete <name>` | 受控删除站点配置（不删内容目录与证书）。必须 `--yes` |
@@ -548,7 +551,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文
 
 ### 10.2 机器可读输出与退出码
 
-根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent tasks`、`agent task get`、`agent approvals`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
+根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
 
 `--json` 下标准输出只有一个 JSON 文档，控制台日志改到标准错误。采用封套的命令输出如下格式：
 

@@ -49,6 +49,7 @@ type Engine struct {
 
 	failStreak  int
 	unreachable bool
+	incidentID  string
 	lastKind    FailKind
 
 	haveBase  bool
@@ -120,6 +121,8 @@ func (e *Engine) onFailure(obs Observation) []Event {
 	e.lastKind = obs.Kind
 	if e.failStreak >= failThreshold && !e.unreachable {
 		e.unreachable = true
+		// 即使首次采集就失败，也能关联同一轮恢复。
+		e.incidentID = eventID(Event{Type: EventUnreachable, Message: obs.At.UTC().Format(time.RFC3339Nano)})
 		msg := fmt.Sprintf("%d consecutive collection failures: %s", e.failStreak, e.FailureText(obs))
 		if ev, ok := e.fire(obs, EventUnreachable, "error", msg, nil, false); ok {
 			events = append(events, ev)
@@ -321,13 +324,18 @@ func (e *Engine) fire(obs Observation, rule, severity, message string, summary *
 		}
 	}
 	e.lastFired[rule] = obs.At
+	incident := e.incidentID
+	if rule != EventUnreachable && rule != EventRecovered {
+		incident = eventID(Event{Type: rule, Message: obs.At.UTC().Format(time.RFC3339Nano)})
+	}
 	return Event{
-		Time:     obs.At.Format(TimeFormat),
-		Type:     rule,
-		Rule:     rule,
-		Severity: severity,
-		Message:  message,
-		Summary:  summary,
+		IncidentID: incident,
+		Time:       obs.At.Format(TimeFormat),
+		Type:       rule,
+		Rule:       rule,
+		Severity:   severity,
+		Message:    message,
+		Summary:    summary,
 	}, true
 }
 

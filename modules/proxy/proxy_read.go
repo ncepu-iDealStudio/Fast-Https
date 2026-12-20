@@ -207,16 +207,20 @@ func (rcc *ReadConnectionClose) proxyReadAll() ([]byte, error) {
 	var resData []byte
 	tmpByte := make([]byte, 1024)
 	for {
-		len_once, err := rcc.p.Read(tmpByte)
-		if err != nil {
-			if err == io.EOF { // read all
-				break
-			} else {
-				rcc.p.Close()
-				return nil, err // can't read
-			}
+		n, err := rcc.p.Read(tmpByte)
+		// Read 可以同时返回最后一段数据和 EOF。
+		resData = append(resData, tmpByte[:n]...)
+		if err == io.EOF {
+			break
 		}
-		resData = append(resData, tmpByte[:len_once]...)
+		if err != nil {
+			rcc.p.Close()
+			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
+				noteReadTimeout(rcc.p.ProxyAddr)
+				return nil, ProxyErrorReadFromUpstreamTimeout
+			}
+			return nil, err
+		}
 	}
 
 	return resData, nil

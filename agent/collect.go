@@ -17,9 +17,10 @@ type CollectOptions struct {
 }
 
 type contextDoc struct {
-	Runtime  json.RawMessage            `json:"runtime"`
-	Commands map[string]json.RawMessage `json:"commands"`
-	Warnings []string                   `json:"warnings"`
+	RuntimeURL string                     `json:"runtime_url,omitempty"`
+	Runtime    json.RawMessage            `json:"runtime"`
+	Commands   map[string]json.RawMessage `json:"commands"`
+	Warnings   []string                   `json:"warnings"`
 }
 
 // CollectPending 给还没有上下文的 PENDING / COLLECTING 任务写 context_json。
@@ -38,12 +39,19 @@ func CollectPending(stateDir string, opt CollectOptions) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var raw []byte
 	for _, id := range ids {
 		ctx := opt.Ctx
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		raw, err := json.Marshal(buildContext(ctx, opt))
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		// 同批积压任务共享采集时刻，避免为每条记录重复执行整套 CLI。
+		if raw == nil {
+			raw, err = json.Marshal(buildContext(ctx, opt))
+		}
 		if err != nil {
 			return n, err
 		}
@@ -57,8 +65,9 @@ func CollectPending(stateDir string, opt CollectOptions) (int, error) {
 
 func buildContext(ctx context.Context, opt CollectOptions) contextDoc {
 	doc := contextDoc{
-		Commands: map[string]json.RawMessage{},
-		Warnings: []string{},
+		RuntimeURL: opt.RuntimeURL,
+		Commands:   map[string]json.RawMessage{},
+		Warnings:   []string{},
 	}
 	snap, err := fetchRuntime(ctx, opt.RuntimeURL)
 	if err != nil {

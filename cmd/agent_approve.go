@@ -60,6 +60,24 @@ type approvePlan struct {
 	failure string
 }
 
+func newAgentRejectCmd() *cobra.Command {
+	c := newAgentApproveCmd()
+	c.Use = "reject <plan-id>"
+	c.Short = cli.T("拒绝待批计划或人工关闭待复核计划", "reject a pending plan or close a reviewed plan")
+	c.Long = cli.T("仅更新审批记录和任务，不执行或撤销已有名单修改。", "Only updates the approval and task. Existing drain list changes are left in place.")
+	c.Flags().Lookup("yes").Usage = cli.T("确认关闭该计划", "confirm closing this plan")
+	return c
+}
+
+func newAgentReconcileCmd() *cobra.Command {
+	c := newAgentApproveCmd()
+	c.Use = "reconcile <plan-id>"
+	c.Short = cli.T("核对中断的审批，不重放操作", "check an interrupted approval without replaying it")
+	c.Long = cli.T("核对操作记录、摘除名单及运行状态。无法确认时转为人工复核。", "Check the operation record, drain list and runtime. Flag uncertain results for manual review.")
+	c.Flags().Lookup("yes").Usage = cli.T("确认更新审批及任务状态", "confirm updating approval and task status")
+	return c
+}
+
 func runAgentApprove(cmd *cobra.Command, planID string) error {
 	yes, _ := cmd.Flags().GetBool("yes")
 	if !yes {
@@ -86,12 +104,40 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 	if err != nil {
 		return err
 	}
+	if cmd.Name() == "reject" {
+		from := "WAITING_APPROVAL"
+		if plan.status == "review" {
+			from = "WAITING_HUMAN"
+		} else if plan.status != "pending" {
+			return &cli.CLIError{Command: "agent.reject", Code: cli.CodeConflict, Message: "plan is not pending or under review"}
+		}
+		if err := transitionApprovalPair(db, planID, plan.status, "rejected", from, "CANCELLED"); err != nil {
+			return err
+		}
+		if cli.JSONMode(cmd) {
+			return cli.EmitOK(cmd, "agent.reject", map[string]string{"plan_id": planID, "status": "rejected"}, nil)
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "rejected %s\n", planID)
+		return nil
+	}
 	if planHash(plan.eventID, plan.risk, plan.verify, plan.failure, plan.steps) != plan.hash {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "plan hash does not match the stored steps"}
 	}
 	action, host, ok := parseDrainStep(plan.steps)
 	if !ok {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeNotSupported, Message: "only one upstream drain or undrain step can be approved"}
+	}
+	cfgPath, _ := cmd.Flags().GetString("config")
+	if cfgPath == "" {
+		cfgPath = config.CONFIG_FILE_PATH
+	}
+	if cmd.Name() == "reconcile" {
+		release, err := lockDrain("agent.reconcile")
+		if err != nil {
+			return err
+		}
+		defer release()
+		return reconcileApproval(cmd, db, planID, plan, action, host, cfgPath)
 	}
 	switch plan.status {
 	case "approved", "rejected", "expired":
@@ -103,9 +149,16 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "plan is not pending"}
 	}
 
-	cfgPath, _ := cmd.Flags().GetString("config")
-	if cfgPath == "" {
-		cfgPath = config.CONFIG_FILE_PATH
+	release, err := lockDrain("agent.approve")
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := checkPlanSource(db, plan.taskID); err != nil {
+		return err
+	}
+	if _, err := proxy.ReadDrained(); err != nil {
+		return err
 	}
 	if err := recheckDrain(action, host, cfgPath); err != nil {
 		return err
@@ -237,7 +290,7 @@ func transitionApprovalPair(db *sql.DB, planID, approvalFrom, approvalTo, taskFr
 	fields := "status = ?"
 	args := []any{approvalTo}
 	switch approvalTo {
-	case "executing":
+	case "executing", "rejected":
 		fields += ", actor = 'cli', decided_at = ?"
 		args = append(args, now)
 	case "pending":
@@ -266,24 +319,13 @@ func changedOne(res sql.Result, err error) error {
 
 func executeClaimedApproval(cmd *cobra.Command, db *sql.DB, planID, taskID, action, host, cfgPath string) error {
 	store := operation.Store{Dir: cli.StateDir()}
-	rec, err := store.Begin(operation.BeginInput{
-		RequestID: "approve:" + planID,
-		Command:   "agent.approve",
-		Args:      map[string]string{"plan_id": planID, "action": action, "address": host},
-		Phase:     "prepared",
-	})
+	rec, err := store.Begin(approvalOperation(planID, action, host))
 	if err != nil {
 		// 名单还没写。审批和任务一起退回，才能再次批准。
 		return approvalRecoveryError(cli.FromStateError("agent.approve", err), restoreApprovalBeforeAction(db, planID))
 	}
-	if rec.Status == operation.StatusSucceeded {
-		return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, true)
-	}
-	if alreadyInState(action, host) {
-		if _, err := store.Finish(rec, operation.StatusSucceeded, "already", map[string]any{"address": host, "plan_id": planID, "applied": false}, nil); err != nil {
-			return approvalRecoveryError(cli.FromStateError("agent.approve", err), markApprovalUncertain(db, planID, taskID))
-		}
-		return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, true)
+	if rec.Status == operation.StatusSucceeded || alreadyInState(action, host) {
+		return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, true, rec)
 	}
 	if err := prepareApprovedDrain(); err != nil {
 		failure := &cli.CLIError{Command: "agent.approve", Code: cli.CodeOperationFailed, Message: "drain did not start: " + err.Error(), Cause: err}
@@ -292,12 +334,9 @@ func executeClaimedApproval(cmd *cobra.Command, db *sql.DB, planID, taskID, acti
 	}
 	if err := applyApprovedDrain(action, host, cfgPath); err != nil {
 		_, finishErr := store.Finish(rec, operation.StatusUnknown, "unconfirmed", nil, &operation.ErrorBody{Message: "drain result not confirmed"})
-		return approvalRecoveryError(err, finishErr, markApprovalUncertain(db, planID, taskID))
+		return approvalRecoveryError(err, finishErr, transitionApprovalPair(db, planID, "executing", "review", "EXECUTING", "WAITING_HUMAN"))
 	}
-	if _, err := store.Finish(rec, operation.StatusSucceeded, "committed", map[string]any{"address": host, "plan_id": planID, "applied": true}, nil); err != nil {
-		return approvalRecoveryError(cli.FromStateError("agent.approve", err), markApprovalUncertain(db, planID, taskID))
-	}
-	return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, false)
+	return verifyAndFinish(cmd, db, planID, taskID, action, host, cfgPath, false, rec)
 }
 
 func approvalRecoveryError(primary error, recovery ...error) error {
@@ -329,30 +368,15 @@ func restoreApprovalBeforeAction(db *sql.DB, planID string) error {
 	return transitionApprovalPair(db, planID, "executing", "pending", "EXECUTING", "WAITING_APPROVAL")
 }
 
-func markApprovalUncertain(db *sql.DB, planID, taskID string) error {
-	ok, err := transitionTask(db, taskID, "EXECUTING", "WAITING_HUMAN")
-	if err != nil {
-		return err
-	}
-	if ok {
-		return nil
-	}
-	var status string
-	if scanErr := db.QueryRow(`SELECT status FROM agent_task WHERE task_id = ?`, taskID).Scan(&status); scanErr != nil {
-		return scanErr
-	}
-	if status == "WAITING_HUMAN" {
-		return nil
-	}
-	return fmt.Errorf("task %s stayed %s while approval %s is still executing", taskID, status, planID)
-}
-
 func applyApprovedDrain(action, host, cfgPath string) error {
 	groups, err := config.ProxyPeerGroups(cfgPath)
 	if err != nil {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 	}
-	current := proxy.DrainedList()
+	current, err := proxy.ReadDrained()
+	if err != nil {
+		return err
+	}
 	next := append([]string{}, current...)
 	if action == "drain" {
 		if err := checkDrainBeforeWrite(groups, current, host); err != nil {
@@ -374,22 +398,23 @@ func applyApprovedDrain(action, host, cfgPath string) error {
 	return nil
 }
 
-func verifyAndFinish(cmd *cobra.Command, db *sql.DB, planID, taskID, action, host, cfgPath string, idempotent bool) error {
+func verifyAndFinish(cmd *cobra.Command, db *sql.DB, planID, taskID, action, host, cfgPath string, idempotent bool, rec operation.Record) error {
 	if err := requireTransition(db, taskID, "EXECUTING", "VERIFYING"); err != nil {
 		return err
 	}
-	verified, health, err := verifyDrainEffect(action, host, cfgPath)
-	switch {
-	case err != nil:
-		err = fmt.Errorf("drain result could not be confirmed: %w", err)
-	case !verified.ConfigOK:
-		err = errors.New("drain list does not match the approved action")
-	case action == "undrain" && health != "healthy":
-		err = errors.New("upstream was restored in the drain list but is not confirmed healthy")
-	}
+	health, err := confirmedEffect(action, host, cfgPath)
+	store := operation.Store{Dir: cli.StateDir()}
 	if err != nil {
 		failure := &cli.CLIError{Command: "agent.approve", Code: cli.CodeOperationFailed, Message: err.Error(), Cause: err}
-		return approvalRecoveryError(failure, requireTransition(db, taskID, "VERIFYING", "WAITING_HUMAN"))
+		_, finishErr := store.Finish(rec, operation.StatusUnknown, "unconfirmed", nil, &operation.ErrorBody{Message: "drain result not confirmed"})
+		return approvalRecoveryError(failure, finishErr, transitionApprovalPair(db, planID, "executing", "review", "VERIFYING", "WAITING_HUMAN"))
+	}
+	phase := "committed"
+	if idempotent {
+		phase = "already"
+	}
+	if _, err := store.Finish(rec, operation.StatusSucceeded, phase, map[string]any{"address": host, "plan_id": planID, "applied": !idempotent}, nil); err != nil {
+		return approvalRecoveryError(cli.FromStateError("agent.approve", err), transitionApprovalPair(db, planID, "executing", "review", "VERIFYING", "WAITING_HUMAN"))
 	}
 	if err := transitionApprovalPair(db, planID, "executing", "approved", "VERIFYING", "COMPLETED"); err != nil {
 		code := cli.CodeInternal
@@ -414,7 +439,10 @@ type drainVerification struct {
 }
 
 func verifyDrainEffect(action, host, cfgPath string) (drainVerification, string, error) {
-	drained := proxy.DrainedList()
+	drained, err := proxy.ReadDrained()
+	if err != nil {
+		return drainVerification{}, "unknown", err
+	}
 	inList := slices.Contains(drained, host)
 	configOK := (action == "drain" && inList) || (action == "undrain" && !inList)
 	rows, runtimeErr := currentUpstreams()
@@ -430,23 +458,27 @@ func verifyDrainEffect(action, host, cfgPath string) (drainVerification, string,
 			return drainVerification{}, "", err
 		}
 	}
-	health := "unavailable"
-	if runtimeErr == nil {
-		health = "unknown"
-		for _, row := range rows {
-			if row.Address != host {
-				continue
+	if runtimeErr != nil {
+		return drainVerification{}, "unavailable", runtimeErr
+	}
+	for _, row := range rows {
+		if row.Address == host {
+			if row.Drained != inList {
+				return drainVerification{}, "unknown", errors.New("runtime and local drain list disagree on the target")
 			}
-			health = interpretUpstreamHealth(row.Health, row.Healthy)
+			if action == "undrain" && row.LastHTTPStatus >= 500 {
+				return drainVerification{}, "unhealthy", errors.New("upstream still returns HTTP 5xx")
+			}
+			return drainVerification{ConfigOK: configOK}, interpretUpstreamHealth(row.Health, row.Healthy), nil
 		}
 	}
-	return drainVerification{ConfigOK: configOK}, health, nil
+	return drainVerification{}, "unknown", proxy.ErrUpstreamNotFound
 }
 
 func checkHealthyBackups(groups [][]string, drained []string, rows []rtclient.UpstreamAddrInfo, host string) error {
 	healthy := map[string]bool{}
 	for _, row := range rows {
-		if row.Address != host && !row.Drained && interpretUpstreamHealth(row.Health, row.Healthy) == "healthy" {
+		if row.Address != host && !row.Drained && row.LastHTTPStatus < 500 && interpretUpstreamHealth(row.Health, row.Healthy) == "healthy" {
 			healthy[row.Address] = true
 		}
 	}
@@ -588,4 +620,109 @@ func parseDrainStep(steps []string) (action, host string, ok bool) {
 		return "", "", false
 	}
 	return fields[1], host, true
+}
+
+func approvalOperation(planID, action, host string) operation.BeginInput {
+	return operation.BeginInput{
+		RequestID: "approve:" + planID,
+		Command:   "agent.approve",
+		Args:      map[string]string{"plan_id": planID, "action": action, "address": host},
+		Phase:     "prepared",
+	}
+}
+
+func confirmedEffect(action, host, cfgPath string) (string, error) {
+	verified, health, err := verifyDrainEffect(action, host, cfgPath)
+	switch {
+	case err != nil:
+		err = fmt.Errorf("drain result could not be confirmed: %w", err)
+	case !verified.ConfigOK:
+		err = errors.New("drain list does not match the approved action")
+	case action == "undrain" && health != "healthy":
+		err = errors.New("upstream was restored in the drain list but is not confirmed healthy")
+	}
+	return health, err
+}
+
+// reconcileApproval 只核对已登记的操作。即便名单看似符合预期，也不能替没有操作记录的计划签字。
+func reconcileApproval(cmd *cobra.Command, db *sql.DB, planID string, plan approvePlan, action, host, cfgPath string) error {
+	const command = "agent.reconcile"
+	var task string
+	if err := db.QueryRow("SELECT status FROM agent_task WHERE task_id=?", plan.taskID).Scan(&task); err != nil {
+		return err
+	}
+	if (plan.status != "executing" && plan.status != "review") || (task != "EXECUTING" && task != "VERIFYING" && task != "WAITING_HUMAN") {
+		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "plan does not require reconciliation"}
+	}
+	store := operation.Store{Dir: cli.StateDir()}
+	input := approvalOperation(planID, action, host)
+	rec, found, err := store.Lookup(input.RequestID)
+	if err != nil {
+		return cli.FromStateError(command, err)
+	}
+	status, next, reason := "review", "WAITING_HUMAN", "missing or inconsistent operation record"
+	if found && rec.RequestID == input.RequestID && rec.Command == input.Command && rec.ArgsHash == operation.HashArgs(input.Command, input.Args) &&
+		(rec.Status == operation.StatusRunning || rec.Status == operation.StatusSucceeded || rec.Status == operation.StatusUnknown || rec.Status == operation.StatusRecoveryRequired) {
+		if err := checkPlanSource(db, plan.taskID); err != nil {
+			reason = err.Error()
+		} else if _, err := confirmedEffect(action, host, cfgPath); err != nil {
+			reason = err.Error()
+		} else {
+			if rec.Status != operation.StatusSucceeded {
+				if _, err := store.Finish(rec, operation.StatusSucceeded, "reconciled", map[string]any{"address": host, "plan_id": planID}, nil); err != nil {
+					return cli.FromStateError(command, err)
+				}
+			}
+			status, next, reason = "approved", "COMPLETED", "verified"
+		}
+	}
+	if err := transitionApprovalPair(db, planID, plan.status, status, task, next); err != nil {
+		return err
+	}
+	if cli.JSONMode(cmd) {
+		return cli.EmitOK(cmd, command, map[string]any{"plan_id": planID, "approval": status, "task_status": next, "reason": reason}, nil)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", planID, status, reason)
+	return nil
+}
+
+// 新任务携带采集端点和实例。老库缺少这些字段，仍然要通过名单与实时健康复查。
+func checkPlanSource(db *sql.DB, taskID string) error {
+	var raw string
+	if err := db.QueryRow("SELECT IFNULL(context_json,'') FROM agent_task WHERE task_id=?", taskID).Scan(&raw); err != nil {
+		return err
+	}
+	if raw == "" {
+		return nil
+	}
+	var doc struct {
+		URL     string          `json:"runtime_url"`
+		Runtime json.RawMessage `json:"runtime"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return err
+	}
+	conflict := &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "runtime endpoint, server instance or configuration differs from plan evidence"}
+	if doc.URL != "" && doc.URL != rtclient.DefaultURL() {
+		return conflict
+	}
+	if len(doc.Runtime) == 0 {
+		return nil
+	}
+	var snap rtclient.Snapshot
+	if err := json.Unmarshal(doc.Runtime, &snap); err != nil {
+		return conflict
+	}
+	prev := snap.Server
+	if prev.StartedAt == "" && prev.PID == 0 && prev.ConfigGeneration == 0 {
+		return nil
+	}
+	live, err := rtclient.Default().Get(context.Background())
+	if err != nil {
+		return err
+	}
+	if prev.StartedAt != live.Server.StartedAt || prev.PID != live.Server.PID || prev.ConfigGeneration != live.Server.ConfigGeneration {
+		return conflict
+	}
+	return nil
 }

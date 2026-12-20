@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -20,6 +21,41 @@ const eventsFile = "events.jsonl"
 // 文件变短时同样从 0 读。返回新偏移、新的身份或开头标记，以及每一行文本。
 func readNewLines(monitorDir string, offset int64, prefix string) (int64, string, []string, error) {
 	path := filepath.Join(monitorDir, eventsFile)
+	next, identity, lines, err := readFileLines(path, offset, prefix)
+	if err != nil || identity == prefix || prefix == "" {
+		return next, identity, lines, err
+	}
+	// 停机时可能已经轮转多次。先补读原文件末尾及后续归档，再提交当前文件游标。
+	entries, err := os.ReadDir(monitorDir)
+	if err != nil {
+		return offset, prefix, nil, err
+	}
+	var suffixes []int
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), eventsFile+".")
+		if !ok || !entry.Type().IsRegular() {
+			continue
+		}
+		if n, e := strconv.Atoi(suffix); e == nil && n > 0 && strconv.Itoa(n) == suffix {
+			suffixes = append(suffixes, n)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(suffixes)))
+	var missed []string
+	for _, n := range suffixes {
+		_, key, batch, err := readFileLines(path+"."+strconv.Itoa(n), offset, prefix)
+		if err != nil {
+			return offset, prefix, nil, err
+		}
+		if key == prefix {
+			missed = nil
+		}
+		missed = append(missed, batch...)
+	}
+	return next, identity, append(missed, lines...), nil
+}
+
+func readFileLines(path string, offset int64, prefix string) (int64, string, []string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -27,7 +63,7 @@ func readNewLines(monitorDir string, offset int64, prefix string) (int64, string
 		}
 		return offset, prefix, nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if !info.Mode().IsRegular() {
 		return offset, prefix, nil, fmt.Errorf("events file is a symlink and will not be followed")
 	}
 	f, err := os.Open(path)

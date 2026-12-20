@@ -60,7 +60,9 @@ func (c *certChecker) checkFile(now time.Time, path string) (Event, bool) {
 	}
 	msg := fmt.Sprintf("certificate expiring: %s days_left=%d", name, days)
 	key := path + "\x00" + notAfter.UTC().Format(time.RFC3339Nano)
-	return c.emit(now, key, EventCertExpiring, "warning", msg)
+	ev, ok := c.emit(now, key, EventCertExpiring, "warning", msg)
+	ev.NotAfter = notAfter.UTC().Format(time.RFC3339Nano)
+	return ev, ok
 }
 
 func (c *certChecker) emit(now time.Time, key, kind, severity, message string) (Event, bool) {

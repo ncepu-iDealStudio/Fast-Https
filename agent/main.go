@@ -27,6 +27,9 @@ func main() {
 	if *monitorDir != "" {
 		cfg.MonitorDir = *monitorDir
 	}
+	if mount := os.Getenv("FASTHTTPS_AGENT_STATE_MOUNT"); mount != "" && cfg.StateDir == "/var/lib/fast-https/agent" {
+		cfg.StateDir = mount
+	}
 	if *stateDir != "" {
 		cfg.StateDir = *stateDir
 	}
@@ -41,8 +44,13 @@ func main() {
 	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var nextCertCheck time.Time
 	for {
-		err := runOnce(ctx, cfg)
+		checkCerts := !time.Now().Before(nextCertCheck)
+		err := runCycle(ctx, cfg, checkCerts)
+		if checkCerts && err == nil {
+			nextCertCheck = time.Now().Add(time.Minute)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
 		}
@@ -54,31 +62,56 @@ func main() {
 	}
 }
 
-func runOnce(ctx context.Context, cfg Config) error {
+func runOnce(ctx context.Context, cfg Config) error { return runCycle(ctx, cfg, true) }
+func runCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	now := time.Now()
-	added, err := IngestOnce(cfg.MonitorDir, cfg.StateDir, now)
-	beat(cfg, now, added.Added > 0, err)
+	st, err := OpenStore(cfg.StateDir)
 	if err != nil {
 		return err
 	}
-	if _, err := pollCerts(ctx, cfg.MonitorDir, cfg.StateDir, cfg.FastHTTPSBin, cfg.CertWarnDays, nil, now); err != nil {
-		beat(cfg, now, false, err)
+	defer st.Close()
+	pulse := func() {
+		_, _ = st.db.Exec(`INSERT INTO agent_heartbeat(id,agent_id,pid,started_at,heartbeat_at) VALUES(1,'local',?,?,?)
+ ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
+			os.Getpid(), processStarted.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
+	}
+	pulse()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				pulse()
+			}
+		}
+	}()
+	var added IngestResult
+	defer func() {
+		close(stop)
+		<-done
+		beat(cfg, time.Now(), added.Added > 0, runErr)
+	}()
+	added, err = ingestStore(st, cfg.MonitorDir, now)
+	if err != nil {
 		return err
 	}
-	if _, err := CollectPending(cfg.StateDir, CollectOptions{
-		Binary:     cfg.FastHTTPSBin,
-		RuntimeURL: cfg.RuntimeURL,
-		Now:        now,
-		Ctx:        ctx,
-	}); err != nil {
-		beat(cfg, now, false, err)
+	if checkCerts {
+		if _, err := pollCerts(ctx, cfg.MonitorDir, cfg.StateDir, cfg.FastHTTPSBin, cfg.CertWarnDays, nil, now); err != nil {
+			return err
+		}
+	}
+	if _, err := CollectPending(cfg.StateDir, CollectOptions{Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
 		return err
 	}
-	_, err = DiagnosePending(cfg.StateDir, now, cfg.models())
-	beat(cfg, now, false, err)
+	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), cfg.models())
 	return err
 }
 
@@ -102,5 +135,5 @@ func beat(cfg Config, now time.Time, sawEvent bool, runErr error) {
 var processStarted = time.Now()
 
 func (c Config) models() model.Provider {
-	return model.FromEnv(c.ModelURL, c.Model, c.ModelExternalURL, c.ModelExternal, c.ModelKey)
+	return model.FromEnv(c.ModelURL, c.Model, c.ModelExternalURL, c.ModelExternal, c.ModelKey, c.ModelExternalKey)
 }

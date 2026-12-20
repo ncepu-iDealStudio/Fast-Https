@@ -29,6 +29,7 @@ var (
 )
 
 type addrCounters struct {
+	lastHTTP atomic.Int64
 	dial     atomic.Uint64
 	send     atomic.Uint64
 	read     atomic.Uint64
@@ -64,9 +65,11 @@ func noteReadTimeout(addr string) {
 
 // noteUpstreamOK 记录一次已经拿到上游响应的请求。拨号或超时失败不走这里。
 // 状态码不参与判断：能读完响应就是网络成功。
-func noteUpstreamOK(addr string) {
+func noteUpstreamOK(addr string) { noteHTTPResponse(addr, 200) }
+func noteHTTPResponse(addr string, status int) {
 	noteAddr(metricAddr(addr), func(c *addrCounters) {
 		c.samples.Add(1)
+		c.lastHTTP.Store(int64(status))
 		c.consec.Store(0)
 		c.lastOK.Store(healthNow().UnixNano())
 	})
@@ -115,6 +118,7 @@ func metricAddr(addr string) string {
 
 // AddrStats 是一个上游地址上的失败计数。
 type AddrStats struct {
+	LastHTTPStatus   int    `json:"last_http_status,omitempty"`
 	Address          string `json:"address"`
 	DialFailTotal    uint64 `json:"dial_fail_total"`
 	SendTimeoutTotal uint64 `json:"send_timeout_total"`
@@ -148,7 +152,10 @@ func Snapshot() (Stats, bool) {
 	}
 	addrMu.Unlock()
 
-	drained := loadDrained()
+	drained, err := loadDrained()
+	if err != nil {
+		return Stats{}, false
+	}
 	seen := map[string]struct{}{}
 	var hosts []string
 	addHost := func(host string) {
@@ -189,6 +196,7 @@ func Snapshot() (Stats, bool) {
 			_, isDrained := drained[host]
 			row := AddrStats{Address: host, Health: state, Healthy: state == "healthy", Drained: isDrained, LocationIDs: locations[host]}
 			if c != nil {
+				row.LastHTTPStatus = int(c.lastHTTP.Load())
 				row.DialFailTotal = c.dial.Load()
 				row.SendTimeoutTotal = c.send.Load()
 				row.ReadTimeoutTotal = c.read.Load()

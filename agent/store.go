@@ -28,7 +28,7 @@ type Store struct {
 }
 
 func OpenStore(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "agent.db"))
@@ -64,7 +64,7 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4}
 	for i, step := range steps {
 		next := i + 1
 		if version >= next {
@@ -174,6 +174,10 @@ func (s *Store) migrateV3() error {
 		return err
 	}
 	return ensureColumn(s.db, "agent_offset", "prefix", "TEXT")
+}
+
+func (s *Store) migrateV4() error {
+	return ensureColumn(s.db, "agent_event", "incident_id", "TEXT")
 }
 
 // migrationHook 让测试在指定版本失败。0 表示不拦截。
@@ -308,9 +312,9 @@ func (s *Store) insertEventOnce(ev lineEvent, id string, now time.Time) (bool, e
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.Exec(`
-INSERT OR IGNORE INTO agent_event (event_id, monitor_type, severity, summary, received_at, source, snapshot_started_at, event_time)
-VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?)`,
-		id, ev.Type, ev.Severity, ev.Message, at, started, ev.Time)
+INSERT OR IGNORE INTO agent_event (event_id, monitor_type, severity, summary, received_at, source, snapshot_started_at, event_time, incident_id)
+VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?)`,
+		id, ev.Type, ev.Severity, ev.Message, at, started, ev.Time, ev.IncidentID)
 	if err != nil {
 		return false, err
 	}

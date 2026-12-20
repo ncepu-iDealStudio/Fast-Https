@@ -46,13 +46,15 @@ const (
 // Event 是一行事件 JSON。字段是白名单：时间、类型、规则、级别、说明、稳定 ID，
 // 以及可选的 snapshot 摘要。不写请求 URI、上游地址、证书路径。
 type Event struct {
-	Time     string        `json:"time"`
-	Type     string        `json:"type"`
-	Rule     string        `json:"rule"`
-	Severity string        `json:"severity"`
-	Message  string        `json:"message"`
-	EventID  string        `json:"event_id,omitempty"`
-	Summary  *EventSummary `json:"snapshot,omitempty"`
+	Time       string        `json:"time"`
+	Type       string        `json:"type"`
+	Rule       string        `json:"rule"`
+	Severity   string        `json:"severity"`
+	Message    string        `json:"message"`
+	NotAfter   string        `json:"not_after,omitempty"`
+	IncidentID string        `json:"incident_id,omitempty"`
+	EventID    string        `json:"event_id,omitempty"`
+	Summary    *EventSummary `json:"snapshot,omitempty"`
 }
 
 // EventSummary 是触发时的快照摘要，供事后回溯。窗口规则的增量也放在这里，
@@ -70,6 +72,8 @@ type EventSummary struct {
 // MonitorStatus 与 CLI 读取的状态文件同形。写的是 Monitor 自己的 pid 与最近一次采集结果，
 // 不写被测进程的内部状态。
 type MonitorStatus struct {
+	IncidentID    string `json:"incident_id,omitempty"`
+	EndpointID    string `json:"endpoint_id,omitempty"`
 	SchemaVersion string `json:"schema_version"`
 	Status        string `json:"status"`
 	Version       string `json:"version"`
@@ -193,7 +197,7 @@ func rotate(path string, keep int) error {
 	return nil
 }
 
-// eventID 是 16 字节摘要的十六进制。不含 time，所以同一条逻辑事件重复落盘时 ID 不变。
+// eventID 是 16 字节摘要的十六进制。同一轮事件重放时保持稳定，不同故障轮次由 incident_id 区分。
 func eventID(ev Event) string {
 	h := sha256.New()
 	writePart := func(s string) {
@@ -203,6 +207,12 @@ func eventID(ev Event) string {
 	writePart(ev.Type)
 	writePart(ev.Severity)
 	writePart(ev.Message)
+	if ev.NotAfter != "" {
+		writePart(ev.NotAfter)
+	}
+	if ev.IncidentID != "" {
+		writePart(ev.IncidentID)
+	}
 	if ev.Summary != nil {
 		writePart(strconv.Itoa(ev.Summary.PID))
 		writePart(ev.Summary.StartedAt)

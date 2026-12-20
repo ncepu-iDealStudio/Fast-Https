@@ -4,7 +4,7 @@
 
 ## 功能
 
-HTTP/HTTPS 反向代理：转发到 `proxy_pass` 上游、请求头改写、上游连接池复用、响应缓存接入、chunked 响应解码、上游故障的 500/错误页。`proxy_pass` 仍可以写单个字符串。写成字符串数组时按轮询选路，拨号失败或读写超时再试下一个地址，全部失败时仍是原来的错误页。不做权重、会话保持和主动探测。`upstream drain` 把地址放进摘除名单而不改 `proxy_pass`；某个 location 因此不再剩下地址时命令失败，名单和配置都不改。
+HTTP/HTTPS 反向代理：转发到 `proxy_pass` 上游、请求头改写、上游连接池复用、响应缓存接入、chunked 响应解码、上游故障的 500/错误页。`proxy_pass` 仍可以写单个字符串。写成字符串数组时按轮询选路，拨号失败且尚未发送请求时可以尝试下一个地址。请求开始发送后，只允许 GET、HEAD、OPTIONS、TRACE、PUT、DELETE 重试。POST、PATCH 等请求超时后不会重放。不做权重、会话保持和主动探测。`upstream drain` 把地址放进摘除名单而不改 `proxy_pass`；某个 location 因此不再剩下地址时命令失败，名单和配置都不改。
 
 ## 使用
 
@@ -30,6 +30,6 @@ HTTP/HTTPS 反向代理：转发到 `proxy_pass` 上游、请求头改写、上�
 
 ## 已知限制
 
-- 多地址只做轮询，以及拨号失败或超时后的下一次尝试。没有权重、会话保持和主动探测。摘除名单不改 `proxy_pass`。`health` 是最近一分钟的网络健康：拨号、发送或读取失败是 `unhealthy`，成功读到响应（含 HTTP 4xx/5xx）是 `healthy`，没有样本或已过窗口是 `unknown`。它不表示业务接口是否正常。`healthy` 只在 `health` 为 `healthy` 时为 true。累计失败次数仍然保留。
+- 多地址按轮询选择。名单损坏、读取出错或没有可用地址时返回代理错误。名单由直接命令和审批共用跨进程写锁。没有权重、会话保持和主动探测。摘除名单不改 `proxy_pass`。`health` 是最近一分钟的网络健康：拨号、发送或读取失败是 `unhealthy`，成功读到响应（含 HTTP 4xx/5xx）是 `healthy`，没有样本或已过窗口是 `unknown`。最近一次响应码记录在 `last_http_status`，Agent 不会把最近返回 5xx 的节点当作健康备用。`healthy` 只在 `health` 为 `healthy` 时为 true。累计失败次数仍然保留。
 - HTTPS 上游 `InsecureSkipVerify: true`（不校验上游证书）。
 - 响应不做压缩（客户端接受压缩而上游未压时透传原文）。

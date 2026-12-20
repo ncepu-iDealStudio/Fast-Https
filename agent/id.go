@@ -21,6 +21,12 @@ func eventID(ev lineEvent) string {
 	writePart(ev.Type)
 	writePart(ev.Severity)
 	writePart(ev.Message)
+	if ev.NotAfter != "" {
+		writePart(ev.NotAfter)
+	}
+	if ev.IncidentID != "" {
+		writePart(ev.IncidentID)
+	}
 	if ev.Snapshot != nil {
 		writePart(strconv.Itoa(ev.Snapshot.PID))
 		writePart(ev.Snapshot.StartedAt)

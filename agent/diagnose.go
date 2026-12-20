@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"encoding/json"
+	"strconv"
+)
 
 // Diagnosis 是规则诊断结果。原因引用事件原文，不调用模型。
 type Diagnosis struct {
@@ -55,7 +58,7 @@ func classify(monitorType string) string {
 	}
 }
 
-func causeText(class, message, contextJSON string) string {
+func ruleSummary(class string) string {
 	base := map[string]string{
 		"service_unavailable":    "服务快照连续采集失败。",
 		"http_5xx_spike":         "最近窗口内 5xx 比例升高。",
@@ -72,7 +75,10 @@ func causeText(class, message, contextJSON string) string {
 	if text == "" {
 		text = base["unknown"]
 	}
-	text += "事件说明：" + message
+	return text
+}
+func causeText(class, message, contextJSON string) string {
+	text := ruleSummary(class) + "事件说明：" + message
 	if n, ok := jsonNumber(contextJSON, "responses_502_total"); ok {
 		text += "。runtime.responses_502_total=" + n
 	}
@@ -96,18 +102,16 @@ func impactText(class string) string {
 }
 
 func jsonNumber(raw, key string) (string, bool) {
-	i := strings.Index(raw, `"`+key+`"`)
-	if i < 0 {
+	var doc struct {
+		Runtime map[string]json.RawMessage `json:"runtime"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) != nil {
 		return "", false
 	}
-	rest := raw[i+len(key)+2:]
-	rest = strings.TrimLeft(rest, " \t:")
-	end := 0
-	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
-		end++
-	}
-	if end == 0 {
+	v, ok := doc.Runtime[key]
+	var count uint64
+	if !ok || string(v) == "null" || json.Unmarshal(v, &count) != nil {
 		return "", false
 	}
-	return rest[:end], true
+	return strconv.FormatUint(count, 10), true
 }

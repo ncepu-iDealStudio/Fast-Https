@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fast-https/cmd/internal/cli"
 	"fmt"
+	"strings"
 
 	"fast-https/management/agentview"
 
@@ -27,7 +28,7 @@ func newAgentCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	root.PersistentFlags().String("state-dir", "", cli.T("Agent 状态目录", "agent state directory"))
-	root.AddCommand(newAgentStatusCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd())
+	root.AddCommand(newAgentStatusCmd(), newAgentTasksCmd(), newAgentTaskCmd(), newAgentApprovalsCmd(), newAgentApproveCmd(), newAgentReconcileCmd(), newAgentRejectCmd())
 	return root
 }
 
@@ -118,7 +119,7 @@ func newAgentTaskCmd() *cobra.Command {
 func newAgentApprovalsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:          "approvals",
-		Short:        cli.T("列出待审批计划", "list pending approvals"),
+		Short:        cli.T("列出待审批、执行中和待复核计划", "list pending, executing and unverified plans"),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -135,7 +136,7 @@ func newAgentApprovalsCmd() *cobra.Command {
 				return nil
 			}
 			for _, a := range items {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", a.PlanID, a.Status, a.Reason)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", a.PlanID, a.Status, strings.TrimSpace(a.Steps+" "+a.Reason))
 			}
 			return nil
 		},

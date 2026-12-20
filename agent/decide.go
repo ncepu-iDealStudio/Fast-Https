@@ -11,18 +11,22 @@ import (
 )
 
 type openTask struct {
-	taskID    string
-	eventID   string
-	kind      string
-	message   string
-	startedAt string
-	eventTime string
-	context   string
+	taskID     string
+	eventID    string
+	kind       string
+	message    string
+	startedAt  string
+	eventTime  string
+	incidentID string
+	context    string
 }
 
 // DiagnosePending 处理已有上下文的 PENDING 任务。narrator 只改写说明文字；为 nil 时保留规则原文。
 // 分类、步骤和策略不交给模型。
 func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (int, error) {
+	return diagnosePending(context.Background(), stateDir, now, narrator)
+}
+func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrator model.Provider) (int, error) {
 	st, err := OpenStore(stateDir)
 	if err != nil {
 		return 0, err
@@ -34,6 +38,9 @@ func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (i
 	}
 	n := 0
 	for _, task := range tasks {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
 		if task.kind == "recovered" {
 			if err := st.closeRecovered(task, now); err != nil {
 				return n, err
@@ -42,8 +49,12 @@ func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (i
 			continue
 		}
 		d := diagnose(task.kind, task.message, task.startedAt, task.context)
-		if text, ok := narrate(context.Background(), narrator, d); ok {
-			d.Cause = text
+		text, audit := narrate(ctx, narrator, d)
+		d.Cause = text
+		if audit != "" {
+			if _, err := st.db.Exec("INSERT INTO agent_audit(at,task_id,kind,payload_json) VALUES(?,?,'model_call',?)", time.Now().UTC().Format(time.RFC3339), task.taskID, audit); err != nil {
+				return n, err
+			}
 		}
 		p := makePlan(task.taskID, task.eventID, d.Classification, drainStep(d.Classification, task.context))
 		decision := policyOf(d.Classification, p.Steps)
@@ -58,11 +69,11 @@ func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (i
 
 func (s *Store) pendingDiagnose() ([]openTask, error) {
 	rows, err := s.db.Query(`
-SELECT t.task_id, t.event_id, e.monitor_type, e.summary, IFNULL(e.snapshot_started_at, ''), IFNULL(e.event_time, ''), IFNULL(t.context_json, '')
+SELECT t.task_id, t.event_id, e.monitor_type, e.summary, IFNULL(e.snapshot_started_at, ''), IFNULL(e.event_time, ''), IFNULL(e.incident_id,''), IFNULL(t.context_json, '')
 FROM agent_task t
 JOIN agent_event e ON e.event_id = t.event_id
 WHERE t.status = 'PENDING' AND t.context_json IS NOT NULL AND t.context_json != ''
-ORDER BY t.created_at`)
+ORDER BY t.created_at, t.rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +81,7 @@ ORDER BY t.created_at`)
 	var out []openTask
 	for rows.Next() {
 		var t openTask
-		if err := rows.Scan(&t.taskID, &t.eventID, &t.kind, &t.message, &t.startedAt, &t.eventTime, &t.context); err != nil {
+		if err := rows.Scan(&t.taskID, &t.eventID, &t.kind, &t.message, &t.startedAt, &t.eventTime, &t.incidentID, &t.context); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -78,53 +89,57 @@ ORDER BY t.created_at`)
 	return out, rows.Err()
 }
 
+// 把故障与恢复放入同一事务，避免重启后只关闭了其中一条。
 func (s *Store) closeRecovered(task openTask, now time.Time) error {
-	ids, err := s.matchRecovered(task)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	switch len(ids) {
-	case 0:
-		_, err = s.TransitionTask(task.taskID, "PENDING", "IGNORED", now)
-		return err
-	case 1:
-		ok, err := s.TransitionTask(ids[0], "", "COMPLETED", now)
-		if err != nil || !ok {
-			return err
-		}
-		_, err = s.TransitionTask(task.taskID, "PENDING", "COMPLETED", now)
-		return err
-	default:
-		_, err = s.TransitionTask(task.taskID, "PENDING", "WAITING_HUMAN", now)
-		return err
-	}
-}
-
-// matchRecovered 只配对同一进程启动周期内、发生在恢复之前的 unreachable。
-// 多条都对得上时返回全部，调用方不得关闭。5xx、端口和证书任务不在范围内。
-func (s *Store) matchRecovered(task openTask) ([]string, error) {
-	rows, err := s.db.Query(`
-SELECT t.task_id FROM agent_task t
-JOIN agent_event e ON e.event_id = t.event_id
-WHERE e.monitor_type = 'unreachable'
-  AND e.snapshot_started_at = ?
-  AND e.snapshot_started_at != ''
-  AND t.status NOT IN ('COMPLETED', 'IGNORED', 'FAILED', 'CLOSED')
-  AND (IFNULL(e.event_time, '') = '' OR e.event_time <= ?)
-ORDER BY t.task_id`, task.startedAt, task.eventTime)
+	defer tx.Rollback()
+	rows, err := tx.Query(`
+ SELECT t.task_id FROM agent_task t JOIN agent_event e ON e.event_id=t.event_id
+ WHERE e.monitor_type='unreachable'
+ AND ((?1<>'' AND e.incident_id=?1) OR
+      (?1='' AND IFNULL(e.incident_id,'')='' AND ?2<>'' AND e.snapshot_started_at=?2
+       AND (IFNULL(e.event_time,'')='' OR e.event_time<=?3)))
+ AND t.status IN ('PENDING','ESCALATED','WAITING_HUMAN') LIMIT 2`, task.incidentID, task.startedAt, task.eventTime)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, err
+			rows.Close()
+			return err
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	at := now.UTC().Format(time.RFC3339)
+	status := "IGNORED"
+	if len(ids) == 1 {
+		if _, err = tx.Exec("UPDATE agent_task SET status='COMPLETED',updated_at=? WHERE task_id=?", at, ids[0]); err != nil {
+			return err
+		}
+		status = "COMPLETED"
+	} else if len(ids) > 1 || task.incidentID != "" {
+		status = "WAITING_HUMAN"
+	}
+	res, err := tx.Exec("UPDATE agent_task SET status=?,updated_at=? WHERE task_id=? AND status='PENDING'", status, at, task.taskID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("recovery task changed: %s", task.taskID)
+	}
+	detail, _ := json.Marshal(map[string]any{"status": status, "matched": ids})
+	if _, err = tx.Exec("INSERT INTO agent_audit(at,task_id,kind,payload_json) VALUES(?,?,'recovery',?)", at, task.taskID, string(detail)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) saveDiagnosis(task openTask, d Diagnosis, p Plan, decision, status string, now time.Time) error {
@@ -170,9 +185,10 @@ INSERT INTO agent_approval (plan_id, status, reason, created_at) VALUES (?, 'pen
 	if n, _ := res.RowsAffected(); n != 1 {
 		return fmt.Errorf("task %s was not PENDING", task.taskID)
 	}
+	audit, _ := json.Marshal(map[string]any{"decision": decision, "classification": d.Classification, "executable": approval == 1})
 	if _, err := tx.Exec(`
 INSERT INTO agent_audit (at, task_id, kind, payload_json) VALUES (?, ?, 'diagnosis', ?)`,
-		at, task.taskID, d.Cause); err != nil {
+		at, task.taskID, string(audit)); err != nil {
 		return err
 	}
 	return tx.Commit()

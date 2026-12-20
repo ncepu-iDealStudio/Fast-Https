@@ -330,3 +330,10 @@ func TestSetSiteEnabledNormalizesName(t *testing.T) {
 		t.Fatal("缺少站点名应报错")
 	}
 }
+
+func TestDesktopMultiplePeers(t *testing.T) {
+	plan, err := planAdd(model.SiteInput{Name: "site.example", Listen: "80", Type: "proxy", ProxyPass: "http://a:80 http://b:80"})
+	if err != nil || len(plan) != 1 || !strings.Contains(strings.Join(plan[0], " "), `["http://a:80","http://b:80"]`) {
+		t.Fatalf("%v %v", plan, err)
+	}
+}

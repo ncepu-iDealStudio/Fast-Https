@@ -72,7 +72,7 @@ func pollCerts(ctx context.Context, monitorDir, stateDir, binary string, warnDay
 			continue
 		}
 		name := certName(item)
-		if certAlreadyReported(monitorDir, name) {
+		if certAlreadyReported(monitorDir, item) {
 			continue
 		}
 		id := certEventID(name, item.NotAfter)
@@ -105,16 +105,35 @@ func certEventID(name, notAfter string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func certAlreadyReported(monitorDir, name string) bool {
-	raw, err := os.ReadFile(filepath.Join(monitorDir, eventsFile))
+func certAlreadyReported(monitorDir string, item certItem) bool {
+	path := filepath.Join(monitorDir, eventsFile)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
-		if !strings.Contains(line, `"certificate_expiring"`) {
+		ev, err := parseLine(line)
+		if err != nil || ev.Type != "certificate_expiring" {
 			continue
 		}
-		if name != "" && strings.Contains(line, name) {
+		name, ok := strings.CutPrefix(ev.Message, "certificate expiring: ")
+		if !ok {
+			continue
+		}
+		name, _, ok = strings.Cut(name, " days_left=")
+		if !ok || name == "" || (name != certName(item) && (item.File == "" || name != filepath.Base(item.File))) {
+			continue
+		}
+		if ev.NotAfter == "" || ev.NotAfter == item.NotAfter {
+			return true
+		}
+		a, e1 := time.Parse(time.RFC3339, ev.NotAfter)
+		b, e2 := time.Parse(time.RFC3339, item.NotAfter)
+		if e1 == nil && e2 == nil && a.Equal(b) {
 			return true
 		}
 	}

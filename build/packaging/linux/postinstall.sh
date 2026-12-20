@@ -6,6 +6,13 @@
 set -e
 
 if command -v systemctl >/dev/null 2>&1; then
+    if ! id -u fast-https-agent >/dev/null 2>&1; then
+        if command -v systemd-sysusers >/dev/null 2>&1; then
+            echo 'u fast-https-agent - "Fast-Https Agent" /nonexistent' | systemd-sysusers -
+        elif command -v useradd >/dev/null 2>&1; then
+            useradd --system --no-create-home --home-dir /nonexistent --shell /sbin/nologin fast-https-agent
+        fi
+    fi
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 

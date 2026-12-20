@@ -46,3 +46,20 @@ func (s stubProvider) Generate(ctx context.Context, req Request) (*Response, err
 	}
 	return &Response{Content: s.content}, nil
 }
+
+func TestExternalNeverInheritsLocalCredential(t *testing.T) {
+	router := FromEnv("http://local.test", "local", "https://external.test", "backup", "internal-only").(Router)
+	if router.External.(Chat).APIKey != "" {
+		t.Error("local key reused at external provider")
+	}
+}
+
+func TestInvalidExplanationFallsBack(t *testing.T) {
+	for _, content := range []string{"broken", `{"other":"bad"}`, `{"explanation":" "}`} {
+		r := Router{Local: stubProvider{content: []byte(content)}, External: stubProvider{content: []byte(`{"explanation":"ok"}`)}}
+		res, err := r.Generate(context.Background(), Request{Purpose: "explain"})
+		if err != nil || res == nil || string(res.Content) != `{"explanation":"ok"}` {
+			t.Fatalf("failed fallback for %s", content)
+		}
+	}
+}

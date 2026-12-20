@@ -59,11 +59,19 @@ func runUpstreamDrain(cmd *cobra.Command, commandID string, drain bool, addr str
 	if path == "" {
 		path = config.CONFIG_FILE_PATH
 	}
+	release, err := lockDrain(commandID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	groups, err := config.ProxyPeerGroups(path)
 	if err != nil {
 		return &cli.CLIError{Command: commandID, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 	}
-	current := proxy.DrainedList()
+	current, err := proxy.ReadDrained()
+	if err != nil {
+		return err
+	}
 	next := append([]string{}, current...)
 	if drain {
 		if err := proxy.EvaluateDrain(groups, current, host); err != nil {
@@ -118,4 +126,12 @@ func proxyHost(addr string) string {
 		return ""
 	}
 	return proxy.NormalizePeer(addr)
+}
+
+func lockDrain(command string) (func(), error) {
+	release, err := proxy.LockDrain()
+	if err != nil {
+		return nil, &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "cannot lock upstream drain list: " + err.Error(), Cause: err}
+	}
+	return release, nil
 }

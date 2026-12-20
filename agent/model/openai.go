@@ -48,7 +48,9 @@ func (c Chat) Generate(ctx context.Context, req Request) (*Response, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	resp, err := client.Do(httpReq)
+	safeClient := *client
+	safeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := safeClient.Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
@@ -78,13 +80,17 @@ func (c Chat) Generate(ctx context.Context, req Request) (*Response, error) {
 }
 
 // FromEnv 按地址组装本地优先、外部备用的路由器。都没配置时返回 nil。
-func FromEnv(localURL, localModel, externalURL, externalModel, apiKey string) Provider {
+func FromEnv(localURL, localModel, externalURL, externalModel, apiKey string, externalKey ...string) Provider {
 	var r Router
 	if strings.TrimSpace(localURL) != "" {
 		r.Local = Chat{BaseURL: localURL, Name: "local", Model: first(localModel, "local"), APIKey: apiKey}
 	}
 	if strings.TrimSpace(externalURL) != "" {
-		r.External = Chat{BaseURL: externalURL, Name: "external", Model: first(externalModel, "external"), APIKey: apiKey}
+		key := ""
+		if len(externalKey) > 0 {
+			key = externalKey[0]
+		}
+		r.External = Chat{BaseURL: externalURL, Name: "external", Model: first(externalModel, "external"), APIKey: key}
 	}
 	if r.Local == nil && r.External == nil {
 		return nil

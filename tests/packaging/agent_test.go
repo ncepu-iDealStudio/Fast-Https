@@ -14,7 +14,10 @@ func TestAgentUnitIsIndependentOfServer(t *testing.T) {
 	unit := readPkgFile(t, "build/packaging/systemd/fast-https-agent.service")
 	for _, want := range []string{
 		"ExecStart=/usr/bin/fast-https-agent -config /etc/fast-https/agent.json",
-		"StateDirectory=fast-https",
+		"User=fast-https-agent",
+		"StateDirectory=fast-https/agent",
+		"StateDirectoryMode=0700",
+		"NoNewPrivileges=yes",
 		"WantedBy=multi-user.target",
 	} {
 		if !strings.Contains(unit, want) {

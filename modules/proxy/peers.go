@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
+	"fast-https/infra/files"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -34,7 +37,10 @@ func configuredPeers(cfg *listener.ListenCfg) []string {
 }
 
 func activePeers(cfg *listener.ListenCfg) []string {
-	drained := loadDrained()
+	drained, err := loadDrained()
+	if err != nil {
+		return nil
+	}
 	var out []string
 	for _, peer := range configuredPeers(cfg) {
 		if _, skip := drained[metricAddr(peer)]; skip {
@@ -70,24 +76,69 @@ func drainPath() string {
 	return filepath.Join(config.FAST_HTTPS_STATE_DIR, "upstream-drained.json")
 }
 
-func loadDrained() map[string]struct{} {
-	raw, err := os.ReadFile(drainPath())
+// 缓存只读快照。原子替换后按文件身份刷新，读取失败时禁止回退到全部节点。
+var drainCache struct {
+	sync.Mutex
+	path      string
+	info      os.FileInfo
+	addresses map[string]struct{}
+}
+
+func loadDrained() (map[string]struct{}, error) {
+	path := drainPath()
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return map[string]struct{}{}
+		return nil, err
+	}
+	drainCache.Lock()
+	defer drainCache.Unlock()
+	prev := drainCache.info
+	if prev != nil && drainCache.path == path && os.SameFile(prev, info) && prev.Size() == info.Size() && prev.ModTime() == info.ModTime() {
+		return drainCache.addresses, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
 	var file struct {
 		Addresses []string `json:"addresses"`
 	}
-	if json.Unmarshal(raw, &file) != nil {
-		return map[string]struct{}{}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return nil, err
 	}
-	out := make(map[string]struct{}, len(file.Addresses))
+	if file.Addresses == nil {
+		return nil, errors.New("invalid upstream drain list: missing addresses")
+	}
+	out := map[string]struct{}{}
 	for _, addr := range file.Addresses {
-		if host := metricAddr(addr); host != "" {
-			out[host] = struct{}{}
+		host := metricAddr(addr)
+		if host == "" || host != addr {
+			return nil, errors.New("invalid upstream drain list address")
 		}
+		out[host] = struct{}{}
 	}
-	return out
+	drainCache.info, drainCache.path, drainCache.addresses = info, path, out
+	return out, nil
+}
+
+// LockDrain 在重新读取配置和名单之前调用。所有写入口共用同一路径，进程退出时由系统解锁。
+func LockDrain() (func(), error) {
+	path := drainPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = tryDrainLock(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
 
 // SaveDrained 原子替换摘除名单。名单不改 proxy_pass。
@@ -113,18 +164,23 @@ func SaveDrained(addrs []string) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return files.WriteAtomic(path, raw, 0644)
 }
 
-func DrainedList() []string {
-	set := loadDrained()
+func ReadDrained() ([]string, error) {
+	set, err := loadDrained()
+	if err != nil {
+		return nil, err
+	}
 	out := make([]string, 0, len(set))
 	for addr := range set {
 		out = append(out, addr)
 	}
-	return out
+	sort.Strings(out)
+	return out, nil
+}
+
+func DrainedList() []string {
+	list, _ := ReadDrained()
+	return list
 }

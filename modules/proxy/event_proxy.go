@@ -2,10 +2,12 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fast-https/config"
 	"fast-https/core"
+	"io"
 	"strconv"
 	"time"
 
@@ -299,7 +301,7 @@ func (p *Proxy) sendToUpstreamServer(req_data []byte) error {
 		return err // can't write
 	}
 	if len(req_data) != n {
-		logging.ConsoleLog.Debug().Msg("send to upstream server part")
+		return io.ErrShortWrite
 	}
 
 	return nil
@@ -312,7 +314,8 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	//logging.ConsoleLog.Debug().Msgf("\n\n" + string(req_data) + "\n\n")
 	if err := p.sendToUpstreamServer(req_data); err != nil {
 		// 复用的空闲连接可能已被上游悄悄关闭：换新连接重试一次
-		if !p.reused || err == ProxyErrorSendToUpstreamTimeout {
+		method, _, _ := bytes.Cut(req_data, []byte(" "))
+		if !p.reused || !canReplay(string(method)) || err == ProxyErrorSendToUpstreamTimeout {
 			return 0, err
 		}
 		p.Close()
@@ -345,7 +348,7 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	status, _ := strconv.Atoi(headCode)
 	logProxyAccess(ev, status, len(ev.RR.Res.Body))
 	// 这里只说明响应已经读完。HTTP 500 也算网络成功，不在这里改健康判断。
-	noteUpstreamOK(p.ProxyAddr)
+	noteHTTPResponse(p.ProxyAddr, status)
 
 	return status, nil
 }
@@ -430,17 +433,28 @@ func (p *Proxy) proxyNoCache(req_data []byte, ev *core.Event) {
  ****** Interfaces are as follows ****
  *************************************
  */
+// 连接建立失败尚未发送请求。发送开始后仅允许重放幂等方法。
+func canReplay(method string) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE":
+		return true
+	}
+	return false
+}
+
 func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	peers := activePeers(cfg)
-	if len(peers) <= 1 {
-		if len(peers) == 1 && cfg != nil {
-			one := *cfg
-			one.ProxyAddr = peers[0]
-			one.ProxyPeers = nil
-			proxyEventOne(&one, ev)
-			return
-		}
-		proxyEventOne(cfg, ev)
+	if len(peers) == 0 {
+		ev.RR.Res = DialFailureResponse(cfg)
+		ev.WriteResponseClose(nil)
+		return
+	}
+	if len(peers) == 1 {
+
+		one := *cfg
+		one.ProxyAddr = peers[0]
+		one.ProxyPeers = nil
+		proxyEventOne(&one, ev)
 		return
 	}
 	req := ev.RR.Req.ByteRow()
@@ -463,6 +477,9 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		err = proxy.exchange(req, ev)
 		if err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout || err == ProxyErrorDialUpstream {
 			last = err
+			if !canReplay(ev.RR.Req.Method) {
+				break
+			}
 			continue
 		}
 		if err != nil {

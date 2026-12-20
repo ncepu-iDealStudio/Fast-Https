@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"log"
 	"os"
 	"time"
@@ -30,7 +32,7 @@ func NewRunner(cfg Config, clk Clock, logger *log.Logger) *Runner {
 	if logger == nil {
 		logger = log.New(os.Stderr, "monitor: ", log.LstdFlags)
 	}
-	return &Runner{
+	r := &Runner{
 		cfg:    cfg,
 		clk:    clk,
 		logger: logger,
@@ -39,6 +41,20 @@ func NewRunner(cfg Config, clk Clock, logger *log.Logger) *Runner {
 		engine: newEngine(cfg, nil),
 		certs:  newCertChecker(cfg),
 	}
+	// 状态文件只保留端点摘要，切换采集目标时不能接续旧故障。
+	var prev MonitorStatus
+	if raw, err := os.ReadFile(r.sink.path(StatusFile)); err == nil && json.Unmarshal(raw, &prev) == nil &&
+		prev.EndpointID == r.endpointID() && prev.Status == StatusUnhealthy && len(prev.IncidentID) == 32 {
+		if _, err := hex.DecodeString(prev.IncidentID); err == nil {
+			r.engine.unreachable = true
+			r.engine.incidentID = prev.IncidentID
+			r.lastEventAt = prev.LastEventAt
+		}
+	}
+	return r
+}
+func (r *Runner) endpointID() string {
+	return eventID(Event{Type: "endpoint", Message: r.cfg.SnapshotURL})
 }
 
 // RunOnce 采一次、判一次、落一次盘。返回采集结果与本轮产生的事件。
@@ -94,6 +110,10 @@ func (r *Runner) statusOf(obs Observation) MonitorStatus {
 		st.Status = StatusUnhealthy
 		st.Healthy = false
 		st.LastError = r.engine.FailureText(obs)
+		if r.engine.unreachable {
+			st.IncidentID = r.engine.incidentID
+			st.EndpointID = r.endpointID()
+		}
 	}
 	return st
 }

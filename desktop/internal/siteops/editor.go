@@ -63,10 +63,14 @@ func parseSiteInput(in SiteInput) (parsedSite, error) {
 		if p.pass == "" {
 			return p, fmt.Errorf("反向代理需要填写 proxy_pass")
 		}
-		u, err := url.Parse(p.pass)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return p, fmt.Errorf("proxy_pass 必须是 http:// 或 https:// 开头的完整地址")
+		peers := strings.Fields(p.pass)
+		for _, peer := range peers {
+			u, err := url.Parse(peer)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+				return p, fmt.Errorf("proxy_pass 必须是以空格分隔的完整 HTTP 或 HTTPS 地址")
+			}
 		}
+		p.pass = strings.Join(peers, " ")
 	}
 	for _, raw := range strings.FieldsFunc(in.Listen, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
 		raw = strings.TrimSpace(raw)
@@ -126,7 +130,7 @@ func planAdd(in SiteInput) ([][]string, error) {
 		add = append(add, "--listen", l)
 	}
 	if p.typ == "proxy" {
-		add = append(add, "--proxy-pass", p.pass)
+		add = append(add, "--proxy-pass", proxyArgument(p.pass))
 	} else {
 		add = append(add, "--root", p.root)
 	}
@@ -273,6 +277,9 @@ func ReadSiteDetail(dir, id string) (SiteDetail, error) {
 			d.Type = cli.Str(loc, "type")
 			d.Root = cli.Str(loc, "root")
 			d.ProxyPass = cli.Str(loc, "proxy_pass")
+			if peers := cli.Strs(loc, "proxy_pass"); len(peers) > 0 {
+				d.ProxyPass = strings.Join(peers, " ")
+			}
 			d.Index = strings.Join(cli.Strs(loc, "index"), " ")
 			fillAdvanced(&d, loc)
 		}
@@ -337,7 +344,7 @@ func planUpdate(id string, cur SiteDetail, in SiteInput) ([]string, error) {
 	}
 	if p.typ == "proxy" {
 		if p.typ != cur.Type || p.pass != cur.ProxyPass {
-			args = append(args, "--proxy-pass", p.pass)
+			args = append(args, "--proxy-pass", proxyArgument(p.pass))
 			changed = true
 		}
 	} else if p.typ != cur.Type || p.root != cur.Root {
@@ -625,4 +632,13 @@ func prettyJSON(v any) string {
 		return ""
 	}
 	return string(b)
+}
+
+func proxyArgument(pass string) string {
+	peers := strings.Fields(pass)
+	if len(peers) < 2 {
+		return pass
+	}
+	raw, _ := json.Marshal(peers)
+	return string(raw)
 }

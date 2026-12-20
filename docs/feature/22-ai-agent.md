@@ -12,13 +12,14 @@
 
 | Monitor `type` | 结果 |
 | --- | --- |
-| `5xx_ratio`、`port_probe` | 恰好一个未摘除地址明确为 `unhealthy`，且每个使用它的代理组都还有明确 `healthy` 的未摘除备用节点时，才生成 `upstream drain` 计划。其他组的健康节点不能充当备用。快照缺少分组等必要证据时，任务进入 `WAITING_HUMAN`，步骤为空 |
+| `5xx_ratio` | 只在一个未摘除地址明确为 `unhealthy` 且每个受影响的代理组都有健康备用时生成摘除计划。快照包含无法关联的其他代理组、备用节点最近返回 5xx 或证据不充分时，转人工判断 |
+| `port_probe` | 业务端口探测失败无法定位具体上游，转人工判断 |
 | `stuck_suspected`、`certificate_expiring` | `WAITING_HUMAN`，没有可执行步骤 |
 | `unreachable`、`collect_error`、无法识别的类型 | `ESCALATED` |
-| `recovered` | 只关闭同一 `started_at` 下恰好一条更早的 `unreachable`。多于一条时都不关闭，恢复任务进入 `WAITING_HUMAN` |
+| `recovered` | 按 `incident_id` 关闭同一轮的不可达任务，冷启动时无需快照。旧日志按启动时间匹配。匹配不唯一时转人工复核 |
 | `restarted` | 只记录，`COMPLETED` |
 
-`days_left` 低于 30 时，若事件文件里还没有这张证书的 `certificate_expiring`，Agent 会用 `cert list --json` 补一条。`cert list` 失败只记审计。
+常驻进程每分钟补查一次证书，单次模式立即补查。`days_left` 低于 30 时，按证书文件名或域名、到期时间核对。若事件文件里还没有这张证书的 `certificate_expiring`，Agent 会用 `cert list --json` 补一条。`cert list` 失败只记审计。
 
 ## 使用
 
@@ -28,7 +29,7 @@ go run ./agent -once -monitor-dir .\logs\monitor -state-dir .\state\agent
 go run ./agent -monitor-dir .\logs\monitor -state-dir .\state\agent
 ```
 
-状态库默认是 `./state/agent/agent.db`。配置文件是 Agent 自己的 `agent.json`，不读 `fast-https.json`。文件不存在时按环境变量和默认值运行。优先级：命令行 > `agent.json` > 环境变量 > 默认值。
+归档版默认使用 `./state/agent/agent.db`。Linux 安装包的 CLI 和服务统一使用 `/var/lib/fast-https/agent/agent.db`。配置文件是 Agent 自己的 `agent.json`，不读 `fast-https.json`。文件不存在时按环境变量和默认值运行。优先级：命令行 > `agent.json` > 环境变量 > 默认值。
 
 ```json
 {
@@ -42,7 +43,7 @@ go run ./agent -monitor-dir .\logs\monitor -state-dir .\state\agent
 }
 ```
 
-`model_url` 留空则不调用模型。`model_key` 可以写在文件里，也可以只用环境变量 `FASTHTTPS_AGENT_MODEL_KEY`，避免把令牌提交进仓库。
+两端地址都留空时只使用规则。模型输入只含内置故障类别说明，不含现场消息、地址或日志。模型调用在 `agent_audit` 记录结果、提供方和耗时。本地模型使用 `model_url`、`model`、`model_key`。外部备用模型使用 `model_external_url`、`model_external`、`model_external_key`。两个密钥分别可用 `FASTHTTPS_AGENT_MODEL_KEY` 和 `FASTHTTPS_AGENT_MODEL_EXTERNAL_KEY` 提供。升级后若使用外部模型，需单独配置外部密钥。
 
 ```powershell
 go run ./agent -once -config .\agent.json
@@ -59,7 +60,17 @@ fast-https agent approvals --json
 
 库文件不存在或没有心跳时 `agent status` 为 `unknown`，退出码 0。心跳在 30 秒内是 `online`，更旧是 `offline`。
 
+### 处理审批
+
+`agent approvals --json` 列出待批、执行中和待复核计划，并展示步骤、风险及验证要求。审批时将 `FASTHTTPS_RUNTIME_URL` 指向与 Agent 相同的实例。新任务会核对采集端点、服务启动时间、PID 和配置代次。
+
+- `agent approve <plan-id> --yes` 在名单锁内重新检查健康与备用节点。写入后会核对名单和运行时的 `drained`，验证通过才记成功。
+- `agent reconcile <plan-id> --yes` 用于核对中断的审批。该命令不会重放操作。缺少匹配记录或无法验证时转为 `review` 和 `WAITING_HUMAN`，可在排查后再次核对。
+- `agent reject <plan-id> --yes` 拒绝待批计划或人工关闭待复核计划。已有名单修改会保留，需单独处理。
+
 ### 安装包里的进程
+
+systemd 以专用账号 `fast-https-agent` 运行，仅将自己的状态子目录映射为可写路径。父目录仍为 0700。受限账号无法读取的证书或配置会记录采集警告，不能据此判断证书健康。
 
 deb / rpm / apk 和归档都带独立二进制 `fast-https-agent`。它和 Server、Monitor 是三个进程。Server 不启动它，它也不声明对 `fast-https.service` 的依赖。停掉 Agent 不影响业务端口和 `GET /runtime`。
 
@@ -86,8 +97,8 @@ Agent 读 Monitor 的事件文件，并用 `/usr/bin/fast-https` 的只读命令
 
 ## 实现方案
 
-- `agent/` 只引用自己的子包、标准库和 `modernc.org/sqlite`。事件 ID 与 Monitor 的算法一致：已有 32 位十六进制就用，旧行按类型、级别、说明和快照里的 pid、`started_at` 补齐。
-- 上下文写入 `agent_task.context_json`。`/runtime` 的 `schema_version` 不是 `"1"` 时记为 `unavailable`。CLI 参数必须整表命中白名单，不经过 Shell。
+- `agent/` 只引用自己的子包、标准库和 `modernc.org/sqlite`。事件 ID 与 Monitor 的算法一致：新日志包含故障轮次或证书到期时间。已有 32 位十六进制就用，旧行按类型、级别、说明和快照里的 pid、`started_at` 补齐。
+- 重启时补读上次游标后保留下来的轮转文件。同批任务共享一次采集，处理期间每 5 秒刷新心跳。上下文写入 `agent_task.context_json`。`/runtime` 的 `schema_version` 不是 `"1"` 时记为 `unavailable`。CLI 参数必须整表命中白名单，不经过 Shell。
 - `management/agentview` 用 SQLite 只读模式打开库，供 `cmd/agent.go` 查询。
 
 ## 测试
@@ -98,7 +109,7 @@ Agent 读 Monitor 的事件文件，并用 `/usr/bin/fast-https` 的只读命令
 
 ## 已知限制
 
-- 支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`。批准会重算计划哈希，在同一 SQLite 事务中占用审批并更新任务，再写 operation 和摘除名单。重复批准执行中的计划只返回冲突，不接管或重放操作。验证通过后，审批 `approved` 与任务 `COMPLETED` 一起提交；若执行中断，先核对 operation 和实际名单，不要自动重试。`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期。
+- 支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`。批准会重算计划哈希，在同一 SQLite 事务中占用审批并更新任务，再写 operation 和摘除名单。重复批准执行中的计划只返回冲突，不接管或重放操作。验证通过后，审批 `approved` 与任务 `COMPLETED` 一起提交；若执行中断，使用 `agent reconcile` 核对。`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期。
 - 模型可选。设置 `FASTHTTPS_AGENT_MODEL_URL`（以及可选的 `FASTHTTPS_AGENT_MODEL_EXTERNAL_URL`）后，只重写诊断说明。没配置、超时，或说明里出现写命令时，仍用规则原文。策略和步骤不交给模型。
 - deb / rpm / apk 带上 `fast-https-agent` 和 `fast-https-agent.service`。单元不依赖 Server。配置在 `/etc/fast-https/agent.json`，状态库在 `/var/lib/fast-https/agent`。归档包里也有这个二进制。
 - 待审批可以查看。`agent approve <plan-id> --yes` 只执行计划里唯一的 `upstream drain` 或 `upstream undrain`。哈希对不上，或会摘掉最后一个地址时，名单不变。不能批准证书续期或其他写命令。

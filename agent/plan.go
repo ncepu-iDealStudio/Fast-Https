@@ -4,9 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 )
 
-// Plan 是给策略引擎看的步骤列表。本阶段步骤为空，不包含写命令。
+// Plan 是给策略引擎看的步骤列表。仅高置信度的上游操作可以进入人工审批。
 type Plan struct {
 	ID        string
 	EventID   string
@@ -68,16 +69,18 @@ func makePlan(taskID, eventID, classification string, steps []string) Plan {
 }
 
 type upstreamFact struct {
-	Address     string `json:"address"`
-	Healthy     *bool  `json:"healthy,omitempty"`
-	Health      string `json:"health"`
-	Drained     bool   `json:"drained"`
-	LocationIDs []int  `json:"location_ids"`
+	LastHTTPStatus int    `json:"last_http_status,omitempty"`
+	Address        string `json:"address"`
+	Healthy        *bool  `json:"healthy,omitempty"`
+	Health         string `json:"health"`
+	Drained        bool   `json:"drained"`
+	LocationIDs    []int  `json:"location_ids"`
 }
 
 // drainStep 只在一个地址 unhealthy 且其每个 location 均有明确健康、未摘除的备用时提出摘除。
 func drainStep(classification, contextJSON string) []string {
-	if classification != "http_5xx_spike" && classification != "port_unreachable" {
+	// 端口探测失败不能证明某台后端有故障。全局 5xx 也不能归因到无关站点。
+	if classification != "http_5xx_spike" {
 		return nil
 	}
 	rows := upstreamFacts(contextJSON)
@@ -97,6 +100,9 @@ func drainStep(classification, contextJSON string) []string {
 		seen[item.Address] = true
 		switch interpretHealth(item.Health, item.Healthy) {
 		case "healthy":
+			if item.LastHTTPStatus >= 500 {
+				continue
+			}
 			for _, id := range item.LocationIDs {
 				covered[id] = true
 			}
@@ -109,6 +115,19 @@ func drainStep(classification, contextJSON string) []string {
 	}
 	if len(bad.LocationIDs) == 0 {
 		return nil
+	}
+	for _, row := range rows {
+		if row.Drained {
+			continue
+		}
+		if len(row.LocationIDs) == 0 {
+			return nil
+		}
+		for _, id := range row.LocationIDs {
+			if !slices.Contains(bad.LocationIDs, id) {
+				return nil
+			}
+		}
 	}
 	for _, id := range bad.LocationIDs {
 		if !covered[id] {

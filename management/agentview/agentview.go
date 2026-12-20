@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"fast-https/config"
 	"fast-https/management/logquery"
 
 	_ "modernc.org/sqlite"
@@ -48,6 +49,10 @@ type Approval struct {
 	Status    string `json:"status"`
 	Reason    string `json:"reason"`
 	CreatedAt string `json:"created_at"`
+	Steps     string `json:"steps,omitempty"`
+	Risk      string `json:"risk,omitempty"`
+	Verify    string `json:"verify,omitempty"`
+	OnFailure string `json:"on_failure,omitempty"`
 }
 
 func ResolveDir(explicit string) string {
@@ -57,7 +62,7 @@ func ResolveDir(explicit string) string {
 	if v := strings.TrimSpace(os.Getenv(EnvDir)); v != "" {
 		return v
 	}
-	return filepath.Join("state", "agent")
+	return filepath.Join(config.FAST_HTTPS_STATE_DIR, "agent")
 }
 
 const heartbeatFresh = 30 * time.Second
@@ -160,6 +165,12 @@ WHERE t.task_id = ?`, id).Scan(
 	if err != nil {
 		return TaskDetail{}, err
 	}
+	var decision string
+	// 兼容未记录策略的旧库。
+	if err := db.QueryRow(`SELECT json_extract(payload_json,'$.decision') FROM agent_audit WHERE task_id=? AND kind='diagnosis' AND json_valid(payload_json) ORDER BY rowid DESC LIMIT 1`, id).Scan(&decision); err == nil && decision != "" {
+		t.Decision = decision
+	}
+	t.Steps = scrub(t.Steps)
 	t.Message = scrub(t.Message)
 	t.Cause = scrub(t.Cause)
 	return t, nil
@@ -174,7 +185,17 @@ func ListApprovals(dir string) ([]Approval, error) {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT plan_id, status, IFNULL(reason, ''), created_at FROM agent_approval WHERE status = 'pending' ORDER BY created_at`)
+	extra := "'', ''"
+	var columns int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('agent_plan') WHERE name IN ('verify_text','on_failure')`).Scan(&columns); err != nil {
+		return nil, err
+	}
+	if columns == 2 {
+		extra = "IFNULL(p.verify_text,''),IFNULL(p.on_failure,'')"
+	}
+	rows, err := db.Query(`SELECT a.plan_id,a.status,IFNULL(a.reason,''),a.created_at,IFNULL(p.steps_json,''),IFNULL(p.risk,''),` + extra + `
+ FROM agent_approval a LEFT JOIN agent_plan p ON a.plan_id=p.plan_id
+ WHERE a.status IN ('pending','executing','review') ORDER BY a.created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -182,10 +203,13 @@ func ListApprovals(dir string) ([]Approval, error) {
 	var out []Approval
 	for rows.Next() {
 		var a Approval
-		if err := rows.Scan(&a.PlanID, &a.Status, &a.Reason, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.PlanID, &a.Status, &a.Reason, &a.CreatedAt, &a.Steps, &a.Risk, &a.Verify, &a.OnFailure); err != nil {
 			return nil, err
 		}
 		a.Reason = scrub(a.Reason)
+		a.Steps = scrub(a.Steps)
+		a.Verify = scrub(a.Verify)
+		a.OnFailure = scrub(a.OnFailure)
 		out = append(out, a)
 	}
 	if out == nil {

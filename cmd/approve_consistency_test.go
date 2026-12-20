@@ -59,12 +59,12 @@ func TestApprovalRestoredWhenDrainDoesNotStart(t *testing.T) {
 func TestUncertainDrainDoesNotReturnToPending(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeProxyConfig(t, dir)
-	blocked := filepath.Join(dir, "blocked")
-	if err := os.WriteFile(blocked, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	blocked := filepath.Join(dir, "drained.json")
+	prev := prepareApprovedDrain
+	prepareApprovedDrain = func() error { return os.Mkdir(blocked, 0700) }
+	t.Cleanup(func() { prepareApprovedDrain = prev })
 	t.Setenv("FASTHTTPS_STATE_DIR", dir)
-	t.Setenv("FASTHTTPS_UPSTREAM_DRAIN_FILE", filepath.Join(blocked, "drained.json"))
+	t.Setenv("FASTHTTPS_UPSTREAM_DRAIN_FILE", blocked)
 	t.Setenv(agentview.EnvDir, dir)
 	serveApproveRuntime(t, twoUpstreamRuntime("unhealthy", "healthy"))
 	writeApprovablePlan(t, filepath.Join(dir, "agent.db"), "e-uncertain", []string{"upstream drain 10.0.0.1:8080"})
@@ -74,7 +74,7 @@ func TestUncertainDrainDoesNotReturnToPending(t *testing.T) {
 		t.Fatal("approve succeeded")
 	}
 	approval, task := approvalAndTask(t, filepath.Join(dir, "agent.db"))
-	if approval != "executing" || task != "WAITING_HUMAN" {
+	if approval != "review" || task != "WAITING_HUMAN" {
 		t.Fatalf("approval=%s task=%s", approval, task)
 	}
 	_, _, again := runCLI(t, "agent", "approve", "p_e-uncertain", "--config", cfgPath, "--yes", "--json")

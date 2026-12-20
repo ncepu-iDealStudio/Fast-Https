@@ -3,10 +3,12 @@ package cmd
 import (
 	"database/sql"
 	"encoding/json"
+	"fast-https/modules/proxy"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -245,7 +247,22 @@ func TestApproveUndrainWithoutHealthStaysHuman(t *testing.T) {
 func serveApproveRuntime(t *testing.T, body string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(body))
+		var snap map[string]any
+		if json.Unmarshal([]byte(body), &snap) != nil {
+			t.Error("invalid runtime fixture")
+			return
+		}
+		// 未显式指定 drained 时模拟真实 runtime 读取最新的摘除名单。
+		if section, ok := snap["upstream"].(map[string]any); ok {
+			rows, _ := section["upstreams"].([]any)
+			for _, v := range rows {
+				row := v.(map[string]any)
+				if _, exists := row["drained"]; !exists {
+					row["drained"] = slices.Contains(proxy.DrainedList(), row["address"].(string))
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(snap)
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("FASTHTTPS_RUNTIME_URL", srv.URL)

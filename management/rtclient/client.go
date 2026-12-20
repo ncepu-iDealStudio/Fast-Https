@@ -159,6 +159,7 @@ type UpstreamInfo struct {
 
 // UpstreamAddrInfo 是一个上游地址上的失败计数。
 type UpstreamAddrInfo struct {
+	LastHTTPStatus   int    `json:"last_http_status,omitempty"`
 	Address          string `json:"address"`
 	DialFailTotal    uint64 `json:"dial_fail_total"`
 	SendTimeoutTotal uint64 `json:"send_timeout_total"`

@@ -20,6 +20,7 @@ type Config struct {
 	Model            string `json:"model"`
 	ModelExternalURL string `json:"model_external_url"`
 	ModelExternal    string `json:"model_external"`
+	ModelExternalKey string `json:"model_external_key"`
 	ModelKey         string `json:"model_key"`
 }
 
@@ -84,6 +85,9 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL")); v != "" {
 		cfg.ModelExternal = v
 	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_KEY")); v != "" {
+		cfg.ModelExternalKey = v
+	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_KEY")); v != "" {
 		cfg.ModelKey = v
 	}
@@ -116,6 +120,9 @@ func mergeConfig(cfg *Config, file Config) {
 	}
 	if v := strings.TrimSpace(file.ModelExternal); v != "" {
 		cfg.ModelExternal = v
+	}
+	if v := strings.TrimSpace(file.ModelExternalKey); v != "" {
+		cfg.ModelExternalKey = v
 	}
 	if v := strings.TrimSpace(file.ModelKey); v != "" {
 		cfg.ModelKey = v
