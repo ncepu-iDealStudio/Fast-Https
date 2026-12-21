@@ -85,6 +85,14 @@ type ServiceMetrics struct {
 		OutBytes uint64 `json:"out_bytes_total"`
 	} `json:"traffic,omitempty"`
 	Rates *struct {
+		Completed *uint64 `json:"completed_responses,omitempty"`
+		Latency   *struct {
+			Samples     uint64   `json:"samples"`
+			P50         *float64 `json:"p50_le_ms,omitempty"`
+			P95         *float64 `json:"p95_le_ms,omitempty"`
+			P99         *float64 `json:"p99_le_ms,omitempty"`
+			MaxFiniteMS float64  `json:"max_finite_ms"`
+		} `json:"latency,omitempty"`
 		Seconds    float64  `json:"window_seconds"`
 		QPS        float64  `json:"qps"`
 		InBPS      *float64 `json:"in_bytes_per_second,omitempty"`

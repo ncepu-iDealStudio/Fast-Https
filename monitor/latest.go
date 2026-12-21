@@ -8,11 +8,11 @@ type ConnectionsInfo struct {
 }
 
 type Histogram struct {
-	Unit    string `json:"unit"`
-	Count   uint64 `json:"count"`
+	Unit    string  `json:"unit"`
+	Count   *uint64 `json:"count"`
 	Buckets []struct {
-		Le    any    `json:"le"`
-		Count uint64 `json:"count"`
+		Le    any     `json:"le"`
+		Count *uint64 `json:"count"`
 	} `json:"buckets"`
 }
 

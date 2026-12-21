@@ -62,7 +62,19 @@ func newAgentMetricsCmd() *cobra.Command {
 					if r.ErrorRatio != nil {
 						fmt.Fprintf(w, "  5xx: %.2f%%", 100**r.ErrorRatio)
 					}
+					if r.Completed != nil {
+						fmt.Fprintf(w, "  responses: %d", *r.Completed)
+					}
 					fmt.Fprintln(w)
+					if h := r.Latency; h != nil && h.Samples > 0 && h.MaxFiniteMS > 0 {
+						value := func(bound *float64) string {
+							if bound == nil {
+								return fmt.Sprintf("> %g ms", h.MaxFiniteMS)
+							}
+							return fmt.Sprintf("<= %g ms", *bound)
+						}
+						fmt.Fprintf(w, "latency (n=%d): P50 %s  P95 %s  P99 %s\n", h.Samples, value(h.P50), value(h.P95), value(h.P99))
+					}
 				}
 			}
 			return nil

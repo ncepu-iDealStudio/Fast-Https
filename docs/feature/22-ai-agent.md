@@ -76,7 +76,8 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 | `sampled_at`、`last_success_at`、`collection` | 本轮采集时间、Monitor 本次运行最近成功时间和结果。采集失败后仍可能有可信的系统进程读数。不可达不能证明进程已停止 |
 | `requests`、`connections`、`rates.qps` | 累计与活跃请求、连接以及相邻快照请求增量除以实际时间差。重启、计数回退和采集失败都会中断窗口 |
 | `traffic`、`rates.in_bytes_per_second`、`rates.out_bytes_per_second` | 业务 TCP 连接累计字节及每秒增量。包含 TLS 握手和加密开销，排除上游拨号、管理接口及 TCP/IP 头。旧版 Server 缺少计数时不展示字节速率 |
-| `rates.http_5xx_ratio`、`request_duration` | 采样窗口内的 5xx 占已完成 2xx 至 5xx 响应的比例。没有完成响应时省略。延迟直方图为实例启动以来的累计值，单位毫秒 |
+| `rates.completed_responses`、`rates.http_5xx_ratio` | 窗口内完成的 2xx 至 5xx 响应数及其中 5xx 的比例。分母为 0 时省略比例。请求开始与完成可能跨窗口 |
+| `request_duration`、`rates.latency` | 前者是实例启动以来的累计耗时直方图。后者是相邻快照之间的耗时样本数和 P50、P95、P99 所在桶上界，单位为毫秒 |
 | `process.memory_bytes`、`process.source` | Windows 工作集或 Linux VmRSS，以字节计。仅在本机 PID 文件、进程身份和服务实例匹配时提供，未取得读数时省略。容器中需确保进程命名空间一致 |
 | `listeners`、`upstream` | 监听端口配置及上游被动健康统计。没有近期样本时为未知。最近返回 5xx 的节点单独计数，不暴露上游地址 |
 
@@ -111,6 +112,12 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 仅在 Monitor 显式设置 `service_intent=running`、启用独立静态探针、同一进程连续三次双通道失败时，才可能形成模拟建议。Agent 核对新鲜度、事故编号、systemd 主 PID 与内核启动时间，运行 `fast-https config validate --json` 并复查。仍需人工排除过载、探针配置错误及部署变更。配置校验通过不保证服务能启动。
 
 每次事故只生成一次建议，首次生成起 5 分钟有效，同一托管范围内服务冷却 10 分钟。模拟状态单独保存在 Agent SQLite 库的 `agent_recovery_simulation`，不写入上游审批表。查询 `fast-https agent audit --kind recovery_simulation --json` 可查看状态变更。模拟恢复确认要求新实例连续两次通过管理和业务探测。详见[隔离实验与限制](../develop/plans/agent-recovery-lab.md)。
+
+### 高负载与资源分析
+
+普通输出中的 `P95 <= 25 ms` 表示本窗口至少 95% 的处理耗时不超过 25 毫秒。JSON 中的 `rates.latency.samples` 是本窗口耗时样本数，可能与已完成响应数不同。`p50_le_ms`、`p95_le_ms`、`p99_le_ms` 为对应上界。若分位数落入最后的无穷桶，省略对应数值，CLI 显示大于 `max_finite_ms`。空闲、跨实例、计数回退或桶不一致时不提供该窗口的延迟判断。
+
+这些观测覆盖整个 Server 进程。多站点共用进程时不能把合计值归到某个站点。[负载实验](../develop/plans/agent-load-lab.md)使用隔离进程分别建立静态与代理站点基线。阈值建议只用于离线回放，不修改线上规则、发送通知或执行重启。
 
 ### 事件审计与人工处理
 

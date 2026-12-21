@@ -22,6 +22,8 @@
 
 Monitor 不进 Server 的请求路径，也不被 `fast-https start` 启动。停掉它，业务端口与 `/runtime` 都不受影响。
 
+Monitor 将当前采样写入 `latest.json`。在连续且属于同一实例的两次成功快照之间，对累计请求、响应、字节和耗时桶分别求差。`rates.latency` 使用窗口内累计桶的最近秩计算分位数上界。桶边界变化、计数倒退、相邻桶增量不单调、总数与 `+Inf` 不一致或没有新增样本时省略窗口延迟，保留仍可计算的流量指标。处理耗时来自 Server 的 `EventHandler`，不覆盖完整客户端往返时间。详见 [Agent 指标口径](22-ai-agent.md)。
+
 `/runtime` 连不上时，Monitor 还会读 PID 文件（默认 `fast-https.pid`，与组合根的 `WritePid` 同格式）区分三种状态，写进 `status.json` 的 `last_error` 与事件文案：
 
 - `server not started (no pid file)`：从未启动；

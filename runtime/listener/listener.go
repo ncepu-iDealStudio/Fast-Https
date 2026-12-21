@@ -108,11 +108,11 @@ func (l *Listener) openListener() {
 	if l.LisType == 1 || l.LisType == 10 {
 		l.certs = newCertSet()
 		l.alpnACMESnapshot = TLSALPNEnabled()
-		l.Lfd = listenSsl("0.0.0.0:"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
+		l.Lfd = listenSsl(BindHost+":"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
 		return
 	}
 	l.alpnACMESnapshot = false
-	l.Lfd = listenTcp("0.0.0.0:"+l.Port, true)
+	l.Lfd = listenTcp(BindHost+":"+l.Port, true)
 }
 
 // needsRebuild 报告该端口是否必须换一个监听器，而不是只热更新配置。

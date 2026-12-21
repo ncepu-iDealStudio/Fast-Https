@@ -95,7 +95,7 @@ func ServerInit() *Server {
 // 用 FindOldPorts 等于什么都不检查，端口被占用只能等监听失败才发现。
 func ScanPorts() error {
 	for _, port := range listener.FindPorts() {
-		conn, err := net.Listen("tcp", "0.0.0.0:"+port)
+		conn, err := net.Listen("tcp", listener.BindHost+":"+port)
 		if err != nil {
 			return fmt.Errorf("port %s is already in use: %w", port, err)
 		}
