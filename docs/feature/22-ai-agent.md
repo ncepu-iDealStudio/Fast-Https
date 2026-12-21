@@ -96,6 +96,22 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 
 部署意图由 Monitor 配置明确声明。仅凭 PID 文件缺失无法区分管理员停服和崩溃。规则不会触发重启或授予审批权限。旧版事件没有本轮证据时保持原处理方式，不批量关闭历史人工任务。
 
+### 受控重启模拟
+
+运行 `fast-https agent metrics --json` 查看 `data.recovery`。其中 `dry_run` 固定为 `true`。Agent 只读查询固定单元 `fast-https.service`，不执行启停、发送信号或获取提权权限。`agent.json` 的 `manager_scope` 默认为 `system`，隔离的用户级 systemd 实验可明确设为 `user`。两者不自动切换。Windows、没有 systemd 或无法读取完整状态时，交给人工核实。
+
+| 字段或判断 | 如何解读 |
+|---|---|
+| `manager` | 结合 `available` 查看主 PID、活动状态、子状态、待处理任务、`result`、`exec_main_code`、`exec_main_status` 和自动重启计数 `restarts`。后两项退出字段要结合解读，进程运行中不代表上次故障原因 |
+| `deny` | 维护、未知意图、主动停止、缺少可靠证据或无需干预。正常运行时为 `no_fault` |
+| `wait` | systemd 正在恢复、有排队任务、等待更多健康样本，或仍在冷却中 |
+| `escalate` | 启动失败、无法确认配置有效、建议失效或事故已锁定，需人工排查 |
+| `request_approval` | 仅表示模拟条件满足。没有可执行计划或真实审批单，不能通过 `agent approve` 执行 |
+
+仅在 Monitor 显式设置 `service_intent=running`、启用独立静态探针、同一进程连续三次双通道失败时，才可能形成模拟建议。Agent 核对新鲜度、事故编号、systemd 主 PID 与内核启动时间，运行 `fast-https config validate --json` 并复查。仍需人工排除过载、探针配置错误及部署变更。配置校验通过不保证服务能启动。
+
+每次事故只生成一次建议，首次生成起 5 分钟有效，同一托管范围内服务冷却 10 分钟。模拟状态单独保存在 Agent SQLite 库的 `agent_recovery_simulation`，不写入上游审批表。查询 `fast-https agent audit --kind recovery_simulation --json` 可查看状态变更。模拟恢复确认要求新实例连续两次通过管理和业务探测。详见[隔离实验与限制](../develop/plans/agent-recovery-lab.md)。
+
 ### 事件审计与人工处理
 
 `agent audit` 按记录 ID 从新到旧返回审计。可按 `--task-id`、`--event-id`、`--kind`、`--resource` 和 `--action` 组合过滤。时间区间按 RFC3339 传入，包含 `--since`，不包含 `--until`。默认取 100 条，`--limit` 允许 1 到 500。将上一页末条记录的 ID 传入 `--before-id` 即可翻页。

@@ -42,6 +42,7 @@ type Signal struct {
 	Upstream   *UpstreamSummary `json:"upstream,omitempty"`
 }
 type Evidence struct {
+	IncidentID string   `json:"incident_id,omitempty"`
 	Intent     string   `json:"intent,omitempty"`
 	IntervalMS int64    `json:"interval_ms"`
 	History    []Signal `json:"history"`
@@ -63,5 +64,9 @@ func (r *Runner) evidence(obs Observation, l Latest) *Evidence {
 		r.history = r.history[1:]
 	}
 	r.history = append(r.history, s)
-	return &Evidence{Intent: r.cfg.ServiceIntent, IntervalMS: l.IntervalMS, History: append([]Signal(nil), r.history...), Recovering: r.engine.unreachable && obs.Kind == CollectOK}
+	e := &Evidence{Intent: r.cfg.ServiceIntent, IntervalMS: l.IntervalMS, History: append([]Signal(nil), r.history...), Recovering: r.engine.unreachable && obs.Kind == CollectOK}
+	if r.engine.unreachable || obs.Kind != CollectOK {
+		e.IncidentID = r.engine.incidentID
+	}
+	return e
 }

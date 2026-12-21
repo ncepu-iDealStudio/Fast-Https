@@ -51,7 +51,7 @@ func main() {
 	defer observations.Close()
 	// 诊断可能等待外部命令或模型。最新指标独立刷新，不受事件积压影响。
 	done := make(chan struct{})
-	go func() { defer close(done); observations.watchObservations(ctx, cfg.MonitorDir) }()
+	go func() { defer close(done); observations.watchObservations(ctx, cfg) }()
 	defer func() { stop(); <-done }()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -79,7 +79,7 @@ func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = st.refreshObservation(cfg.MonitorDir)
+	_, err = st.refreshObservation(ctx, cfg)
 	st.Close()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)

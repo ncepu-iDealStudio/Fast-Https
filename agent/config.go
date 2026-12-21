@@ -12,6 +12,7 @@ import (
 // Config 是 Agent 自己的配置，不读站点 fast-https.json。
 // 优先级：命令行 > 配置文件 > 环境变量 > 默认值。
 type Config struct {
+	ManagerScope       string `json:"manager_scope"`
 	ApprovalTTLSeconds int    `json:"approval_ttl_seconds"`
 	MonitorDir         string `json:"monitor_dir"`
 	StateDir           string `json:"state_dir"`
@@ -28,6 +29,7 @@ type Config struct {
 
 func defaultConfig() Config {
 	return Config{
+		ManagerScope:       "system",
 		ApprovalTTLSeconds: 1800,
 		MonitorDir:         "logs/monitor",
 		StateDir:           "state/agent",
@@ -97,6 +99,9 @@ func applyEnv(cfg *Config) {
 }
 
 func mergeConfig(cfg *Config, file Config) {
+	if file.ManagerScope != "" {
+		cfg.ManagerScope = file.ManagerScope
+	}
 	if v := strings.TrimSpace(file.MonitorDir); v != "" {
 		cfg.MonitorDir = v
 	}
@@ -136,6 +141,9 @@ func mergeConfig(cfg *Config, file Config) {
 }
 
 func (c Config) Validate() error {
+	if c.ManagerScope != "system" && c.ManagerScope != "user" {
+		return fmt.Errorf("manager_scope must be system or user")
+	}
 	if strings.TrimSpace(c.MonitorDir) == "" || strings.TrimSpace(c.StateDir) == "" {
 		return fmt.Errorf("monitor_dir and state_dir must not be empty")
 	}

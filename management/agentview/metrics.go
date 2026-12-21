@@ -10,6 +10,7 @@ import (
 
 // Metrics 只暴露本地观测协议的已知字段，不透传地址或任意 JSON。
 type Metrics struct {
+	Recovery      *RecoveryMetrics  `json:"recovery,omitempty"`
 	Triage        *IncidentDecision `json:"triage,omitempty"`
 	AgentStatus   string            `json:"agent_status"`
 	MonitorStatus string            `json:"monitor_status"`
@@ -20,6 +21,28 @@ type Metrics struct {
 	Collection    string            `json:"collection,omitempty"`
 	Process       *ProcessMetrics   `json:"process,omitempty"`
 	*ServiceMetrics
+}
+
+type RecoveryMetrics struct {
+	DryRun    bool      `json:"dry_run"`
+	Unit      string    `json:"unit"`
+	Decision  string    `json:"decision"`
+	Reason    string    `json:"reason"`
+	Incident  string    `json:"incident_id,omitempty"`
+	Instance  string    `json:"instance,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Manager   struct {
+		Available  bool   `json:"available"`
+		Scope      string `json:"scope"`
+		Active     string `json:"active_state,omitempty"`
+		Sub        string `json:"sub_state,omitempty"`
+		Result     string `json:"result,omitempty"`
+		Busy       bool   `json:"job_pending"`
+		PID        int    `json:"main_pid"`
+		Restarts   int    `json:"restarts"`
+		ExitCode   int    `json:"exec_main_code"`
+		ExitStatus int    `json:"exec_main_status"`
+	} `json:"manager"`
 }
 
 type IncidentDecision struct {
@@ -117,6 +140,7 @@ func ReadMetrics(dir string) (Metrics, error) {
 
 func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 	var s struct {
+		Recovery    *RecoveryMetrics  `json:"recovery"`
 		Triage      *IncidentDecision `json:"triage"`
 		Version     string            `json:"schema_version"`
 		At          time.Time         `json:"sampled_at"`
@@ -149,5 +173,11 @@ func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 		out.ServiceMetrics = &s.ServiceMetrics
 	}
 	out.Triage = s.Triage
+	if p := s.Recovery; p != nil && p.DryRun && p.Unit == "fast-https.service" {
+		if p.Decision == "request_approval" && !now.Before(p.ExpiresAt) {
+			p.Decision, p.Reason = "escalate", "approval_expired"
+		}
+		out.Recovery = p
+	}
 	return out
 }

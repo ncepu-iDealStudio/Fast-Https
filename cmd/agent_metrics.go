@@ -31,6 +31,13 @@ func newAgentMetricsCmd() *cobra.Command {
 			if d := m.Triage; d != nil {
 				fmt.Fprintf(w, "triage: %s  action: %s\n%s。%s\n", d.Classification, d.Action, d.Reason, d.BlockedReason)
 			}
+			if p := m.Recovery; p != nil {
+				fmt.Fprintf(w, "recovery (dry-run): %s  reason: %s  unit: %s\n", p.Decision, p.Reason, p.Unit)
+				if m := p.Manager; m.Available {
+					fmt.Fprintf(w, "systemd (%s): %s/%s  job: %t  pid: %d  restarts: %d  result: %s  exit: %d/%d\n",
+						m.Scope, m.Active, m.Sub, m.Busy, m.PID, m.Restarts, m.Result, m.ExitCode, m.ExitStatus)
+				}
+			}
 			if p := m.Process; p != nil {
 				fmt.Fprintf(w, "process: %s", p.State)
 				if p.PID > 0 {

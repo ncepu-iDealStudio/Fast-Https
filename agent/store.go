@@ -64,7 +64,7 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8}
 	for i, step := range steps {
 		next := i + 1
 		if version >= next {

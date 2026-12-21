@@ -40,7 +40,7 @@ func TestSchemaMigrationStopsAndRetries(t *testing.T) {
 	}
 	defer st.Close()
 	version, err = st.SchemaVersion()
-	if err != nil || version != 7 {
+	if err != nil || version != 8 {
 		t.Fatalf("version = %d err=%v", version, err)
 	}
 	if err := st.Beat(time.Now(), 1, "2026-11-14T00:00:00Z", "", ""); err != nil {
@@ -69,7 +69,7 @@ func TestSchemaKeepsExistingRows(t *testing.T) {
 		t.Fatalf("tasks = %d", n)
 	}
 	version, err := st.SchemaVersion()
-	if err != nil || version != 7 {
+	if err != nil || version != 8 {
 		t.Fatalf("version = %d err=%v", version, err)
 	}
 }

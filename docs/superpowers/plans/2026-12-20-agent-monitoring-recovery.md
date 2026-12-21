@@ -110,11 +110,13 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 
 **文件**　只读核对 [服务状态](../../../cmd/internal/servicecmd/service_status.go)、[PID 操作](../../../cmd/internal/procctl/pid.go)、[允许的命令](../../../agent/cli.go)、[动作计划](../../../agent/plan.go) 和 [审批入口](../../../cmd/agent_approve.go)。新增 `agent/recovery_test.go`、`agent/recovery.go`、`docs/develop/plans/agent-recovery-lab.md`。本期仅做模拟执行与隔离实验。
 
-- [ ] 先用假托管器编写 `TestNoRestartOnManualStop`、`TestManagerAlreadyRecovering`、`TestStaleApproval`、`TestRecoveryCooldownAcrossAgentRestart`。运行 `go test ./agent` 验证缺失的保护条件。
-- [ ] 在一次性 Linux 虚机分别验证正常停止、异常退出、服务卡死、启动失败。记录 systemd 状态、退出原因、重启次数、进程身份、业务响应与 Monitor 事件。特别检查 2 秒重启间隔短于 5 秒采样周期的情况。Windows 归档模式若无托管器，仅给人工处理建议。
-- [ ] 实现纯函数 `planRecovery(decision Decision, state RecoveryState) RecoveryPlan`，输出等待、拒绝、升级或待审批。要求可信的运行意图、无维护、证据仍新鲜、配置检查通过、托管器空闲。审批绑定目标服务、实例、事件和有效期，执行前重查。当前审批仅覆盖有限上游动作，不复用其权限直接重启。
-- [ ] 模拟持久化去重、并发竞争和 Agent 重启。实验暂定同一事故最多 1 次，服务冷却 10 分钟。超限、启动失败或复查失败立即锁定并转人工。要求新实例身份、管理面和业务探针连续正常才记为恢复，不能只看 PID 改变。若变更导致异常，保留上一份可用配置供人工回退。
-- [ ] 重跑 `go test -race ./agent ./monitor`。提交实验记录、拒绝原因和模拟结果。在独立评审通过前保持重启禁用。后续若授权执行，限定唯一服务单元和固定操作，禁止 Agent 取得通用提权、任意 Shell、直接杀进程或模型执行权限。
+- [x] 先用假托管器编写 `TestNoRestartOnManualStop`、`TestManagerAlreadyRecovering`、`TestStaleApproval`、`TestRecoveryCooldownAcrossAgentRestart`。运行 `go test ./agent` 验证缺失的保护条件。
+- [x] 在一次性 Linux 虚机分别验证正常停止、异常退出、服务卡死、启动失败。记录 systemd 状态、退出原因、重启次数、进程身份、业务响应与 Monitor 事件。特别检查 2 秒重启间隔短于 5 秒采样周期的情况。Windows 归档模式若无托管器，仅给人工处理建议。
+- [x] 实现纯函数 `planRecovery(decision Decision, state RecoveryState) RecoveryPlan`，输出等待、拒绝、升级或待审批。要求可信的运行意图、无维护、证据仍新鲜、配置检查通过、托管器空闲。审批绑定目标服务、实例、事件和有效期，执行前重查。当前审批仅覆盖有限上游动作，不复用其权限直接重启。
+- [x] 模拟持久化去重、并发竞争和 Agent 重启。实验暂定同一事故最多 1 次，服务冷却 10 分钟。超限、启动失败或复查失败立即锁定并转人工。要求新实例身份、管理面和业务探针连续正常才记为恢复，不能只看 PID 改变。若变更导致异常，保留上一份可用配置供人工回退。
+- [x] 重跑 `go test -race ./agent ./monitor`。提交实验记录、拒绝原因和模拟结果。在独立评审通过前保持重启禁用。后续若授权执行，限定唯一服务单元和固定操作，禁止 Agent 取得通用提权、任意 Shell、直接杀进程或模型执行权限。
+
+2026-12-21 完成用户级 systemd 隔离演练和模拟保护。详见[任务 5 实验记录](../../develop/plans/agent-recovery-lab.md)。尚未授权真实重启，系统级安装包验收另行进行。
 
 ### 任务 6　指标验收后的优化方向（另行排期）
 

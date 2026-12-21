@@ -89,6 +89,9 @@ func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
 	events := r.engine.Observe(obs)
 	latest.Evidence = r.evidence(obs, latest)
 	for i := range events {
+		if events[i].Type == EventRecovered {
+			latest.Evidence.IncidentID = events[i].IncidentID
+		}
 		switch events[i].Type {
 		case EventCollectError, EventUnreachable, EventRecovered, EventRestarted:
 			events[i].Evidence = latest.Evidence

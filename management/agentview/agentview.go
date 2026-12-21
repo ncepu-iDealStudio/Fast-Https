@@ -235,7 +235,8 @@ func openReadOnly(dir string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro"
+	// 读取观测可能恰逢 Agent 原子提交模拟记录和审计，允许短暂等待写锁。
+	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=busy_timeout(1000)"
 	return sql.Open("sqlite", dsn)
 }
 

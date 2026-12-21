@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -19,8 +21,32 @@ func (s *Store) migrateV6() error {
 
 const maxObservation = 64 << 10
 
+type liveSample struct {
+	Version    string    `json:"schema_version"`
+	At         time.Time `json:"sampled_at"`
+	Interval   int64     `json:"interval_ms"`
+	Collection string    `json:"collection"`
+	Server     struct {
+		PID   int    `json:"pid"`
+		State string `json:"state"`
+		Start string `json:"started_at"`
+	} `json:"server"`
+	Requests *struct {
+		Total *uint64 `json:"total"`
+	} `json:"requests"`
+	Process struct {
+		PID      int    `json:"pid"`
+		Identity string `json:"identity"`
+		State    string `json:"state"`
+	} `json:"process"`
+	doc      map[string]json.RawMessage
+	source   []byte
+	evidence *incidentEvidence
+	decision *Decision
+}
+
 // 旧 Monitor 没有 latest.json。缺失或损坏时清除缓存，不阻塞事件消费。
-func readObservation(dir string) (json.RawMessage, time.Duration, error) {
+func loadObservation(dir string) (*liveSample, time.Duration, error) {
 	f, err := os.Open(filepath.Join(dir, "latest.json"))
 	if os.IsNotExist(err) {
 		return nil, time.Second, nil
@@ -33,49 +59,107 @@ func readObservation(dir string) (json.RawMessage, time.Duration, error) {
 	if err != nil {
 		return nil, time.Second, err
 	}
-	var sample struct {
-		Evidence   *incidentEvidence `json:"evidence"`
-		Version    string            `json:"schema_version"`
-		At         time.Time         `json:"sampled_at"`
-		Interval   int64             `json:"interval_ms"`
-		Collection string            `json:"collection"`
-		Server     struct {
-			PID   int    `json:"pid"`
-			State string `json:"state"`
-			Start string `json:"started_at"`
-		} `json:"server"`
-		Requests *struct {
-			Total *uint64 `json:"total"`
-		} `json:"requests"`
-	}
-	if len(raw) > maxObservation || json.Unmarshal(raw, &sample) != nil || sample.Version != "1" || sample.At.IsZero() || sample.Interval < 100 || sample.Collection == "" {
+	var s liveSample
+	s.source = raw
+	if len(raw) > maxObservation || json.Unmarshal(raw, &s.doc) != nil {
 		return nil, time.Second, nil
 	}
-	if sample.Collection == "ok" && (sample.Server.PID <= 0 || sample.Server.State == "" || sample.Server.Start == "" || sample.Requests == nil || sample.Requests.Total == nil) {
+	// 只使用最终保留的一份证据，拒绝外部预填的判断，包括大小写变体。
+	for key := range s.doc {
+		if strings.EqualFold(key, "triage") || strings.EqualFold(key, "recovery") {
+			delete(s.doc, key)
+		}
+	}
+	body, err := json.Marshal(s.doc)
+	if err != nil || json.Unmarshal(body, &s) != nil || s.Version != "1" || s.At.IsZero() || s.Interval < 100 || s.Interval > int64((1<<63-1)/time.Millisecond) || s.Collection == "" {
 		return nil, time.Second, nil
 	}
-	return attachTriage(raw, sample.Evidence, sample.At), time.Duration(min(sample.Interval/2, 1000)) * time.Millisecond, nil
+	if s.Collection == "ok" && (s.Server.PID <= 0 || s.Server.State == "" || s.Server.Start == "" || s.Requests == nil || s.Requests.Total == nil) {
+		return nil, time.Second, nil
+	}
+	if evidence := s.doc["evidence"]; evidence != nil && json.Unmarshal(evidence, &s.evidence) == nil && s.evidence != nil && s.evidence.Interval == s.Interval {
+		if d := s.evidence.evaluate(s.At); d != nil && s.evidence.History[len(s.evidence.History)-1].Collection == s.Collection {
+			s.decision = d
+			s.doc["triage"], _ = json.Marshal(d)
+		}
+	}
+	return &s, time.Duration(min(s.Interval/2, 1000)) * time.Millisecond, nil
 }
 
-func (s *Store) refreshObservation(dir string) (time.Duration, error) {
-	raw, delay, readErr := readObservation(dir)
-	var err error
-	if len(raw) == 0 {
-		_, err = s.db.Exec("DELETE FROM agent_observation WHERE id=1")
+func readObservation(dir string) (json.RawMessage, time.Duration, error) {
+	s, delay, err := loadObservation(dir)
+	if s == nil {
+		return nil, delay, err
+	}
+	raw, err := json.Marshal(s.doc)
+	return raw, delay, err
+}
+
+func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Duration, error) {
+	sample, delay, readErr := loadObservation(cfg.MonitorDir)
+	var state RecoveryState
+	if sample != nil && sample.decision != nil {
+		state = sample.inspectRecovery(ctx, cfg)
+	}
+	if ctx.Err() != nil {
+		return delay, ctx.Err()
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return delay, err
+	}
+	defer tx.Rollback()
+	// 先取得写锁，再核对最新样本，模拟状态、审计和 CLI 缓存一起提交。
+	if _, err = tx.Exec("UPDATE agent_observation SET sample=sample WHERE 0"); err != nil {
+		return delay, err
+	}
+	current, _, readErr := loadObservation(cfg.MonitorDir)
+	if sample == nil || current == nil || !bytes.Equal(current.source, sample.source) {
+		// 校验跨越采样边界时仅发布新读数，绝不沿用旧建议。
+		sample = current
+		state = RecoveryState{}
+	}
+	var incident string
+	if sample != nil && sample.decision != nil {
+		incident = sample.evidence.IncidentID
+	}
+	if err := lockOtherIncidents(tx, cfg.ManagerScope, incident, time.Now()); err != nil {
+		return delay, err
+	}
+	if sample == nil {
+		_, err = tx.Exec("DELETE FROM agent_observation WHERE id=1")
 	} else {
-		_, err = s.db.Exec(`INSERT INTO agent_observation(id,sample) VALUES(1,?)
+		if state.Interval != 0 {
+			state.Now = time.Now()
+			plan, err := recordSimulation(tx, *sample.decision, state)
+			if err != nil {
+				return delay, err
+			}
+			sample.doc["recovery"], err = json.Marshal(plan)
+			if err != nil {
+				return delay, err
+			}
+		}
+		raw, encodeErr := json.Marshal(sample.doc)
+		if encodeErr != nil {
+			return delay, encodeErr
+		}
+		_, err = tx.Exec(`INSERT INTO agent_observation(id,sample) VALUES(1,?)
  ON CONFLICT(id) DO UPDATE SET sample=excluded.sample WHERE sample<>excluded.sample`, string(raw))
 	}
 	if err != nil {
 		return delay, err
 	}
+	if err = tx.Commit(); err != nil {
+		return delay, err
+	}
 	return delay, readErr
 }
 
-func (st *Store) watchObservations(ctx context.Context, dir string) {
+func (st *Store) watchObservations(ctx context.Context, cfg Config) {
 	for ctx.Err() == nil {
-		delay, err := st.refreshObservation(dir)
-		if err != nil {
+		delay, err := st.refreshObservation(ctx, cfg)
+		if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)
 			delay = 5 * time.Second
 		}

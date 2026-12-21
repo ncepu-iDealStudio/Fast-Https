@@ -175,6 +175,15 @@ func TestRecoveredAfterUnreachable(t *testing.T) {
 		h.observe()
 	}
 	h.pointAt(snapshotServer(t, func() string { return snapshotBody(1, "2026-11-08T09:00:00.000+08:00", 3) }).URL)
+	id := h.readStatus().IncidentID
+	checkIncident := func() {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(h.dir, "latest.json"))
+		if err != nil || id == "" || !strings.Contains(string(raw), `"incident_id":"`+id+`"`) {
+			t.Fatalf("latest missing incident %s: %v %s", id, err, raw)
+		}
+	}
+	checkIncident()
 
 	if obs, _ := h.observe(); obs.Kind != CollectOK {
 		t.Fatalf("kind = %s, want ok", obs.Kind)
@@ -190,6 +199,7 @@ func TestRecoveredAfterUnreachable(t *testing.T) {
 	if n := countEvents(h.readEvents(), EventRecovered); n != 1 {
 		t.Fatalf("recovered events = %d, want 1", n)
 	}
+	checkIncident()
 	st := h.readStatus()
 	if st.Status != StatusRunning || !st.Healthy || st.LastError != "" {
 		t.Fatalf("status = %+v, want running/healthy without last_error", st)

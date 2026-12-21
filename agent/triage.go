@@ -1,9 +1,6 @@
 package main
 
-import (
-	"encoding/json"
-	"time"
-)
+import "time"
 
 type ServiceIntent string
 
@@ -28,6 +25,7 @@ type Observation struct {
 }
 
 type incidentEvidence struct {
+	IncidentID string        `json:"incident_id,omitempty"`
 	Intent     ServiceIntent `json:"intent"`
 	Interval   int64         `json:"interval_ms"`
 	History    []Observation `json:"history"`
@@ -164,20 +162,4 @@ func evaluateIncident(history []Observation, intent ServiceIntent) Decision {
 		}
 	}
 	return decision("normal", "observe", "管理接口可读，未发现持续异常")
-}
-
-func attachTriage(raw []byte, e *incidentEvidence, at time.Time) json.RawMessage {
-	if e == nil {
-		return raw
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
-	}
-	delete(doc, "triage")
-	if d := e.evaluate(at); d != nil {
-		doc["triage"], _ = json.Marshal(d)
-	}
-	out, _ := json.Marshal(doc)
-	return out
 }
