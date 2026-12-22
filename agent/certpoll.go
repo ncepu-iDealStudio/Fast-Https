@@ -29,10 +29,15 @@ func PollCerts(monitorDir, stateDir, binary string, warnDays int, run cmdRunner,
 	if now.IsZero() {
 		now = time.Now()
 	}
-	return pollCerts(context.Background(), monitorDir, stateDir, binary, warnDays, run, now)
+	st, err := OpenStore(stateDir)
+	if err != nil {
+		return 0, err
+	}
+	defer st.Close()
+	return st.pollCerts(context.Background(), monitorDir, binary, warnDays, run, now)
 }
 
-func pollCerts(ctx context.Context, monitorDir, stateDir, binary string, warnDays int, run cmdRunner, now time.Time) (int, error) {
+func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnDays int, run cmdRunner, now time.Time) (int, error) {
 	if warnDays < 1 {
 		warnDays = defaultCertWarnDays
 	}
@@ -43,11 +48,6 @@ func pollCerts(ctx context.Context, monitorDir, stateDir, binary string, warnDay
 		ctx = context.Background()
 	}
 	body, err := runAllowed(ctx, run, binary, []string{"cert", "list", "--json"})
-	st, sterr := OpenStore(stateDir)
-	if sterr != nil {
-		return 0, sterr
-	}
-	defer st.Close()
 	if err != nil {
 		return 0, st.Audit("cert_list_failed", err.Error(), now)
 	}
@@ -77,11 +77,18 @@ func pollCerts(ctx context.Context, monitorDir, stateDir, binary string, warnDay
 		}
 		id := certEventID(name, item.NotAfter)
 		ev := lineEvent{
+			NotAfter: item.NotAfter,
+			Time:     now.UTC().Format(time.RFC3339Nano),
 			Type:     "certificate_expiring",
 			Severity: "warning",
 			Message:  "certificate expiring: " + name + " days_left=" + itoa(*item.DaysLeft),
 			EventID:  id,
 		}
+		nameForAlert := name
+		if item.File != "" {
+			nameForAlert = filepath.Base(item.File)
+		}
+		ev.IncidentID = certAlertID(nameForAlert, item.NotAfter)
 		ok, err := st.InsertEvent(ev, id, now)
 		if err != nil {
 			return added, err

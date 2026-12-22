@@ -41,6 +41,7 @@ go run ./agent -monitor-dir .\logs\monitor -state-dir .\state\agent
   "runtime_url": "http://127.0.0.1:9088/runtime",
   "cert_warn_days": 30,
   "approval_ttl_seconds": 1800,
+  "alert_channel": "off",
   "model_url": "http://127.0.0.1:11434/v1",
   "model": "local"
 }
@@ -118,6 +119,35 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 普通输出中的 `P95 <= 25 ms` 表示本窗口至少 95% 的处理耗时不超过 25 毫秒。JSON 中的 `rates.latency.samples` 是本窗口耗时样本数，可能与已完成响应数不同。`p50_le_ms`、`p95_le_ms`、`p99_le_ms` 为对应上界。若分位数落入最后的无穷桶，省略对应数值，CLI 显示大于 `max_finite_ms`。空闲、跨实例、计数回退或桶不一致时不提供该窗口的延迟判断。
 
 这些观测覆盖整个 Server 进程。多站点共用进程时不能把合计值归到某个站点。[负载实验](../develop/plans/agent-load-lab.md)使用隔离进程分别建立静态与代理站点基线。阈值建议只用于离线回放，不修改线上规则、发送通知或执行重启。
+
+### 事故告警
+
+通知默认关闭。常驻 Agent 读取 `agent.json` 的 `alert_channel`，可设为 `off`、`local` 或 `feishu`。修改配置或轮换凭据后重启 Agent。单次模式 `-once` 只处理事件和入队，常驻进程负责投递。通知不会执行审批、修改配置或重启服务。
+
+本机演练时，先在仓库根目录运行 `python -B tools/alertlab/receiver.py --port 19091`。在隔离的 Agent 配置中加入以下字段并启动常驻进程。接收器只监听回环地址，无需真实机器人。
+
+```json
+{
+  "alert_channel": "local",
+  "alert_local_port": 19091
+}
+```
+
+仅在确认测试群和发送授权后使用以下飞书配置。Webhook 和可选的签名密钥保存在仓库外的独立 JSON 文件，字段名为 `webhook` 和 `secret`。请限制文件读取权限，例如文件由 root 持有，属组为 Agent 所在专用组，权限为 0640。签名校验启用时填写机器人提供的密钥。禁用通知只需将渠道改回 `off` 并重启 Agent。
+
+```json
+{
+  "alert_channel": "feishu",
+  "alert_credentials_file": "/etc/fast-https/agent-feishu.json"
+}
+```
+
+通知端只接受飞书官方 HTTPS 机器人地址，禁用 HTTP 重定向与环境代理。机器人需设置关键词时可使用 `Fast-Https`。签名和文本格式参见[飞书自定义机器人使用指南](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)。渠道或凭据不可用时会报告固定错误，继续运行采集和诊断。请勿把凭据放进站点配置、模型输入、命令参数或提交记录。
+
+- 单次采集错误只在本地记录。确认不可达后发首次告警。满 60 秒且同一事故的最新三个采样仍连续失败时升级一次。明确维护和计划停止时抑制不可达告警。收到匹配的双样本恢复证据后取消未发出的异常通知。仅向此前收到或可能收到异常通知的目标发送恢复。
+- 5xx 比例、端口探测、疑似卡死与证书异常只发首次通知。证书到期通知按文件名和到期时间去重，缺少这两项时退回事件编号。这些规则没有配对的恢复事件，不能把暂时缺少新事件视为已恢复。
+- 消息只含阶段、事故编号、UTC 时间和固定的影响、证据与建议。按目标、事故和阶段在 SQLite 中去重。每个目标最多每两秒发起一次投递，单次超时 3 秒。投递失败不会暂停采集或业务请求。
+- 运行 `fast-https agent audit --kind alert --json` 查询投递记录。已收到成功回执为 `sent`，明确拒绝或重试耗尽为 `failed`。连接未建立或明确限流时，按 5、30、120 秒间隔重试。发出后超时、网关返回 5xx 或进程意外退出时，无法确认送达的记录标记为 `unknown`，不自动重发，请核对群消息。详见[本地演练与验收边界](../develop/plans/agent-alert-lab.md)。
 
 ### 事件审计与人工处理
 

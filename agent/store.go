@@ -24,7 +24,8 @@ VALUES (?, ?, 'PENDING', 0, ?, ?)`, taskID, eventID, at, at)
 
 // Store 是 Agent 自己的 SQLite 文件，不使用 Server 的状态目录。
 type Store struct {
-	db *sql.DB
+	db          *sql.DB
+	alertTarget string
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -64,7 +65,7 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9}
 	for i, step := range steps {
 		next := i + 1
 		if version >= next {
@@ -355,6 +356,11 @@ VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?,?)`,
 	}
 	if err := appendAudit(tx, at, "t_"+id, "event", map[string]any{"monitor_type": ev.Type, "severity": ev.Severity, "incident_id": ev.IncidentID, "status": "PENDING"}); err != nil {
 		return false, err
+	}
+	if n > 0 && (s.alertTarget != "" || ev.Type == "recovered") {
+		if err := queueAlert(tx, s.alertTarget, ev, id, now); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

@@ -12,19 +12,23 @@ import (
 // Config 是 Agent 自己的配置，不读站点 fast-https.json。
 // 优先级：命令行 > 配置文件 > 环境变量 > 默认值。
 type Config struct {
-	ManagerScope       string `json:"manager_scope"`
-	ApprovalTTLSeconds int    `json:"approval_ttl_seconds"`
-	MonitorDir         string `json:"monitor_dir"`
-	StateDir           string `json:"state_dir"`
-	FastHTTPSBin       string `json:"fast_https_bin"`
-	RuntimeURL         string `json:"runtime_url"`
-	CertWarnDays       int    `json:"cert_warn_days"`
-	ModelURL           string `json:"model_url"`
-	Model              string `json:"model"`
-	ModelExternalURL   string `json:"model_external_url"`
-	ModelExternal      string `json:"model_external"`
-	ModelExternalKey   string `json:"model_external_key"`
-	ModelKey           string `json:"model_key"`
+	AlertChannel         string `json:"alert_channel"`
+	AlertLocalPort       int    `json:"alert_local_port"`
+	AlertCredentialsFile string `json:"alert_credentials_file"`
+	alerts               *alertSink
+	ManagerScope         string `json:"manager_scope"`
+	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
+	MonitorDir           string `json:"monitor_dir"`
+	StateDir             string `json:"state_dir"`
+	FastHTTPSBin         string `json:"fast_https_bin"`
+	RuntimeURL           string `json:"runtime_url"`
+	CertWarnDays         int    `json:"cert_warn_days"`
+	ModelURL             string `json:"model_url"`
+	Model                string `json:"model"`
+	ModelExternalURL     string `json:"model_external_url"`
+	ModelExternal        string `json:"model_external"`
+	ModelExternalKey     string `json:"model_external_key"`
+	ModelKey             string `json:"model_key"`
 }
 
 func defaultConfig() Config {
@@ -99,6 +103,9 @@ func applyEnv(cfg *Config) {
 }
 
 func mergeConfig(cfg *Config, file Config) {
+	cfg.AlertChannel = file.AlertChannel
+	cfg.AlertLocalPort = file.AlertLocalPort
+	cfg.AlertCredentialsFile = file.AlertCredentialsFile
 	if file.ManagerScope != "" {
 		cfg.ManagerScope = file.ManagerScope
 	}

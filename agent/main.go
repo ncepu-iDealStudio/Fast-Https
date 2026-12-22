@@ -33,6 +33,10 @@ func main() {
 	if *stateDir != "" {
 		cfg.StateDir = *stateDir
 	}
+	cfg.alerts, err = newAlertSink(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent: notifications disabled: %v\n", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *once {
@@ -53,6 +57,20 @@ func main() {
 	done := make(chan struct{})
 	go func() { defer close(done); observations.watchObservations(ctx, cfg) }()
 	defer func() { stop(); <-done }()
+	if cfg.alerts != nil {
+		sender, err := OpenStore(cfg.StateDir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent: alert queue unavailable")
+		} else {
+			sent := make(chan struct{})
+			go func() {
+				defer close(sent)
+				defer sender.Close()
+				sender.watchAlerts(ctx, cfg)
+			}()
+			defer func() { stop(); <-sent }()
+		}
+	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var nextCertCheck time.Time
@@ -96,6 +114,9 @@ func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr err
 		return err
 	}
 	defer st.Close()
+	if cfg.alerts != nil {
+		st.alertTarget = cfg.alerts.target
+	}
 	pulse := func() {
 		_, _ = st.db.Exec(`INSERT INTO agent_heartbeat(id,agent_id,pid,started_at,heartbeat_at) VALUES(1,'local',?,?,?)
  ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
@@ -126,8 +147,14 @@ func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr err
 	if err != nil {
 		return err
 	}
+	if cfg.alerts != nil {
+		select {
+		case cfg.alerts.ingested <- struct{}{}:
+		default:
+		}
+	}
 	if checkCerts {
-		if _, err := pollCerts(ctx, cfg.MonitorDir, cfg.StateDir, cfg.FastHTTPSBin, cfg.CertWarnDays, nil, now); err != nil {
+		if _, err := st.pollCerts(ctx, cfg.MonitorDir, cfg.FastHTTPSBin, cfg.CertWarnDays, nil, now); err != nil {
 			return err
 		}
 	}
