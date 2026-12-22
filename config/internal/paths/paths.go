@@ -31,6 +31,7 @@ func ResolveRuntimePaths(cfg *model.Fast_Https) {
 		server.SSLCertificateKey = ETCPath(server.SSLCertificateKey)
 		for j := range server.Path {
 			server.Path[j].Root = DataPath(server.Path[j].Root)
+			server.Path[j].ProxySSL.CA = ETCPath(server.Path[j].ProxySSL.CA)
 			server.Path[j].ErrorNotFound = DataPath(server.Path[j].ErrorNotFound)
 			server.Path[j].ErrorProxy = DataPath(server.Path[j].ErrorProxy)
 		}

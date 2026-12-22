@@ -115,6 +115,21 @@ type Try struct {
 	Next  string   `json:"next"`
 }
 
+// ProxySSL 配置反向代理连接 HTTPS 上游时的 TLS 校验策略。
+// 零值代表默认开启严格校验（系统根 CA + 从 proxy_pass 拆出的主机名）。
+type ProxySSL struct {
+	CA                 string `json:"ca,omitempty"`
+	ServerName         string `json:"server_name,omitempty"`
+	InsecureSkipVerify bool   `json:"insecure_skip_verify,omitempty"`
+}
+
+// IsEmpty 判断是否未显式配置任何上游 TLS 选项。
+func (p ProxySSL) IsEmpty() bool {
+	return strings.TrimSpace(p.CA) == "" &&
+		strings.TrimSpace(p.ServerName) == "" &&
+		!p.InsecureSkipVerify
+}
+
 type Path struct {
 	PathName string
 	PathType uint16
@@ -134,6 +149,7 @@ type Path struct {
 	// 非空时按 nginx 语义用它替换命中的 location 前缀；为空则原样转发请求路径。
 	ProxyPassPath  string
 	ProxySetHeader []Header
+	ProxySSL       ProxySSL
 	AppFireWall    []string
 	ProxyCache     string
 	Limit          PathLimit

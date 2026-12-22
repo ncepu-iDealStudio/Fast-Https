@@ -24,12 +24,14 @@ type Proxy struct {
 	ProxyConn      net.Conn
 	ProxyTlsConn   *tls.Conn
 	ProxyType      int
+	ProxySSL       config.ProxySSL
 	ProxyNeedCache bool
 	ProxyNeedClose bool
 	Write          func([]byte) (int, error)
 	Read           func([]byte) (int, error)
 	Close          func() error
 	ev             *core.Event
+	poolKey        string
 	// reused 标记连接来自空闲池：上游可能早已悄悄关闭，首次发送
 	// 失败时换新连接重试一次
 	reused bool
@@ -73,8 +75,13 @@ func (m *ProxyError) Error() string {
 
 // dialUpstream 建立到上游的新连接并完成读写闭包装配。
 // addr 必须已带端口（normalizeUpstreamAddr 负责补默认端口）。
-func dialUpstream(addr string, proxyType int) (*Proxy, error) {
-	p := &Proxy{ProxyAddr: addr, ProxyType: proxyType}
+func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, error) {
+	p := &Proxy{
+		ProxyAddr: addr,
+		ProxyType: proxyType,
+		ProxySSL:  sslCfg,
+		poolKey:   upstreamPoolKey(addr, proxyType, sslCfg),
+	}
 
 	conn, err := net.Dial("tcp", p.ProxyAddr)
 	p.Read = p.read
@@ -88,16 +95,25 @@ func dialUpstream(addr string, proxyType int) (*Proxy, error) {
 		return nil, ProxyErrorDialUpstream // no server
 	}
 	p.ProxyConn = conn
+	// 截止时间必须在 TLS 握手之前设置，防止恶意或慢速上游在握手阶段无限挂起。
+	p.ProxyConn.SetDeadline(time.Now().Add(config.Current().Proxy.UpstreamTimeoutDuration())) // proxy server time out
 
 	if p.ProxyType == config.PROXY_HTTPS {
-		sniHost, _, splitErr := net.SplitHostPort(p.ProxyAddr)
-		if splitErr != nil {
-			sniHost = p.ProxyAddr
+		tlsCfg, err := buildUpstreamTLSConfig(p.ProxyAddr, sslCfg)
+		if err != nil {
+			logging.ConsoleLog.Debug().Msgf("proxy event: invalid upstream tls config for %s: %s", p.ProxyAddr, err.Error())
+			_ = conn.Close()
+			noteDialFail()
+			return nil, ProxyErrorDialUpstream
 		}
-		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName:         sniHost,
-			InsecureSkipVerify: true,
-		})
+		tlsConn := tls.Client(conn, tlsCfg)
+		// 显式完成 TLS 握手与证书校验，不把证书错误延迟到首次 Write 时才暴露。
+		if err := tlsConn.Handshake(); err != nil {
+			logging.ConsoleLog.Debug().Msgf("proxy event: upstream tls handshake failed for %s: %s", p.ProxyAddr, err.Error())
+			_ = conn.Close()
+			noteDialFail()
+			return nil, ProxyErrorDialUpstream
+		}
 		p.ProxyTlsConn = tlsConn
 
 		p.Read = p.readSSL
@@ -105,7 +121,6 @@ func dialUpstream(addr string, proxyType int) (*Proxy, error) {
 		p.Close = p.closeSSL
 	}
 
-	p.ProxyConn.SetDeadline(time.Now().Add(config.Current().Proxy.UpstreamTimeoutDuration())) // proxy server time out
 	return p, nil
 }
 
@@ -128,13 +143,14 @@ func normalizeUpstreamAddr(addr string, proxyType int) string {
 // connect to the server
 // init read write close handler
 func (p *Proxy) ProxyInit(ev *core.Event) error {
-	fresh, err := dialUpstream(normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType)
+	fresh, err := dialUpstream(normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType, p.ProxySSL)
 	if err != nil {
 		return err
 	}
 	p.ProxyAddr = fresh.ProxyAddr
 	p.ProxyConn = fresh.ProxyConn
 	p.ProxyTlsConn = fresh.ProxyTlsConn
+	p.poolKey = fresh.poolKey
 	p.Read, p.Write, p.Close = fresh.Read, fresh.Write, fresh.Close
 	p.ProxyNeedClose = false
 	p.ev = ev
@@ -158,6 +174,7 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 		}
 
 		proxy := Newproxy(cfg.ProxyAddr, int(cfg.Type), cfg.ProxyCache != "")
+		proxy.ProxySSL = cfg.ProxySSL
 		if err := proxy.ProxyInit(ev); err != nil { // only one type error: `ProxyErrorDialUpstream`
 			return nil, err
 		}
@@ -167,8 +184,9 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 	}
 
 	addr := normalizeUpstreamAddr(cfg.ProxyAddr, int(cfg.Type))
-	p, err := upstreamPool().get(addr, func() (*Proxy, error) {
-		fresh, derr := dialUpstream(addr, int(cfg.Type))
+	poolKey := upstreamPoolKey(addr, int(cfg.Type), cfg.ProxySSL)
+	p, err := upstreamPool().get(poolKey, func() (*Proxy, error) {
+		fresh, derr := dialUpstream(addr, int(cfg.Type), cfg.ProxySSL)
 		if derr != nil {
 			return nil, derr
 		}
@@ -203,7 +221,11 @@ func releaseProxy(p *Proxy) {
 		return
 	}
 	p.ProxyConn.SetDeadline(time.Time{})
-	upstreamPool().put(p.ProxyAddr, p)
+	key := p.poolKey
+	if key == "" {
+		key = upstreamPoolKey(p.ProxyAddr, p.ProxyType, p.ProxySSL)
+	}
+	upstreamPool().put(key, p)
 }
 
 func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle) string {
@@ -369,7 +391,7 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 			return 0, err
 		}
 		p.Close()
-		fresh, derr := dialUpstream(p.ProxyAddr, p.ProxyType)
+		fresh, derr := dialUpstream(p.ProxyAddr, p.ProxyType, p.ProxySSL)
 		if derr != nil {
 			return 0, derr
 		}

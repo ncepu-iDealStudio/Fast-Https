@@ -116,6 +116,7 @@ type Path struct {
 	Rewrite        string          `json:"rewrite"`
 	ProxyPass      string          `json:"proxy_pass"`
 	ProxySetHeader []model.Header  `json:"proxy_set_header"`
+	ProxySSL       model.ProxySSL  `json:"proxy_ssl"`
 	AppFireWall    []string        `json:"appfirewall"`
 	ProxyCache     CacheRef        `json:"proxy_cache"`
 	Limit          model.PathLimit `json:"limit"`

@@ -271,6 +271,11 @@ func convertPath(jl schema.Path) model.Path {
 		ProxyData:      proxyAddr,
 		ProxyPassPath:  proxyPath,
 		ProxySetHeader: jl.ProxySetHeader,
+		ProxySSL: model.ProxySSL{
+			CA:                 strings.TrimSpace(jl.ProxySSL.CA),
+			ServerName:         strings.TrimSpace(jl.ProxySSL.ServerName),
+			InsecureSkipVerify: jl.ProxySSL.InsecureSkipVerify,
+		},
 		AppFireWall:    jl.AppFireWall,
 		ProxyCache:     string(jl.ProxyCache),
 		Limit:          jl.Limit,

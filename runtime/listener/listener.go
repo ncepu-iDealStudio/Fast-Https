@@ -51,6 +51,7 @@ type ListenCfg struct {
 	// ProxyPassPath 是 proxy_pass 的 URI 部分；非空时替换命中的 location 前缀。
 	ProxyPassPath  string
 	ProxySetHeader []config.Header
+	ProxySSL       config.ProxySSL
 	ProxyCache     string
 	AppFireWall    []string
 	ReWrite        string
@@ -356,6 +357,7 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ProxyAddr = paths.ProxyData
 				data.ProxyPassPath = paths.ProxyPassPath
 				data.ProxySetHeader = paths.ProxySetHeader
+				data.ProxySSL = paths.ProxySSL
 				data.AppFireWall = paths.AppFireWall
 				data.Limit = paths.Limit
 				data.Auth = paths.Auth
