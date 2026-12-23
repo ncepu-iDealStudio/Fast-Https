@@ -25,9 +25,9 @@ type openTask struct {
 // DiagnosePending 处理已有上下文的 PENDING 任务。narrator 只改写说明文字；为 nil 时保留规则原文。
 // 分类、步骤和策略不交给模型。
 func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (int, error) {
-	return diagnosePending(context.Background(), stateDir, now, narrator, 0)
+	return diagnosePending(context.Background(), stateDir, now, narrator, 0, false)
 }
-func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrator model.Provider, ttl time.Duration) (int, error) {
+func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrator model.Provider, ttl time.Duration, analyze bool) (int, error) {
 	if ttl <= 0 {
 		ttl = time.Duration(defaultConfig().ApprovalTTLSeconds) * time.Second
 	}
@@ -63,7 +63,7 @@ func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrat
 		if triage, ok := task.triage(); ok {
 			d = triage
 			text = d.Cause
-		} else {
+		} else if !analyze {
 			text, audit = narrate(ctx, narrator, d)
 		}
 		d.Cause = text
@@ -75,7 +75,8 @@ func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrat
 		p := makePlan(task.taskID, task.eventID, d.Classification, drainStep(d.Classification, task.context))
 		decision := policyOf(d.Classification, p.Steps)
 		status := statusFor(d.Classification, decision, p.Steps)
-		if err := st.saveDiagnosis(task, d, p, decision, status, now, ttl); err != nil {
+		queue := analyze && narrator != nil && status != "COMPLETED" && choicesFor(d.Classification) != nil
+		if err := st.saveDiagnosis(task, d, p, decision, status, now, ttl, queue); err != nil {
 			return n, err
 		}
 		n++
@@ -167,7 +168,7 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
 	return tx.Commit()
 }
 
-func (s *Store) saveDiagnosis(task openTask, d Diagnosis, p Plan, decision, status string, now time.Time, ttl time.Duration) error {
+func (s *Store) saveDiagnosis(task openTask, d Diagnosis, p Plan, decision, status string, now time.Time, ttl time.Duration, queue bool) error {
 	at := now.UTC().Format(time.RFC3339)
 	evidence, _ := json.Marshal(d.Evidence)
 	steps, _ := json.Marshal(p.Steps)
@@ -212,6 +213,11 @@ INSERT INTO agent_approval (plan_id,status,reason,created_at,expires_at) VALUES 
 	}
 	if err := auditDiagnosis(tx, at, d, p, decision, status); err != nil {
 		return err
+	}
+	if queue {
+		if _, err := tx.Exec("INSERT INTO agent_analysis(task_id,status) VALUES(?,'pending')", task.taskID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

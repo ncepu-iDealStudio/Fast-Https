@@ -2,10 +2,36 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+func TestAnalysisGenerationLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, purpose string
+		concise       bool
+	}{{"qwen4-small", "analysis", true}, {"other", "analysis", false}, {"qwen4-small", "explain", false}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Max      int             `json:"max_tokens"`
+				Template map[string]bool `json:"chat_template_kwargs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if (tc.purpose == "analysis") != (body.Max == 256) {
+				t.Error("unexpected token budget", body.Max)
+			}
+			if enabled, ok := body.Template["enable_thinking"]; ok != tc.concise || enabled {
+				t.Error("unexpected template", body.Template)
+			}
+		}))
+		_, _ = (Chat{BaseURL: srv.URL, Model: tc.name}).Generate(t.Context(), Request{Purpose: tc.purpose})
+		srv.Close()
+	}
+}
 
 func TestChatRejectsMissingChoice(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

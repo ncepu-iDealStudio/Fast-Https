@@ -65,7 +65,7 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10}
 	for i, step := range steps {
 		next := i + 1
 		if version >= next {
@@ -331,7 +331,7 @@ func (s *Store) insertEventOnce(ev lineEvent, id string, now time.Time) (bool, e
 	res, err := tx.Exec(`
 INSERT OR IGNORE INTO agent_event (event_id, monitor_type, severity, summary, received_at, source, snapshot_started_at, event_time, incident_id,observation_json)
 VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?,?)`,
-		id, ev.Type, ev.Severity, ev.Message, at, started, ev.Time, ev.IncidentID, string(ev.Evidence))
+		id, ev.Type, ev.Severity, ev.Message, at, started, ev.Time, ev.IncidentID, ev.observationJSON())
 	if err != nil {
 		return false, err
 	}

@@ -103,6 +103,13 @@ func newAgentTaskCmd() *cobra.Command {
 				return cli.EmitOK(cmd, "agent.task.get", task, nil)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", task.TaskID, task.Status, task.Classification)
+			if a := task.Analysis; a != nil {
+				w := cmd.OutOrStdout()
+				fmt.Fprintf(w, "AI 辅助分析（仅供参考）  %s\n", a.Status)
+				if a.Status == "success" {
+					fmt.Fprintf(w, "可能原因  %s\n缺失证据  %s\n排查建议  %s\n", strings.Join(a.PossibleCauses, "、"), strings.Join(a.MissingEvidence, "、"), strings.Join(a.Checks, "、"))
+				}
+			}
 			return nil
 		},
 	}

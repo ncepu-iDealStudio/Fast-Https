@@ -20,6 +20,9 @@ type Chat struct {
 	HTTP    *http.Client
 }
 
+// AnalysisTimeout 仅适用于独立后台分析，包括备用模型在内的总预算。
+const AnalysisTimeout = 90 * time.Second
+
 func (c Chat) Generate(ctx context.Context, req Request) (*Response, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	if base == "" || c.Model == "" {
@@ -31,6 +34,17 @@ func (c Chat) Generate(ctx context.Context, req Request) (*Response, error) {
 			{"role": "system", "content": req.System},
 			{"role": "user", "content": req.User},
 		},
+	}
+	timeout := 5 * time.Second
+	if req.Purpose == "analysis" {
+		payload["response_format"] = map[string]string{"type": "json_object"}
+		payload["temperature"] = 0
+		payload["max_tokens"] = 256
+		// Qwen 的推理过程可能耗尽短 JSON 答案的生成预算。
+		if strings.HasPrefix(strings.ToLower(c.Model), "qwen") {
+			payload["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
+		}
+		timeout = AnalysisTimeout
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -46,7 +60,7 @@ func (c Chat) Generate(ctx context.Context, req Request) (*Response, error) {
 	}
 	client := c.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = &http.Client{Timeout: timeout}
 	}
 	safeClient := *client
 	safeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

@@ -6,7 +6,7 @@
 
 `agent` 是独立于 Server 的进程。它尾读 Monitor 的 `events.jsonl`，用固定参数调用本机 `fast-https` 的只读命令，并直接 `GET /runtime`。然后按事件类型写诊断和计划。
 
-模型只改写诊断说明。`config apply`、`service reload`、证书续期和重启仍是 `DENY`。有一条合法摘除或恢复步骤时任务进入 `WAITING_APPROVAL`，要用 `agent approve <plan-id> --yes` 才会执行。没有可执行步骤时进入 `WAITING_HUMAN`，不进审批队列。
+模型可以改写说明，或在显式开启辅助分析后给出只读排查建议。规则独立决定分类、步骤与审批。`config apply`、`service reload`、证书续期和重启仍是 `DENY`。有一条合法摘除或恢复步骤时任务进入 `WAITING_APPROVAL`，要用 `agent approve <plan-id> --yes` 才会执行。没有可执行步骤的任务不进审批队列。
 
 停掉 Agent 不影响业务端口和 `/runtime`。Server 不 import `agent`。
 
@@ -42,12 +42,13 @@ go run ./agent -monitor-dir .\logs\monitor -state-dir .\state\agent
   "cert_warn_days": 30,
   "approval_ttl_seconds": 1800,
   "alert_channel": "off",
+  "model_analysis": false,
   "model_url": "http://127.0.0.1:11434/v1",
   "model": "local"
 }
 ```
 
-两端地址都留空时只使用规则。模型输入只含内置故障类别说明，不含现场消息、地址或日志。模型调用在 `agent_audit` 记录结果、提供方和耗时。本地模型使用 `model_url`、`model`、`model_key`。外部备用模型使用 `model_external_url`、`model_external`、`model_external_key`。两个密钥分别可用 `FASTHTTPS_AGENT_MODEL_KEY` 和 `FASTHTTPS_AGENT_MODEL_EXTERNAL_KEY` 提供。升级后若使用外部模型，需单独配置外部密钥。
+两端地址都留空时只使用规则。本地模型使用 `model_url`、`model`、`model_key`。外部备用模型使用 `model_external_url`、`model_external`、`model_external_key`。两个密钥分别可用 `FASTHTTPS_AGENT_MODEL_KEY` 和 `FASTHTTPS_AGENT_MODEL_EXTERNAL_KEY` 提供。建议远程接口使用 HTTPS，密钥由运行环境提供。配置备用端意味着允许将同一份脱敏输入发给该端。
 
 ```powershell
 go run ./agent -once -config .\agent.json
@@ -64,6 +65,18 @@ fast-https agent approvals --json
 ```
 
 库文件不存在或没有心跳时 `agent status` 为 `unknown`，退出码 0。心跳在 30 秒内是 `online`，更旧是 `offline`。
+
+### AI 辅助分析
+
+配置模型且 `model_analysis` 为默认值 `false` 时，保留旧的说明改写模式，只传内置类别说明。要启用结构化分析，将 `agent.json` 的 `model_analysis` 设为 `true` 并重启 Agent。接口需要支持 OpenAI 兼容的 `/chat/completions` 和 JSON 对象输出。
+
+开启后保留规则原文。常驻进程先保存规则诊断、计划和审批，再由后台处理新任务。已识别的维护停机、短暂采集警告和恢复事件不调用模型。单次模式 `-once` 会等待待分析任务逐个结束，并继续更新心跳。单个任务的本地与备用调用合计最多 90 秒，各次生成上限为 256 个 token。对名称以 `qwen` 开头的模型，客户端还会请求关闭思考模式。告警投递独立运行。
+
+同一任务只领取一次，调用失败不重复入队。进程意外退出后，超过 180 秒仍为 `running` 的记录会在后续事件处理时标记为 `interrupted`。关闭分析或移除所有端点并运行 Agent 后，未领取的任务会标记为 `skipped`。切换到其他服务提供方前，建议先执行这一步以清理积压任务。
+
+模型收到规则分类、校验过的采集与探针状态、进程状态和维护意图。5xx 事件可附事发窗口的请求数与错误数，另列复查时的上游健康计数。不会发送事故编号、时间戳、地址、证书路径、日志或事件原文。模型只能从对应分类的词表中选择代码，每类 1 至 3 项。额外字段、任意文本、未知或重复代码都会使该次结果无效。
+
+`fast-https agent task get <任务编号>` 显示辅助分析，`--json` 在 `data.analysis` 中提供状态。成功时包含 `possible_causes`、`missing_evidence` 和 `checks`，由本机词表生成中文说明。未入队的任务没有此字段。分析中断、超时或返回无效时可继续查看规则结论。任务已关闭时丢弃迟到的分析。审计只记调用元数据，分析结果不进入审批、阈值或重启决策。详见[标注案例回放](../develop/plans/agent-analysis-lab.md)。
 
 ### 无事件时查看运行指标
 
@@ -216,6 +229,6 @@ Agent 读 Monitor 的事件文件，并用 `/usr/bin/fast-https` 的只读命令
 ## 已知限制
 
 - 支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`。批准会重算计划哈希，在同一 SQLite 事务中占用审批并更新任务，再写 operation 和摘除名单。重复批准执行中的计划只返回冲突，不接管或重放操作。验证通过后，审批 `approved` 与任务 `COMPLETED` 一起提交；若执行中断，使用 `agent reconcile` 核对。`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期。
-- 模型可选。设置 `FASTHTTPS_AGENT_MODEL_URL`（以及可选的 `FASTHTTPS_AGENT_MODEL_EXTERNAL_URL`）后，只重写诊断说明。没配置、超时，或说明里出现写命令时，仍用规则原文。策略和步骤不交给模型。
+- 模型可选。通过 `FASTHTTPS_AGENT_MODEL_URL` 和可选的 `FASTHTTPS_AGENT_MODEL_EXTERNAL_URL` 配置地址。默认仅改写说明，结构化辅助分析需单独开启。策略和步骤始终由规则决定。
 - deb / rpm / apk 带上 `fast-https-agent` 和 `fast-https-agent.service`。单元不依赖 Server。配置在 `/etc/fast-https/agent.json`，状态库在 `/var/lib/fast-https/agent`。归档包里也有这个二进制。
 - 待审批可以查看。`agent approve <plan-id> --yes` 只执行计划里唯一的 `upstream drain` 或 `upstream undrain`。哈希对不上，或会摘掉最后一个地址时，名单不变。不能批准证书续期或其他写命令。

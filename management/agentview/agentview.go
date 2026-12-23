@@ -3,6 +3,7 @@ package agentview
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -39,11 +40,50 @@ type TaskSummary struct {
 
 type TaskDetail struct {
 	TaskSummary
-	Message        string `json:"message"`
-	Classification string `json:"classification,omitempty"`
-	Cause          string `json:"cause,omitempty"`
-	Steps          string `json:"steps,omitempty"`
-	Decision       string `json:"decision,omitempty"`
+	Analysis       *Analysis `json:"analysis,omitempty"`
+	Message        string    `json:"message"`
+	Classification string    `json:"classification,omitempty"`
+	Cause          string    `json:"cause,omitempty"`
+	Steps          string    `json:"steps,omitempty"`
+	Decision       string    `json:"decision,omitempty"`
+}
+
+type Analysis struct {
+	Status          string   `json:"status"`
+	PossibleCauses  []string `json:"possible_causes,omitempty"`
+	MissingEvidence []string `json:"missing_evidence,omitempty"`
+	Checks          []string `json:"checks,omitempty"`
+}
+
+// 独立读取可选分析结果，旧库和不可用的模型不影响原有任务详情。
+func taskAnalysis(db *sql.DB, id string) *Analysis {
+	var status, raw string
+	if err := db.QueryRow("SELECT status,coalesce(result_json,'') FROM agent_analysis WHERE task_id=?", id).Scan(&status, &raw); err != nil {
+		return nil
+	}
+	switch status {
+	case "pending", "running", "invalid", "error", "timeout", "skipped", "interrupted":
+		return &Analysis{Status: status}
+	case "success":
+		var a Analysis
+		if len(raw) > 8192 || json.Unmarshal([]byte(raw), &a) != nil {
+			return &Analysis{Status: "invalid"}
+		}
+		for _, items := range [][]string{a.PossibleCauses, a.MissingEvidence, a.Checks} {
+			if len(items) < 1 || len(items) > 3 {
+				return &Analysis{Status: "invalid"}
+			}
+			for i, item := range items {
+				if strings.TrimSpace(item) == "" || strings.ContainsAny(item, "\r\n\x1b") {
+					return &Analysis{Status: "invalid"}
+				}
+				items[i] = scrub(item)
+			}
+		}
+		a.Status = status
+		return &a
+	}
+	return nil
 }
 
 type Approval struct {
@@ -176,6 +216,7 @@ WHERE t.task_id = ?`, id).Scan(
 	t.Steps = scrub(t.Steps)
 	t.Message = scrub(t.Message)
 	t.Cause = scrub(t.Cause)
+	t.Analysis = taskAnalysis(db, id)
 	return t, nil
 }
 

@@ -1,6 +1,7 @@
 {
   "monitor_dir": "logs/monitor",
   "alert_channel": "off",
+  "model_analysis": false,
   "state_dir": "state/agent",
   "fast_https_bin": "fast-https",
   "runtime_url": "http://127.0.0.1:9088/runtime",

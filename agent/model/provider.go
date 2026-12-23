@@ -17,7 +17,8 @@ type Request struct {
 	System     string
 	User       string
 	JSONSchema json.RawMessage
-	Observe    func(Attempt) `json:"-"`
+	Observe    func(Attempt)              `json:"-"`
+	Validate   func(json.RawMessage) bool `json:"-"`
 }
 
 // Response 是模型返回的 JSON 正文。不能反序列化时视为调用失败。
@@ -74,6 +75,8 @@ func tryProvider(ctx context.Context, p Provider, name string, req Request) (*Re
 	case err != nil:
 		outcome = "error"
 	case resp == nil || !json.Valid(resp.Content):
+		outcome, err = "invalid", ErrUnavailable
+	case req.Validate != nil && !req.Validate(resp.Content):
 		outcome, err = "invalid", ErrUnavailable
 	case req.Purpose == "explain":
 		var body struct {

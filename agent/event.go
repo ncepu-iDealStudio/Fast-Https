@@ -16,9 +16,30 @@ type lineEvent struct {
 }
 
 type lineSnapshot struct {
-	PID       int    `json:"pid"`
-	StartedAt string `json:"started_at"`
+	PID               int             `json:"pid"`
+	StartedAt         string          `json:"started_at"`
+	RequestsDelta     json.RawMessage `json:"requests_delta,omitempty"`
+	Responses5xxDelta json.RawMessage `json:"responses_5xx_delta,omitempty"`
 }
+
+type errorWindow struct {
+	Requests     uint64 `json:"requests"`
+	Responses5xx uint64 `json:"responses_5xx"`
+}
+
+// 可选的窗口统计解析失败时仍接收原事件。
+func (ev lineEvent) observationJSON() string {
+	if ev.Type == "5xx_ratio" && ev.Snapshot != nil && len(ev.Evidence) == 0 {
+		var w errorWindow
+		if json.Unmarshal(ev.Snapshot.RequestsDelta, &w.Requests) == nil && json.Unmarshal(ev.Snapshot.Responses5xxDelta, &w.Responses5xx) == nil && w.valid() {
+			raw, _ := json.Marshal(w)
+			return string(raw)
+		}
+	}
+	return string(ev.Evidence)
+}
+
+func (w errorWindow) valid() bool { return w.Responses5xx > 0 && w.Responses5xx <= w.Requests }
 
 func parseLine(raw string) (lineEvent, error) {
 	var ev lineEvent

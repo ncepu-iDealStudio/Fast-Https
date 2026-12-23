@@ -24,6 +24,7 @@ type Config struct {
 	RuntimeURL           string `json:"runtime_url"`
 	CertWarnDays         int    `json:"cert_warn_days"`
 	ModelURL             string `json:"model_url"`
+	ModelAnalysis        bool   `json:"model_analysis"`
 	Model                string `json:"model"`
 	ModelExternalURL     string `json:"model_external_url"`
 	ModelExternal        string `json:"model_external"`
@@ -103,6 +104,7 @@ func applyEnv(cfg *Config) {
 }
 
 func mergeConfig(cfg *Config, file Config) {
+	cfg.ModelAnalysis = file.ModelAnalysis
 	cfg.AlertChannel = file.AlertChannel
 	cfg.AlertLocalPort = file.AlertLocalPort
 	cfg.AlertCredentialsFile = file.AlertCredentialsFile

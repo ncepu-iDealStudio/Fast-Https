@@ -57,6 +57,12 @@ func main() {
 	done := make(chan struct{})
 	go func() { defer close(done); observations.watchObservations(ctx, cfg) }()
 	defer func() { stop(); <-done }()
+	if provider := cfg.models(); cfg.ModelAnalysis && provider != nil {
+		// 规则提交后独立分析，模型请求期间不持有数据库连接。
+		finished := make(chan struct{})
+		go func() { defer close(finished); observations.watchAnalysis(ctx, provider) }()
+		defer func() { stop(); <-finished }()
+	}
 	if cfg.alerts != nil {
 		sender, err := OpenStore(cfg.StateDir)
 		if err != nil {
@@ -91,7 +97,12 @@ func main() {
 	}
 }
 
-func runOnce(ctx context.Context, cfg Config) error { return runCycle(ctx, cfg, true) }
+func runOnce(ctx context.Context, cfg Config) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return runCycle(ctx, cfg, true)
+}
 func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
 	st, err := OpenStore(cfg.StateDir)
 	if err != nil {
@@ -102,9 +113,13 @@ func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)
 	}
-	return runEventCycle(ctx, cfg, checkCerts)
+	return processEvents(ctx, cfg, checkCerts, true)
 }
-func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr error) {
+func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) error {
+	return processEvents(ctx, cfg, checkCerts, false)
+}
+
+func processEvents(ctx context.Context, cfg Config, checkCerts, waitAnalysis bool) (runErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -161,8 +176,25 @@ func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) (runErr err
 	if _, err := CollectPending(cfg.StateDir, CollectOptions{MonitorDir: cfg.MonitorDir, Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
 		return err
 	}
-	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), cfg.models(), time.Duration(cfg.ApprovalTTLSeconds)*time.Second)
-	return err
+	provider := cfg.models()
+	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), provider, time.Duration(cfg.ApprovalTTLSeconds)*time.Second, cfg.ModelAnalysis)
+	if err != nil {
+		return err
+	}
+	enabled := cfg.ModelAnalysis && provider != nil
+	if err := st.expireAnalysis(ctx, enabled); err != nil {
+		fmt.Fprintln(os.Stderr, "agent: analysis cleanup unavailable")
+	}
+	if !waitAnalysis || !enabled {
+		return nil
+	}
+	// 单次运行也持续更新心跳，直到所有分析结束。
+	for {
+		more, err := st.analyzeNext(ctx, provider)
+		if err != nil || !more {
+			return err
+		}
+	}
 }
 
 func beat(cfg Config, now time.Time, sawEvent bool, runErr error) {
