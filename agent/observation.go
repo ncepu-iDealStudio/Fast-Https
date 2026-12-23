@@ -98,8 +98,24 @@ func readObservation(dir string) (json.RawMessage, time.Duration, error) {
 func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Duration, error) {
 	sample, delay, readErr := loadObservation(cfg.MonitorDir)
 	var state RecoveryState
+	var livePlan RecoveryPlan
+	if st.recovery != nil {
+		if err := st.expireHangAttempts(time.Now()); err != nil {
+			return delay, err
+		}
+	}
 	if sample != nil && sample.decision != nil {
-		state = sample.inspectRecovery(ctx, cfg)
+		if st.recovery == nil {
+			state = sample.inspectRecovery(ctx, cfg)
+		} else {
+			state = sample.managerSnapshot(ctx, cfg)
+			state.Now = time.Now()
+			var err error
+			livePlan, err = st.handleHang(ctx, cfg, sample, state)
+			if err != nil {
+				return delay, err
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return delay, ctx.Err()
@@ -131,9 +147,20 @@ func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Durat
 	} else {
 		if state.Interval != 0 {
 			state.Now = time.Now()
-			plan, err := recordSimulation(tx, *sample.decision, state)
-			if err != nil {
-				return delay, err
+			plan := livePlan
+			if st.recovery == nil {
+				plan, err = recordSimulation(tx, *sample.decision, state)
+				if err != nil {
+					return delay, err
+				}
+			} else {
+				if sample.evidence.Intent == "running" {
+					sample.decision.BlockedReason = "自动恢复状态见 recovery"
+				}
+				if sample.decision.Classification == "hang_suspected" {
+					sample.decision.Action = plan.Decision
+				}
+				sample.doc["triage"], _ = json.Marshal(sample.decision)
 			}
 			sample.doc["recovery"], err = json.Marshal(plan)
 			if err != nil {
@@ -157,6 +184,9 @@ func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Durat
 }
 
 func (st *Store) watchObservations(ctx context.Context, cfg Config) {
+	if cfg.AutoRestartHang {
+		st.recovery = &hangController{}
+	}
 	for ctx.Err() == nil {
 		delay, err := st.refreshObservation(ctx, cfg)
 		if err != nil && ctx.Err() == nil {

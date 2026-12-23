@@ -104,6 +104,8 @@ func runOnce(ctx context.Context, cfg Config) error {
 	return runCycle(ctx, cfg, true)
 }
 func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
+	// 单次模式仅消费事件和生成模拟建议。
+	cfg.AutoRestartHang = false
 	st, err := OpenStore(cfg.StateDir)
 	if err != nil {
 		return err

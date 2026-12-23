@@ -24,19 +24,25 @@ type RecoveryState struct {
 	History  []Observation
 }
 
-// 以当前样本为准。只有同一实例双通道持续失败才运行只读校验。
-func (sample *liveSample) inspectRecovery(ctx context.Context, cfg Config) RecoveryState {
+func (sample *liveSample) managerSnapshot(ctx context.Context, cfg Config) RecoveryState {
 	e := sample.evidence
 	last := e.History[len(e.History)-1]
-	m := readManager(ctx, cfg.ManagerScope, nil)
+	m := currentManager(ctx, cfg, sample.Process.PID)
 	s := RecoveryState{Now: time.Now(), Interval: time.Duration(e.Interval) * time.Millisecond, Intent: e.Intent,
 		Incident: e.IncidentID, History: e.History, Manager: m}
 	if sample.Process.State == "alive" && sample.Process.PID == m.PID && sample.Process.Identity == last.Instance {
 		s.Instance = last.Instance
 	}
+	return s
+}
+
+// 以当前样本为准。只有同一实例双通道持续失败才运行只读校验。
+func (sample *liveSample) inspectRecovery(ctx context.Context, cfg Config) RecoveryState {
+	s := sample.managerSnapshot(ctx, cfg)
 	if planRecovery(*sample.decision, s).Reason == "config_unverified" {
+		m := s.Manager
 		s.ConfigOK = validateRecoveryConfig(ctx, cfg.FastHTTPSBin, nil)
-		s.Manager = readManager(ctx, cfg.ManagerScope, nil)
+		s.Manager = currentManager(ctx, cfg, sample.Process.PID)
 		if m.PID != s.Manager.PID || m.Restarts != s.Manager.Restarts {
 			s.Instance = ""
 		}
@@ -46,6 +52,7 @@ func (sample *liveSample) inspectRecovery(ctx context.Context, cfg Config) Recov
 
 type RecoveryPlan struct {
 	DryRun    bool          `json:"dry_run"`
+	Baseline  bool          `json:"baseline_verified,omitempty"`
 	Decision  string        `json:"decision"`
 	Reason    string        `json:"reason"`
 	Unit      string        `json:"unit"`
@@ -67,7 +74,7 @@ func planRecovery(d Decision, s RecoveryState) RecoveryPlan {
 		return result("deny", "intent_not_running")
 	case d.At.IsZero() || s.Interval < 100*time.Millisecond || age < 0 || age/3 >= s.Interval:
 		return result("deny", "stale_evidence")
-	case !m.Available || (m.Scope != "system" && m.Scope != "user"):
+	case !m.Available || (m.Scope != "system" && m.Scope != "user" && m.Scope != "windows"):
 		return result("deny", "manager_unavailable")
 	case m.Busy || m.Active == "activating" || m.Active == "deactivating" || m.Active == "reloading" || m.Sub == "auto-restart" || m.Sub == "auto-restart-queued":
 		return result("wait", "manager_busy")

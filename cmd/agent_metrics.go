@@ -32,10 +32,20 @@ func newAgentMetricsCmd() *cobra.Command {
 				fmt.Fprintf(w, "triage: %s  action: %s\n%s。%s\n", d.Classification, d.Action, d.Reason, d.BlockedReason)
 			}
 			if p := m.Recovery; p != nil {
-				fmt.Fprintf(w, "recovery (dry-run): %s  reason: %s  unit: %s\n", p.Decision, p.Reason, p.Unit)
+				mode := "automatic"
+				if p.DryRun {
+					mode = "dry-run"
+				} else if p.Baseline {
+					mode = "automatic, baseline verified"
+				}
+				fmt.Fprintf(w, "recovery (%s): %s  reason: %s  unit: %s\n", mode, p.Decision, p.Reason, p.Unit)
 				if m := p.Manager; m.Available {
-					fmt.Fprintf(w, "systemd (%s): %s/%s  job: %t  pid: %d  restarts: %d  result: %s  exit: %d/%d\n",
-						m.Scope, m.Active, m.Sub, m.Busy, m.PID, m.Restarts, m.Result, m.ExitCode, m.ExitStatus)
+					if m.Scope == "windows" {
+						fmt.Fprintf(w, "watchdog: %s/%s  pid: %d\n", m.Active, m.Sub, m.PID)
+					} else {
+						fmt.Fprintf(w, "systemd (%s): %s/%s  job: %t  pid: %d  restarts: %d  result: %s  exit: %d/%d\n",
+							m.Scope, m.Active, m.Sub, m.Busy, m.PID, m.Restarts, m.Result, m.ExitCode, m.ExitStatus)
+					}
 				}
 			}
 			if p := m.Process; p != nil {

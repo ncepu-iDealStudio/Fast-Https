@@ -19,7 +19,7 @@
 | 可插拔功能 | `modules/*` | 下层 + `runtime/{listener,request,response,dynlog}` | 不允许依赖 `runtime/{server,events,filters,metrics}` |
 | 管理核心 | `management/*` | `infra`、`config`、`modules/site`、`modules/certmanager`、`management` | 不允许依赖数据面运行时、`core` 或组合根。读 `/runtime` 只走标准库 HTTP（`management/rtclient`），不 import `runtime/metrics` |
 | 独立监控进程 | `monitor` | 仅 `monitor` 与标准库 | 只读本机 `GET /runtime` 与 PID 文件，自己写状态与事件文件；不依赖数据面、管理核心与组合根，也不被 Server 启动 |
-| 独立运维 Agent | `agent` | 仅 `agent` 与标准库、纯 Go SQLite | 尾读 Monitor 事件，只读调用 CLI 与 `GET /runtime`；不依赖数据面与管理核心，也不被 Server 启动 |
+| 独立运维 Agent | `agent` | `agent`、标准库、纯 Go SQLite、平台接口 | 尾读 Monitor 事件，只读调用 CLI 与 `GET /runtime`。显式启用卡死恢复时，常驻循环核实双通道故障并请求 Windows 守护进程或 systemd 重启固定服务。不依赖数据面与管理核心 |
 | 组合根 | `cmd`、`init`、根 `main` | 任意 | 唯一允许装配全部层的地方 |
 
 ## 2. Package 与生产职责

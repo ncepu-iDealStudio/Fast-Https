@@ -47,7 +47,7 @@ func TestWatchdogStopIsScopedAndPreventsStart(t *testing.T) {
 	if err := windows.SetEvent(stop); err != nil {
 		t.Fatal(err)
 	}
-	if retry, err := watchServer(stop, 0, func(windows.Handle) (*os.Process, error) {
+	if retry, err := restartHistory(nil).watchServer(stop, 0, func(windows.Handle) (*os.Process, error) {
 		t.Fatal("started after stop")
 		return nil, nil
 	}); retry || err != nil {

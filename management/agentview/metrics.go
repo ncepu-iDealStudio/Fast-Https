@@ -25,6 +25,7 @@ type Metrics struct {
 
 type RecoveryMetrics struct {
 	DryRun    bool      `json:"dry_run"`
+	Baseline  bool      `json:"baseline_verified,omitempty"`
 	Unit      string    `json:"unit"`
 	Decision  string    `json:"decision"`
 	Reason    string    `json:"reason"`
@@ -181,7 +182,7 @@ func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 		out.ServiceMetrics = &s.ServiceMetrics
 	}
 	out.Triage = s.Triage
-	if p := s.Recovery; p != nil && p.DryRun && p.Unit == "fast-https.service" {
+	if p := s.Recovery; p != nil && (p.Unit == "fast-https.service" || p.Unit == "fast-https.exe") {
 		if p.Decision == "request_approval" && !now.Before(p.ExpiresAt) {
 			p.Decision, p.Reason = "escalate", "approval_expired"
 		}

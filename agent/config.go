@@ -17,6 +17,8 @@ type Config struct {
 	AlertCredentialsFile string `json:"alert_credentials_file"`
 	alerts               *alertSink
 	ManagerScope         string `json:"manager_scope"`
+	AutoRestartHang      bool   `json:"auto_restart_hang"`
+	HealthPort           int    `json:"health_port"`
 	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
 	MonitorDir           string `json:"monitor_dir"`
 	StateDir             string `json:"state_dir"`
@@ -104,6 +106,8 @@ func applyEnv(cfg *Config) {
 }
 
 func mergeConfig(cfg *Config, file Config) {
+	cfg.AutoRestartHang = file.AutoRestartHang
+	cfg.HealthPort = file.HealthPort
 	cfg.ModelAnalysis = file.ModelAnalysis
 	cfg.AlertChannel = file.AlertChannel
 	cfg.AlertLocalPort = file.AlertLocalPort
@@ -150,6 +154,10 @@ func mergeConfig(cfg *Config, file Config) {
 }
 
 func (c Config) Validate() error {
+	if c.AutoRestartHang && (c.HealthPort < 1 || c.HealthPort > 65535 || c.HealthPort == 9088 || c.HealthPort == 9089 ||
+		c.RuntimeURL != localRuntime || strings.TrimSpace(c.FastHTTPSBin) == "") {
+		return fmt.Errorf("auto_restart_hang requires an independent health_port, local runtime on 9088 and fast_https_bin")
+	}
 	if c.ManagerScope != "system" && c.ManagerScope != "user" {
 		return fmt.Errorf("manager_scope must be system or user")
 	}

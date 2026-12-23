@@ -13,6 +13,16 @@ import (
 
 const serviceUnit = "fast-https.service"
 
+// 不唤醒已停止单元，不替换排队中的管理员操作，不交互提权。
+func tryRestartSystemd(ctx context.Context, m ManagerStatus, run cmdRunner) error {
+	if ctx.Err() != nil || !m.Available || m.Busy || m.Active != "active" || m.Sub != "running" ||
+		m.Result != "success" || m.PID <= 0 || m.Instance == "" || (m.Scope != "user" && m.Scope != "system") {
+		return fmt.Errorf("systemd restart unavailable")
+	}
+	_, err := run(ctx, "/usr/bin/systemctl", "--"+m.Scope, "--no-ask-password", "--no-block", "--job-mode=fail", "try-restart", serviceUnit)
+	return err
+}
+
 // 只校验当前配置。校验输出可能含路径，不进入观测、模型上下文或审计。
 func validateRecoveryConfig(ctx context.Context, binary string, run cmdRunner) bool {
 	ctx, cancel := context.WithTimeout(ctx, cliTimeout)

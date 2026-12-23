@@ -1,12 +1,12 @@
 # 22. 独立 AI Agent
 
-状态：✅ 已实现只读诊断，以及经人工批准的 `upstream drain` / `upstream undrain`。证书续期不能由 Agent 批准。
+支持只读诊断、人工批准的 `upstream drain` / `upstream undrain`，以及显式启用的[卡死自动重启](#卡死自动重启)。证书续期不能由 Agent 批准。
 
 ## 功能
 
 `agent` 是独立于 Server 的进程。它尾读 Monitor 的 `events.jsonl`，用固定参数调用本机 `fast-https` 的只读命令，并直接 `GET /runtime`。然后按事件类型写诊断和计划。
 
-模型可以改写说明，或在显式开启辅助分析后给出只读排查建议。规则独立决定分类、步骤与审批。`config apply`、`service reload`、证书续期和重启仍是 `DENY`。有一条合法摘除或恢复步骤时任务进入 `WAITING_APPROVAL`，要用 `agent approve <plan-id> --yes` 才会执行。没有可执行步骤的任务不进审批队列。
+模型可以改写说明，或在显式开启辅助分析后给出只读排查建议。规则独立决定分类、步骤与审批。任务计划禁止 `config apply`、`service reload`、证书续期和重启。卡死恢复由常驻采样循环单独控制，模型和任务审批均无权触发。有一条合法摘除或恢复步骤时任务进入 `WAITING_APPROVAL`，要用 `agent approve <plan-id> --yes` 才会执行。没有可执行步骤的任务不进审批队列。
 
 停掉 Agent 不影响业务端口和 `/runtime`。Server 不 import `agent`。
 
@@ -109,11 +109,46 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 | `memory_rising`、`load_rising` | 同一实例三次内存递增，或 QPS 连续上升且三个窗口均有 5xx。仅提示观察趋势 |
 | `upstream_failure`、`all_upstreams_unhealthy`、`upstream_http_error` | 连续观察到部分或全部未摘除上游网络失败、近期有效的 HTTP 5xx。无样本的节点保持未知 |
 
-部署意图由 Monitor 配置明确声明。仅凭 PID 文件缺失无法区分管理员停服和崩溃。规则不会触发重启或授予审批权限。旧版事件没有本轮证据时保持原处理方式，不批量关闭历史人工任务。
+部署意图由 Monitor 配置明确声明。仅凭 PID 文件缺失无法区分管理员停服和崩溃。单条事件无法触发重启或授予审批权限。旧版事件没有本轮证据时保持原处理方式，不批量关闭历史人工任务。
+
+### 卡死自动重启
+
+默认关闭。开启后，Agent 可以在无需逐次审批的情况下请求托管器重启 Server。重启会断开正在处理的连接。持续严重过载也可能导致双通道超时，应先在同等负载的测试环境校验。只适用于运行在同一台机器的 Server、Monitor 和常驻 Agent。请同时更新三个程序，保留原有状态库，限制对监控目录、配置和程序的写权限。
+
+1. 选择 Server 已监听的独立 HTTP 静态站点。以下示例使用 18989。将正文为 `fast-https-ok` 的 `fast-https-health.txt` 放在站点根目录，确认 `http://127.0.0.1:18989/fast-https-health.txt` 直接返回 200。不能使用上游代理、重定向或登录页。
+2. 在 Monitor 配置中合并以下字段。保留正确的 PID 文件和监控目录。自动恢复支持 1 至 30 秒的采样间隔，默认 5 秒。
+
+```json
+{
+  "snapshot_url": "http://127.0.0.1:9088/runtime",
+  "service_intent": "running",
+  "health_port": 18989
+}
+```
+
+3. 在 Windows 的 `agent.json` 中合并以下字段。在同一工作目录用 `fast-https.exe start` 后台启动 Server，再启动 Monitor 和常驻 Agent。Windows 前台模式没有守护进程。Linux 使用实际二进制路径，例如 `/usr/bin/fast-https`，并确认 `manager_scope` 与服务一致。
+
+```json
+{
+  "auto_restart_hang": true,
+  "health_port": 18989,
+  "fast_https_bin": "./fast-https.exe",
+  "runtime_url": "http://127.0.0.1:9088/runtime"
+}
+```
+
+4. 用 `fast-https agent metrics --json` 检查 `data.recovery`。应看到 `dry_run=false`、`baseline_verified=true` 和正确的主 PID。基线要求 Agent 在健康时核实本机监听端口、管理面实例和静态探针正文。Agent 重启后需重新建立基线，不能接手一个从未见过健康状态的进程。配置变更后重启对应组件。
+5. 用 `fast-https agent audit --kind hang_restart --json` 查看记录。`claimed` 表示已登记，`requested` 表示已提交请求，`verified` 才表示新实例连续两次通过管理和静态探针检查。`cancelled`、`request_failed`、`unconfirmed` 需要人工核查。原有事故通知仍按告警配置独立投递。
+
+同一实例连续三轮管理接口和业务探针都失败后，Agent 校验磁盘配置，独立并发复查两个固定的本机端点。只有两个请求均已发出且 1 秒内都未收到首字节，才继续核对当前事故、进程创建时间和托管状态。拒绝连接、主动维护、探针内容错误、HTTP 5xx、单通道失败、过期样本均不会触发自动重启。正常运行时，建立基线的探针会计入业务统计。
+
+Windows 通过绑定 PID 和进程创建时间的事件通知守护进程，守护进程只终止自己的子进程，沿用 2 秒等待和崩溃重启上限。Linux 仅调用固定单元 `fast-https.service` 的 `systemctl try-restart`，不交互提权，不替换管理员排队中的作业。运行账号需要已有的对应权限，发行包不会自动授予。若无法读取配置或管理单元，先核查权限和审计记录。
+
+SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前先停止 Agent 或将 `auto_restart_hang` 设为 `false` 后重启 Agent，并将 Monitor 的 `service_intent` 设为 `maintenance` 后重启 Monitor。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../develop/plans/agent-hang-lab.md)。
 
 ### 受控重启模拟
 
-运行 `fast-https agent metrics --json` 查看 `data.recovery`。其中 `dry_run` 固定为 `true`。Agent 只读查询固定单元 `fast-https.service`，不执行启停、发送信号或获取提权权限。`agent.json` 的 `manager_scope` 默认为 `system`，隔离的用户级 systemd 实验可明确设为 `user`。两者不自动切换。Windows、没有 systemd 或无法读取完整状态时，交给人工核实。
+关闭自动恢复或使用 `-once` 时，运行 `fast-https agent metrics --json` 查看 `data.recovery`。此模式下 `dry_run` 为 `true`。Agent 只读查询固定单元 `fast-https.service`，不执行启停、发送信号或获取提权权限。`agent.json` 的 `manager_scope` 默认为 `system`，隔离的用户级 systemd 实验可明确设为 `user`。两者不自动切换。Windows、没有 systemd 或无法读取完整状态时，交给人工核实。
 
 | 字段或判断 | 如何解读 |
 |---|---|

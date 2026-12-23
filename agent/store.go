@@ -24,6 +24,7 @@ VALUES (?, ?, 'PENDING', 0, ?, ?)`, taskID, eventID, at, at)
 
 // Store 是 Agent 自己的 SQLite 文件，不使用 Server 的状态目录。
 type Store struct {
+	recovery    *hangController // 只由常驻观测循环持有
 	db          *sql.DB
 	alertTarget string
 }
@@ -65,7 +66,7 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11}
 	for i, step := range steps {
 		next := i + 1
 		if version >= next {

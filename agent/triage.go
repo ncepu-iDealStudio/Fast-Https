@@ -25,6 +25,7 @@ type Observation struct {
 }
 
 type incidentEvidence struct {
+	HealthPort int           `json:"local_health_port,omitempty"`
 	IncidentID string        `json:"incident_id,omitempty"`
 	Intent     ServiceIntent `json:"intent"`
 	Interval   int64         `json:"interval_ms"`
