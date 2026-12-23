@@ -273,6 +273,13 @@ func StartHandler() error {
 		logging.ConsoleLog.Error().Msgf(
 			"write pid file %s failed: %v; stop / reload / status will not find this process",
 			config.PID_FILE, err)
+	} else {
+		pidFile, pid := config.PID_FILE, os.Getpid()
+		defer func() {
+			if err := removeOwnedPIDFile(pidFile, pid); err != nil {
+				logging.ConsoleLog.Warn().Msgf("remove pid file %s failed: %v", pidFile, err)
+			}
+		}()
 	}
 
 	// 本机只读快照：写完 PID 就监听，InitSystem（含首次生成 CA）期间
@@ -465,24 +472,57 @@ func PreCheckHandler() {
 // checkRunningInstance 读 pid 文件，发现同名实例仍在运行就退出。
 // 残留 pid（进程已退出）只记一条 debug，不阻断启动。
 func checkRunningInstance() {
-	pid, err := procctl.ReadPid(config.PID_FILE)
+	if err := checkRunningInstanceAt(config.PID_FILE); err != nil {
+		logging.ConsoleLog.Fatal().Msg(err.Error())
+	}
+}
+
+// checkRunningInstanceAt checks the saved PID before starting the service.
+func checkRunningInstanceAt(pidFile string) error {
+	pid, err := procctl.ReadPid(pidFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			logging.ConsoleLog.Debug().Msg("No existing process found")
-			return
+			return nil
 		}
-		logging.ConsoleLog.Fatal().Msgf("Error checking process: %v", err)
-		return
+		return fmt.Errorf("error checking process: %w", err)
 	}
 
-	// 只有在成功读取到 PID 时才检查进程。
-	// 存活判定必须走平台实现：Windows 上 os.Process.Signal(syscall.Signal(0))
-	// 恒返回 EWINDOWS，会把正在跑的实例判成「没在跑」，重复启动就漏过去了。
-	if procctl.Running(pid) {
-		logging.ConsoleLog.Fatal().Msg("fast-https is already running")
+	// 容器重启时新进程可能仍然是 PID 1。旧文件指向当前启动进程，
+	// 不能证明已有独立实例正在运行；清除它也避免后台子进程误判父进程。
+	if pid == os.Getpid() {
+		logging.ConsoleLog.Debug().Msgf("Removing stale pid file pointing to current process %d", pid)
+		if err := removeOwnedPIDFile(pidFile, pid); err != nil {
+			return fmt.Errorf("remove stale pid file: %w", err)
+		}
+		return nil
 	}
-	// 进程不存在，可以继续
+
+	// 其他存活进程仍然受到原有的重复启动保护。
+	if procctl.Running(pid) {
+		return errors.New("fast-https is already running")
+	}
 	logging.ConsoleLog.Debug().Msgf("Process %d not found, starting new instance", pid)
+	return nil
+}
+
+// removeOwnedPIDFile only removes a PID file still recording the given PID.
+// It is safe to call after the file has already been removed.
+func removeOwnedPIDFile(pidFile string, pid int) error {
+	recorded, err := procctl.ReadPid(pidFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if recorded != pid {
+		return nil
+	}
+	if err := os.Remove(pidFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // runInForeground keeps the process as PID 1. Containers are detected from
