@@ -151,7 +151,7 @@ Windows 与容器下由使用者自行托管；容器里 Monitor 与 Server 必�
 
 ## 已知限制
 
-- 不做耗时升高、内存增长这类窗口规则：内存、打开文件数与 CPU 不读，Server 侧也不采集。
+- 已采集 Server 进程内存（Windows 工作集、Linux VmRSS）并计算窗口延迟。Monitor 尚未持续采集 CPU、系统可用内存、磁盘空间和打开文件数。资源采集的后续安排见[任务 7](../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-7-资源监控与历史指标)。
 - 不发邮件、不调 Webhook、不自动重试、不自动修复，只写本地文件。
 - 端口探测只拨本机回环，不覆盖「跨机器访问不通」这类故障；被防火墙丢弃的连接会等到 300ms 超时才判失败。
 - 不区分「reload 后新增端口被占用导致进程退出」这种重启原因，一律按 `restarted` 记录。
