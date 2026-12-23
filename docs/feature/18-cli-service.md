@@ -27,7 +27,7 @@ fast-https site add|update|delete|enable|disable [--json]  # 受控站点写操�
 ## 实现方案（cmd/、fast-https.go）
 
 - **CLI**：cobra 子命令，各命令 handler 在 `cmd/commands.go`，启动前置检查（端口占用 `ScanPorts`、handler 齐备性 `core.MissingHandlers`）。
-- **服务化**：安装与卸载交给发行版包与 systemd，二进制不再提供 install/uninstall；Windows 下 `reload` 先发 Ctrl+Break 再试 Ctrl+C，不把进程停掉（`cmd/reload_windows.go`）。
+- **服务化**：安装与卸载交给发行版包与 systemd，二进制不再提供 install/uninstall；Windows 因控制台事件无法安全定向投递给单个后台进程，不支持 `reload` / `service reload`（`management/svcctl/signal_windows.go` 返回不支持并提示改用重启），CLI 配置写事务（`cmd/internal/cli/txn.go`）与桌面端在 Windows 上自动降级为 `stop` + `start`。
 - **进程模型**：主进程 `ServerInit().Run()` 阻塞在 WaitGroup；pid 文件由真正提供服务的进程写入，`stop`/`reload`/`status` 经 pid 与信号交互。Unix 后台化走 exec 自身（`cmd/daemon_unix.go`），`stop` 发 `SIGTERM` 触发优雅停机并等进程退出后清理 pid 文件。
 - **输出与退出码框架**：`cmd/cli_output.go`（JSON 封套、错误输出）、`cmd/cli_errors.go`（`CLIError`、错误码到退出码的映射）、`cmd/cli_flags.go`（全局 `--json`/`--timeout`/`--request-id`、`Run`）。`main` 调 `cmd.Run()`，错误统一由 `reportError` 输出：旧命令仍是 stderr 上的 `Error: ...`，`--json` 时是 stdout 上的错误封套。`--json` 下用 `logging.SetConsoleOutput` 把控制台日志改到 stderr。不是 `*CLIError` 的错误一律退出码 1。
 - **handler 注册**：`cmd.RegisterHandlers` 把 static/proxy/rewrite/devmod 注册进 core 注册表；`RegisterServices` 把 safe（黑名单/限流）、auth、tcp/websocket 劫持、缓存清理装配进 `core.Services` 钩子——core 不反向依赖功能包。

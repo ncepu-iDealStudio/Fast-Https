@@ -190,7 +190,6 @@ func CloneLiveTree(liveMain string) (string, error) {
 		_ = os.RemoveAll(dst)
 		return "", err
 	}
-	needRewrite := includeHasAbs(raw)
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -208,15 +207,12 @@ func CloneLiveTree(liveMain string) (string, error) {
 			}
 		}
 	}
-	if needRewrite {
-		patched, err := jsonc.PatchPath(raw, []jsonc.Edit{{
-			Path:  []jsonc.Step{jsonc.Key("http"), jsonc.Key("include")},
-			Value: []byte(`["conf.d"]`),
-		}})
-		if err != nil {
-			_ = os.RemoveAll(dst)
-			return "", err
-		}
+	patched, changed, err := ensureConfdInclude(raw)
+	if err != nil {
+		_ = os.RemoveAll(dst)
+		return "", err
+	}
+	if changed {
 		if err := os.WriteFile(filepath.Join(dst, "fast-https.json"), patched, 0o644); err != nil {
 			_ = os.RemoveAll(dst)
 			return "", err
@@ -225,21 +221,67 @@ func CloneLiveTree(liveMain string) (string, error) {
 	return dst, nil
 }
 
-func includeHasAbs(raw []byte) bool {
+// ensureConfdInclude 确保候选主配置包含指向 conf.d 的 http.include：
+// 1. 原本含绝对路径时改写为相对候选根的 ["conf.d"]；
+// 2. 用户手改主配置删掉 http 或 http.include 时自动补回 ["./conf.d"]，避免
+//    site add 将站点写入 conf.d 后事务静默成功、服务端却不加载该目录。
+func ensureConfdInclude(raw []byte) ([]byte, bool, error) {
 	var root struct {
-		HTTP struct {
+		HTTP *struct {
 			Include []string `json:"include"`
 		} `json:"http"`
 	}
 	if err := jsonc.Unmarshal(raw, &root); err != nil {
-		return true
+		patched, pErr := jsonc.PatchPath(raw, []jsonc.Edit{{
+			Path:  []jsonc.Step{jsonc.Key("http"), jsonc.Key("include")},
+			Value: []byte(`["conf.d"]`),
+		}})
+		if pErr != nil {
+			return raw, false, nil
+		}
+		return patched, true, nil
 	}
+	if root.HTTP == nil {
+		patched, err := jsonc.PatchPath(raw, []jsonc.Edit{{
+			Path:  []jsonc.Step{jsonc.Key("http")},
+			Value: []byte(`{"include": ["./conf.d"]}`),
+		}})
+		return patched, err == nil, err
+	}
+	hasAbs := false
+	hasConfd := false
 	for _, p := range root.HTTP.Include {
-		if filepath.IsAbs(strings.TrimSpace(p)) {
-			return true
+		trimmed := strings.TrimSpace(p)
+		if filepath.IsAbs(trimmed) {
+			hasAbs = true
+		}
+		clean := filepath.ToSlash(filepath.Clean(trimmed))
+		if clean == "conf.d" || clean == "config/conf.d" {
+			hasConfd = true
 		}
 	}
-	return false
+	if hasAbs {
+		patched, err := jsonc.PatchPath(raw, []jsonc.Edit{{
+			Path:  []jsonc.Step{jsonc.Key("http"), jsonc.Key("include")},
+			Value: []byte(`["conf.d"]`),
+		}})
+		return patched, err == nil, err
+	}
+	if len(root.HTTP.Include) == 0 {
+		patched, err := jsonc.PatchPath(raw, []jsonc.Edit{{
+			Path:  []jsonc.Step{jsonc.Key("http"), jsonc.Key("include")},
+			Value: []byte(`["./conf.d"]`),
+		}})
+		return patched, err == nil, err
+	}
+	if !hasConfd {
+		patched, err := jsonc.PatchPath(raw, []jsonc.Edit{{
+			Path:  []jsonc.Step{jsonc.Key("http"), jsonc.Key("include"), jsonc.Append()},
+			Value: []byte(`"./conf.d"`),
+		}})
+		return patched, err == nil, err
+	}
+	return raw, false, nil
 }
 
 func copyFile(from, to string) error {

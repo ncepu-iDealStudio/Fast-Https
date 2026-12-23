@@ -441,17 +441,19 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
 
 ## 6. 典型配置
 
-### 6.1 静态站点 + try_files
+### 6.1 静态站点 / SPA + try_files
 
 ```json
 {
   "url": "/",
   "type": "local",
-  "root": "./httpdoc/root",
+  "root": "./httpdoc/spa-dist",
   "index": ["index.html"],
-  "try": [{ "uri": "/", "file": ["index.html"], "next": "" }]
+  "try": [{ "uri": "^/", "file": ["index.html"], "next": "index.html" }]
 }
 ```
+
+发布 Vue / React 等单页应用（SPA）前需先在前端工程执行构建（如 `npm run build`），将 `root` 指向产出的 `dist` 目录；History 路由需把 `try.next` 设为相对 `root` 的入口文件 `"index.html"`（未命中静态文件时回退返回 `index.html`，避免直接刷新子路由出现 404）。
 
 ### 6.2 反向代理
 
@@ -684,12 +686,12 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | --- | --- |
 | `start` | 以守护进程方式启动（无参数等同此命令）；容器与 systemd 托管、或设了 `FASTHTTPS_FOREGROUND=1` 时保持前台 |
 | `stop` | 停止服务 |
-| `reload` | 先校验配置，通过才发信号热重载；校验失败直接返回原因，运行中的配置保持不动 |
+| `reload` | 先校验配置，通过才发信号热重载；校验失败直接返回原因，运行中的配置保持不动（Windows 不支持此命令，请用 `stop` + `start` 重启代替） |
 | `status` | 读 pid 文件，进程存在返回 0，否则非 0 |
 | `version` | 打印版本号，输出一行 `fast-https <版本>` |
 | `service version` | 查询 CLI 版本；加 `--json` 输出机器可读的封套。运行中进程的 `server_version` 来自 `/runtime`，连不上时为 `null` 并带 warning |
 | `service status` | 只读查询：读 pid 文件判断进程，再对配置里的端口做一次回环连接，给出 `running`、`degraded`、`stopped`、`unknown`；读得到 `/runtime` 时补 `uptime_seconds`、`started_at`、`version`。服务没在跑也是成功的查询，退出码 0 |
-| `service reload` | 受控 reload：校验、预检新增端口、发信号，再用 `/runtime` 做强验证（pid/`started_at` 不变且 `config_generation` 加一）；读不到快照时退回弱验证。不改配置文件。`--dry-run` 只校验与预检。服务没在跑退出码 4。记 operation，支持 `--request-id` 幂等 |
+| `service reload` | 受控 reload：校验、预检新增端口、发信号，再用 `/runtime` 做强验证（pid/`started_at` 不变且 `config_generation` 加一）；读不到快照时退回弱验证。不改配置文件。`--dry-run` 只校验与预检。服务没在跑退出码 4。记 operation，支持 `--request-id` 幂等（Windows 不支持此命令；但 `site add/update` 等写事务与桌面端在 Windows 下会自动降级为 `stop` + `start` 重启） |
 | `runtime status` | 读取 `127.0.0.1:9088/runtime` 的瞬时连接与请求状态。连不上退出码 4；`schema_version` 不认识退出码 11。没有的字段（如 CPU、reading/writing/waiting）省略并在 `warnings` 说明 |
 | `runtime stats` | 进程启动以来的累计计数，响应里 `window` 为 `since_process_start`。`--since`、`--domain` 尚未支持，传入即退出码 11（`NOT_SUPPORTED`）。Monitor 只消费这份累计快照，不另算时间窗 |
 | `config show` | 显示磁盘上的主配置与 `http.include` 站点，口令、令牌等敏感值一律脱敏；`--section` 可选 `http`、`acme`、`security`、`tls`、`proxy`、`waf`、`sites` |
@@ -722,7 +724,7 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 
 三点行为需要留意：
 
-- `SIGINT`（`Ctrl+C`）在各平台都是**重载配置**，前台运行也一样；停止用 `SIGTERM`、`SIGQUIT` 或 `stop` 命令。
+- Unix/Linux 下 `SIGINT`（或前台运行同窗口 `Ctrl+C`）触发**重载配置**，停止用 `SIGTERM`、`SIGQUIT` 或 `stop` 命令；Windows 后台服务不支持跨进程定向投递 `reload` 信号（直接执行 `reload` / `service reload` 会报错提示改用重启），手改配置后请先 `config validate` 再执行 `stop` + `start`（`site` / `config apply` 等配置写事务及桌面端会自动重启生效）。
 - `start` 与 `reload` 都会先校验配置：失败直接停下并说明原因，`reload` 此时不动运行中的配置。
 - 安装与卸载不走二进制：deb / rpm / apk 负责文件落位，`systemctl enable --now fast-https` 负责常驻。1.5.0 起不再提供 `install` / `uninstall` 子命令，老用户改用包管理器即可。
 
