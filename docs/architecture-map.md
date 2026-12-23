@@ -28,6 +28,7 @@
 | --- | --- | --- |
 | 根 `fast-https` | 主服务器 `main`，调用 `cmd.RootCmd()` | 是 |
 | `cmd` | Cobra 命令、start/stop/reload/status、`service`/`runtime`/`config`/`site` 等管理命令、`acme` 配置向导（`huh` 表单 + 参数模式）、PID 和平台信号处理；`RegisterHandlers` / `RegisterServices` 是唯一的装配点；写完 PID 后在 `127.0.0.1:9088` 提供 `GET /runtime`，并在 `127.0.0.1:9089` 提供带令牌的 `POST /renew` | 是 |
+| `cmd/internal/servicecmd` | Windows 后台启动时由独立守护进程等待 Server 退出，按工作目录接收停止事件。只在已就绪的 Server 异常退出后限次重启。前台模式和 Unix 的服务托管方式保持原状 | 是 |
 | `config` | 配置模型、JSON/include 读取、验证、路径和全局运行配置 | 是 |
 | `init` | 配置、日志、证书、缓存初始化 | 是 |
 | `infra/banner` | 彩色横幅、版本号与初始化阶段提示（版本由组合根注入） | 由组合根调用 |

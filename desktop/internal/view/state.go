@@ -182,8 +182,8 @@ func EnsureServerRunning(dir string) string {
 
 // StartServer 启动服务进程。
 //
-// Windows 上 `fast-https start` 是前台阻塞的服务进程本身（主程序在
-// Windows 不做 daemonize），所以桌面端必须把它彻底分离出去：
+// Windows 上 start 默认启动后台守护进程。桌面端也分离启动命令，
+// 以免窗口影响启动握手或显式前台运行的服务。
 //   - 用 CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW 让它独立于桌面端的
 //     控制台与作业对象，否则桌面端一退出（或关窗到托盘后被回收）服务会
 //     被连带终止，表现为「重启/重载经常失败、状态飘」。

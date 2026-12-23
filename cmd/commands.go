@@ -221,8 +221,7 @@ func usage() {
 func runCommand(args []string) error {
 	// 如果没有参数，也能启动服务器
 	if len(args) == 0 {
-		StartHandler()
-		return nil
+		return StartHandler()
 	}
 
 	for _, c := range commandList() {
@@ -261,6 +260,10 @@ func StartHandler() error {
 	// （见 runInForeground）。
 	if !runInForeground() {
 		pid, isParent, err := servicecmd.Daemonize()
+		// Windows 守护进程在此等待整个服务周期，结束后不能再启动一个前台实例。
+		if isParent && pid == 0 {
+			return err
+		}
 		if err != nil {
 			logging.ConsoleLog.Warn().Msgf("run in background failed: %v, staying in foreground", err)
 		} else if isParent {
@@ -272,6 +275,10 @@ func StartHandler() error {
 			// 调用方只看到一句 stale pid，真正的原因无处可查。
 			if err := servicecmd.WaitDaemonStarted(pid, daemonStartTimeout); err != nil {
 				return err
+			}
+			// Windows 上直接子进程是守护进程，PID 文件始终指向业务进程。
+			if serverPID, readErr := procctl.ReadPid(config.PID_FILE); readErr == nil {
+				pid = serverPID
 			}
 			logging.ConsoleLog.Info().Msgf("fast-https started in background, pid %d, logs in %s",
 				pid, config.Current().LogRoot)
@@ -328,6 +335,13 @@ const daemonStartTimeout = 10 * time.Second
 // 返回值：
 // - error：返回可能发生的错误
 func StopHandler() error {
+	// 即使旧 PID 已失效，也要先取消守护进程等待中的重启。
+	if handled, err := servicecmd.StopSupervised(); handled || err != nil {
+		if err == nil {
+			logging.ConsoleLog.Info().Msg("fast-https stopped")
+		}
+		return err
+	}
 
 	pid, err := procctl.ReadPid(config.PID_FILE)
 	if err != nil {

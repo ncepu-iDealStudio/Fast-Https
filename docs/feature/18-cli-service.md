@@ -24,6 +24,16 @@ fast-https site add|update|delete|enable|disable [--json]  # 受控站点写操�
 
 安装与卸载不通过二进制完成：发行版包（deb / rpm / apk）负责文件落位，systemd 负责常驻，`uninstall` 由包管理器执行。
 
+## Windows 后台服务崩溃恢复
+
+运行 `fast-https start`、不带参数启动主程序或点击桌面端的「启动服务」，默认会启动一个守护进程和一个提供业务服务的 Server。任务管理器里会看到两个同名进程。`fast-https status` 和 `fast-https.pid` 显示 Server 的 PID。无需安装 Windows 服务，也无需运行 Agent。
+
+Server 完成监听后异常退出，守护进程等待 2 秒再启动同一个程序。每次启动都重新校验配置和端口。滚动 60 秒内最多重启 3 次。达到上限或在监听就绪前失败，守护进程就会退出。先查看日志目录的 `daemon.log`，排除问题后手动启动。下一次手动启动会覆盖这份日志。
+
+请用 `fast-https stop` 或桌面端「停止服务」停机。停止指令也能取消等待中的重启。只在任务管理器里结束 Server 可能触发重启。正常退出、进程卡死、整机重启和守护进程自身退出均不触发这项恢复。Monitor 和 Agent 独立运行。使用外部进程管理器时可设置 `FASTHTTPS_FOREGROUND=1`，由外部管理器负责重启。
+
+具体测试场景及复现命令见 [Windows 崩溃恢复演练](../develop/plans/windows-watchdog-lab.md)。
+
 ## 实现方案（cmd/、fast-https.go）
 
 - **CLI**：cobra 子命令，各命令 handler 在 `cmd/commands.go`，启动前置检查（端口占用 `ScanPorts`、handler 齐备性 `core.MissingHandlers`）。

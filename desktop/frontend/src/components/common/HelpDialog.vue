@@ -103,7 +103,7 @@ root_crt …\\httpdoc\\root\\root.crt
 state    …\\state</pre>
 <p>两个 Windows 上的坑，提前说：</p>
 <ul>
-  <li><span class="mono">fast-https start</span> 在 Windows 上是<b>前台运行</b>：窗口会一直占着、实时打日志，按 Ctrl+C 或直接关窗口就是停止服务。Linux 上它会退到后台。</li>
+  <li>Windows 上的 <span class="mono">fast-https start</span> 默认在后台运行。服务崩溃后约 2 秒重启，60 秒内最多重启 3 次。要停服，请点「停止服务」或运行 <span class="mono">fast-https stop</span>。关闭终端不会停服。</li>
   <li><span class="mono">fast-https reload</span> 在 Windows 上跨窗口发不了信号，会报 <span class="mono">not supported by windows</span>。想重新加载就 <span class="mono">stop</span> 再 <span class="mono">start</span>。Linux 上 reload 正常。</li>
 </ul>`
   },
@@ -208,7 +208,7 @@ root_crt …\\httpdoc\\root\\root.crt
 state    …\\state</pre>
 <p>Two Windows-specific gotchas:</p>
 <ul>
-  <li><span class="mono">fast-https start</span> runs in the <b>foreground</b> on Windows: the window stays open and prints logs; press Ctrl+C or close the window to stop the service. On Linux it detaches to the background.</li>
+  <li>On Windows, <span class="mono">fast-https start</span> runs in the background by default. After a crash the server restarts after 2 seconds, up to 3 times in 60 seconds. Use “Stop service” or <span class="mono">fast-https stop</span> to stop it. Closing the terminal leaves it running.</li>
   <li><span class="mono">fast-https reload</span> cannot signal a service in another window on Windows and fails with <span class="mono">not supported by windows</span>. Use <span class="mono">stop</span> then <span class="mono">start</span>. Reload works normally on Linux.</li>
 </ul>`
   },
