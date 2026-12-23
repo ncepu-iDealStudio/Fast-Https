@@ -22,8 +22,8 @@
 | 文档 | 内容 |
 | --- | --- |
 | [tech-debt-master-plan.md](plans/tech-debt-master-plan.md) | 全仓库技术债务总清单：基线失败测试、安全/并发/性能隐患、必须补齐的功能、CI/打包/依赖/文档债务，统一编号与分期里程碑，并复核既有安全计划状态 |
-| [security-and-bugfix-plan.md](plans/security-and-bugfix-plan.md) | 全量安全漏洞与程序缺陷修复计划：涵盖请求走私、缓存投毒、H2/WebSocket/TCP 代理缺陷、多域名证书加载、限流/WAF 隔离、事务锁与桌面端安全等 30 项问题及分阶段修复方案 |
-| [performance-slimming-plan.md](plans/performance-slimming-plan.md) | 精简与性能优化计划（精简部分已落地，性能与稳定性分期未完成） |
+| [security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md) | 安全漏洞与程序缺陷修复的遗留项：S-01 ~ S-30 复核后仍未闭环的 23 个子项（走私边界、缓存续期、限流放行、状态锁、权限、托盘退出、PID 校验等） |
+| [performance-followup.md](plans/performance-followup.md) | 精简与性能优化的遗留项：M0 基线、日志降本、HTTP/1 热路径、代理 I/O、并发与结构收敛 |
 | [upstream-failover-plan.md](plans/upstream-failover-plan.md) | 代理上游故障转移：多地址、健康检查、负载均衡（R8，未排期） |
 | [config-autoreload-plan.md](plans/config-autoreload-plan.md) | 配置文件自动重载：watch + 防抖 + 复用 reload 链路（R7，暂缓） |
 | [cli-monitor-followup.md](plans/cli-monitor-followup.md) | CLI 与 Monitor 改造计划落地后的遗留：未跑的验收、文档过时、可选的 `cert renew` |
@@ -34,6 +34,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [security-and-bugfix-plan.md](archive/security-and-bugfix-plan.md) | 全量安全漏洞与程序缺陷修复计划 S-01 ~ S-30（主体随 `1635e72`、`ce14248` 落地；2026-12-23 复核后的未闭环子项见 [plans/security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md)） |
+| [performance-slimming-plan.md](archive/performance-slimming-plan.md) | 精简与性能优化计划（依赖/死代码精简、P0 稳定性、上游连接池已落地；brotli 改为保留并接入协商；遗留项见 [plans/performance-followup.md](plans/performance-followup.md)） |
 | [edge-case-hardening-plan.md](archive/edge-case-hardening-plan.md) | 边界加固的**功能需求**：符号链接策略、未知 SNI 兜底、XFF 与 hop-by-hop、压缩协商、Windows 保留名、reload 原子性与在途请求、拒绝日志字段、431/413、空 body 连接复用（R-01 ~ R-13 全部实现） |
 | [desktop-console-wails3-plan.md](archive/desktop-console-wails3-plan.md) | 桌面管理端：Wails v3 单窗口 + 后台托盘，NSIS 与 Linux desktop deb 打包（功能已发布；剩余 Linux/托盘实机验证） |
 | [agent-refactor-plan.md](archive/agent-refactor-plan.md) | 原常驻智能体方案（已撤回，不再作为现行方案；已实现的控制面见 [product-design-latest.md](../product-design-latest.md) 第 8 节） |

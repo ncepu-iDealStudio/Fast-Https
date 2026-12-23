@@ -6,8 +6,8 @@
 
 与现有计划的关系：
 
-- [security-and-bugfix-plan.md](security-and-bugfix-plan.md) 的 30 项（S-01 ~ S-30）不在本文重复展开，本文第 13 节只给出**逐项状态复核**（其中已有多项事实上已修复，但该计划仍标“待实施”）。
-- [performance-slimming-plan.md](performance-slimming-plan.md)、[upstream-failover-plan.md](upstream-failover-plan.md)、[config-autoreload-plan.md](config-autoreload-plan.md)、[cli-monitor-followup.md](cli-monitor-followup.md) 中未闭环的事项，在本文以引用方式登记，便于统一排期。
+- 原安全计划 S-01 ~ S-30 主体已落地并归档到 [../archive/security-and-bugfix-plan.md](../archive/security-and-bugfix-plan.md)；未闭环子项见 [security-and-bugfix-followup.md](security-and-bugfix-followup.md)，本文第 13 节只给出索引。
+- 原性能精简计划已归档到 [../archive/performance-slimming-plan.md](../archive/performance-slimming-plan.md)，遗留项见 [performance-followup.md](performance-followup.md)；[upstream-failover-plan.md](upstream-failover-plan.md)、[config-autoreload-plan.md](config-autoreload-plan.md)、[cli-monitor-followup.md](cli-monitor-followup.md) 中未闭环的事项，在本文以引用方式登记，便于统一排期。
 - 本文条目与既有计划冲突时，以**代码现状**为准，并在实施时回写对应计划。
 
 ---
@@ -48,7 +48,7 @@
 
 - [ ] **BASE-001** [P0][测试] `runtime/request` 单测在 Linux 失败 — `runtime/request/keepalive_reset_test.go:33`、`runtime/request/testdata/*.http` — 夹具文件在 Linux 检出为 LF，`ParseHeader` 要求 CRLF，返回 `Unknow invalid`；Windows 因 `core.autocrlf` 才能通过 — 在 `.gitattributes` 增加 `*.http -text`（或 `eol=crlf`），并在 `tests/packaging` 的行尾守卫里加反向断言（这些夹具必须是 CRLF）。
 - [ ] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
-- [ ] **BASE-003** [P0][缺陷] 代理缓存重启恢复读到旧条目 — `tests/client_test/cache_zone_e2e_test.go:75` — 客户端 `no-cache` 回源得到 `hit-2` 后，重启进程恢复出的却是 `hit-1`：刷新写盘未覆盖旧文件或索引加载顺序错误（与 S-26 的 `O_TRUNC` 原地覆写竞态同源） — 缓存写盘改为“临时文件 + rename”，恢复时按 mtime/版本号取最新；修复后该 E2E 必须稳定通过。
+- [ ] **BASE-003** [P0][缺陷] 代理缓存重启恢复读到旧条目 — `tests/client_test/cache_zone_e2e_test.go:75` — 客户端 `no-cache` 回源得到 `hit-2` 后，重启进程恢复出的却是 `hit-1`：S-26 已改为“临时文件 + rename”（`modules/cache/cache.go:136-158`），问题更可能在刷新条目未覆盖同键旧文件、或重启恢复索引时未按写入时间取最新 — 排查同键重写的文件命名与恢复顺序，恢复时按 mtime/版本号取最新；修复后该 E2E 必须稳定通过。
 - [ ] **BASE-004** [P0][测试] `cmd/internal/cachecmd`、`cmd/internal/sitecmd` 单测依赖宿主 80 端口空闲 — `cmd/internal/cachecmd/cache_test.go:64,100,128,163,178`、`cmd/internal/sitecmd/location_test.go:37`、`cmd/internal/sitecmd/site_test.go:114` — 写盘前的端口占用预检直接探测真实 80 端口，开发机或 CI 上只要有其它 Web 服务即失败 — 测试夹具改用随机高位端口，或把端口探测抽成可注入接口，在单测中替换。
 - [ ] **BASE-005** [P1][CI] 流水线未覆盖 Linux 下的上述失败 — `.workflow/go-test.yml:20-24` — 若 CI 只在 Windows 或未跑这些包，会长期带病合入 — CI 增加 `ubuntu-latest` 任务跑全量 `go test ./...`。
 - [ ] **BASE-006** [P1][构建] `desktop` 模块在没有 `frontend/dist` 时 `go vet`/`go test` 直接编译失败 — `desktop/main.go:14` — `//go:embed all:frontend/dist` 无文件即报错，后端单测无法独立运行（cli-monitor-followup V5 同源） — 提供 `frontend/dist/.keep` 占位或 build tag 拆分 embed，使 `go test ./internal/...` 不依赖前端构建。
@@ -98,7 +98,7 @@
 
 ### 2.4 监听与 reload（runtime/listener、runtime/server）
 
-- [ ] **RT-060** [P0][可靠性] 监听失败仍走 `Fatal()` 直接退出进程 — `runtime/listener/listener.go:126,519,543` — 热重载新端口冲突会杀死运行中服务（S-17 仍未修复，F6 同源） — `openListener`/`listenSsl` 返回错误，由 reload 回滚到旧监听集。
+- [ ] **RT-060** [P2][可靠性] 启动期监听失败仍走 `Fatal()` 直接退出进程 — `runtime/listener/listener.go:126,519,543` — 热重载路径已改用返回错误的 `tryOpenListener` 并恢复旧监听（`runtime/listener/reload.go:81-101`，S-17 已修）；启动期 `os.Exit` 会跳过 defer 与日志刷写 — 让 `openListener`/`listenSsl` 返回错误，由启动流程统一退出并给出非 0 退出码。
 - [ ] **RT-061** [P1][可靠性] 端口重复时 `Fatal("find current ports error")` — `runtime/listener/listener.go:256` — 防御性检查却用进程退出处理 — 返回错误并记录诊断。
 - [ ] **RT-062** [P1][并发] `context.WithCancel` 返回的 cancel 未调用 — `runtime/listener/reload.go:22,123`、`runtime/listener/listener.go:437`（gosec G118） — 上下文泄漏 — 保存 cancel 并在替换/关闭时调用。
 - [ ] **RT-063** [P2][可维护性] `listenTcp` 未使用 — `runtime/listener/listener.go:516`（staticcheck U1000） — 死代码且内含 `Fatal` — 删除。
@@ -152,7 +152,7 @@
 - [ ] **PRX-023** [P2][可靠性] WebSocket 错误被忽略 — `modules/websocket/websocket.go:43,85`（G104）。
 - [ ] **PRX-024** [P2][可维护性] `WebSocketHandler` 106 行 — `modules/websocket/websocket.go:15` — 拆分握手与转发。
 - [ ] **PRX-025** [P2][可靠性] TCP 代理 10 处错误未处理 — `modules/proxy_tcp/event_proxy_tcp.go:32,44,50,60,63,74,83,89,100,104`（G104） — FD 泄漏不可见 — 统一 `defer` 关闭并记录。
-- [ ] **PRX-026** [P2][可维护性] `ProxyEventTcp` 97 行，与 websocket 转发逻辑重复 — `modules/proxy_tcp/event_proxy_tcp.go:12` — 抽取共享的双向 pipe 工具（performance-slimming-plan 第 5 节同一结论）。
+- [ ] **PRX-026** [P2][可维护性] `ProxyEventTcp` 97 行，与 websocket 转发逻辑重复 — `modules/proxy_tcp/event_proxy_tcp.go:12` — 抽取共享的双向 pipe 工具（performance-followup PERF-060 同一项）。
 - [ ] **PRX-027** [P2][可观测性] TCP/WebSocket 隧道无字节数、时长统计 — 同上 — 访问日志与 metrics 缺失 — 在隧道结束时记录。
 
 ---
@@ -185,10 +185,10 @@
 - [ ] **STA-006** [P2][性能] 压缩完整缓冲输出 — `modules/compress/compress.go:32` — 大文件压缩占用双倍内存 — 流式压缩或设置压缩大小上限 `gzip_max_size`。
 - [ ] **STA-007** [P2][可维护性] `getResBytes` 268 行（全仓最长） — `modules/static/static.go:131` — 条件请求、Range、压缩、HEAD、日志混在一起 — 拆为 `resolveFile`/`evalConditional`/`evalRange`/`writeBody`。
 - [ ] **STA-008** [P2][可靠性] 静态写出路径 15 处错误被忽略 — `modules/static/static.go:41,46,73,76,224,239,273,326,331,340,360,369,373,376,387`（G104） — 客户端断开等错误不可见 — 统一处理并计数。
-- [ ] **STA-009** [P2][性能] 每请求 `strings.Split` 查 MIME — performance-slimming-plan P2 — 预建扩展名表。
+- [ ] **STA-009** [P2][性能] 每请求 `strings.Split` 查 MIME — performance-followup PERF-033 — 预建扩展名表。
 - [ ] **STA-010** [P2][功能缺失] 未使用预压缩文件（`.gz`/`.br` 旁路文件，即 nginx `gzip_static`） — `modules/static` — 每次实时压缩浪费 CPU — 存在同名预压缩文件且客户端接受时直接发送。
-- [ ] **STA-011** [P2][功能缺失] brotli 依赖在但响应路径不使用 — `docs/nginx-core-gap.md` 第 4 节第 5 条 — 依赖与能力不一致 — 要么接通 br 协商，要么从 go.mod 移除。
-- [ ] **STA-012** [P2][安全] 压缩已压缩类型/含秘密页面的 BREACH 风险未评估 — `modules/compress` — 对 `image/*`、`application/zip` 压缩浪费 CPU；对含 CSRF token 的 HTML 压缩有 BREACH 风险 — 增加 `gzip_types` 白名单与最小长度。
+- [ ] **STA-011** [P3][文档] `nginx-core-gap.md` 仍称“brotli 库仍在，响应路径不使用” — `docs/nginx-core-gap.md` 第 4 节第 5 条 — 实际 br 已接入静态与代理协商（`modules/static/static.go:268-272`、`modules/proxy/compress.go:57-62`）— 更新该文档（与 DOC-002 合并处理）。
+- [ ] **STA-012** [P2][安全] 压缩已压缩类型/含秘密页面的 BREACH 风险未评估 — `modules/compress` — 已有 `zip_skip_types` 跳过列表（`modules/static/compression.go:18`、`modules/proxy/compress.go:53`），但对含 CSRF token 的动态 HTML 压缩有 BREACH 风险且无最小长度阈值 — 评估默认跳过列表是否覆盖常见已压缩类型，增加最小压缩长度，并在文档中说明 BREACH 风险。
 - [ ] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
 - [ ] **STA-014** [P2][可观测性] `rewrite`、`dev_mod` 响应漏记访问日志（S-29） — `modules/rewrite/rewrite.go:15-40`、`modules/dev_mod/dev_mod.go:15-20` — 补访问日志。
 
@@ -486,7 +486,7 @@
 - [ ] **DEP-003** [P2][依赖] `github.com/klauspost/compress v1.17.2 → v1.21.0` — 落后多个小版本，含性能与安全修复。
 - [ ] **DEP-004** [P2][依赖] `github.com/mholt/acmez/v3 v3.1.7 → v3.2.0`。
 - [ ] **DEP-005** [P2][依赖] `golang.org/x/sys v0.49.0 → v0.51.0`。
-- [ ] **DEP-006** [P2][依赖] `github.com/andybalholm/brotli v1.2.7 → v1.3.0`（若 STA-011 决定移除则无需升级）。
+- [ ] **DEP-006** [P2][依赖] `github.com/andybalholm/brotli v1.2.7 → v1.3.0`（br 已用于响应协商，需升级）。
 - [ ] **DEP-007** [P3][依赖] `charmbracelet/huh`、`charmbracelet/x/term`、`spf13/pflag`、`go.yaml.in/yaml/v3` 小版本落后 — `go.mod`。
 - [ ] **DEP-008** [P2][依赖] 同时依赖 `zerolog` 与 `zap` 两套日志库 — `go.mod` — 确认 zap 只是 certmagic 传递依赖，业务代码只用一套。
 - [ ] **DEP-009** [P2][依赖] `govulncheck` 报告另有 5 个依赖漏洞（当前不可达） — `go list -m all` — 跟踪并在可行时升级，避免将来变为可达。
@@ -501,7 +501,7 @@
 
 - [ ] **QA-001** [P1][测试] 关键协议解析缺 fuzz 测试 — `runtime/request`（`ParseHeader`、`ReadChunked`、`NormalizePath`）、`infra/jsonc` — 增加 `go test -fuzz` 目标，并把语料加入 `testdata/fuzz`。
 - [ ] **QA-002** [P1][测试] 缺请求走私差分测试 — S-01 — 用多种 CL/TE 组合对比 fast-https 与上游的边界解析。
-- [ ] **QA-003** [P2][测试] 缺性能基准基线（M0） — `performance-slimming-plan.md` 第 6 节 — 建立 Header 解析、静态、代理、gzip 的 benchmark 与 `wrk` 基线。
+- [ ] **QA-003** [P2][测试] 缺性能基准基线（M0） — performance-followup PERF-001/002 — 建立 Header 解析、静态、代理、gzip 的 benchmark 与 `wrk` 基线。
 - [ ] **QA-004** [P2][测试] 全量 `-race` 从未跑过（V2） — `cli-monitor-followup.md:34` — 纳入 CI。
 - [ ] **QA-005** [P2][测试] `tests/single/httpclient/main.go:29` 硬编码 `InsecureSkipVerify` — G402 — 仅限测试工具，加注释与 `#nosec`。
 - [ ] **QA-006** [P2][测试] E2E 使用已弃用 `http2.Transport` — `tests/client_test/h2_e2e_test.go:66-67`、`tests/client_test/h2_toggle_e2e_test.go:94-95` — 改用 `http.Transport{Protocols}`。
@@ -516,7 +516,7 @@
 - [ ] **MNT-003** [P2][可维护性] 72 处 G304（变量路径读文件）未区分可信/不可信来源 — 全仓 — 对可信来源加 `#nosec G304 -- 原因`，不可信来源走 `pathguard`/`os.Root`。
 - [ ] **MNT-004** [P2][安全] 文件/目录权限无统一常量 — 全仓 34 处 G301/G302/G306 — 在 `infra/files` 定义 `PermSecret=0600`、`PermConfig=0640`、`PermDirPrivate=0700`、`PermDirShared=0750` 并全仓替换。
 - [ ] **MNT-005** [P2][可维护性] 多处“固定 `.tmp` 后缀”临时文件实现 — `modules/site/site.go:99,165`、`monitor/events.go:104-121`、`management/state/atomic.go` — 全部收敛到 `infra/files.WriteAtomic`。
-- [ ] **MNT-006** [P2][可维护性] performance-slimming-plan 第 5 节结构收敛未完成：websocket→proxy 共享拨号、request→listener 最小接口、static/proxy→appfirewall 改钩子注入 — 按需推进并扩展 `tests/arch` 守卫。
+- [ ] **MNT-006** [P2][可维护性] performance-followup PERF-060~062 结构收敛未完成：websocket→proxy 共享拨号、request→listener 最小接口、static/proxy→appfirewall 改钩子注入 — 按需推进并扩展 `tests/arch` 守卫。
 - [ ] **MNT-007** [P3][可维护性] `tools/docgen.Render` 142 行 — `tools/docgen/main.go:59`。
 - [ ] **MNT-008** [P3][规范] 生成器写文件权限 0644/目录 0755 — `tools/manpage/main.go:53,57`、`tools/docgen/main.go:46` — 生成物无敏感性，可加 `#nosec` 免除噪声。
 
@@ -546,32 +546,21 @@
 
 ### 12.4 文档
 
-- [ ] **DOC-001** [P1][文档] `security-and-bugfix-plan.md` 状态与代码不符 — 其中 S-18/S-19/S-23 等已修复仍标“待实施” — 按第 13 节复核结果逐项更新状态。
-- [ ] **DOC-002** [P2][文档] `product-design-latest.md` 第 5 节与 `nginx-core-gap.md` 对 brotli 描述不一致 — 以代码为准统一。
+- [x] **DOC-001** [P1][文档] `security-and-bugfix-plan.md` 状态与代码不符 — 已归档原计划并拆出 `security-and-bugfix-followup.md`（2026-12-23）。
+- [ ] **DOC-002** [P2][文档] `product-design-latest.md` 第 5 节与 `nginx-core-gap.md` 对 brotli 描述不一致 — 代码已支持 br 协商，以 `product-design-latest.md` 为准，更新 `nginx-core-gap.md` 第 2、4 节。
 - [ ] **DOC-003** [P1][文档] `AGENT.md` 硬规则 2 的路径与命令失效 — `AGENT.md:28,31` — `base_dir*.go` 实际在 `config/internal/model/`；要求执行的 `go test -tags=rpm -run TestPackageLayoutPaths ./config/` 在 `./config` 包里**匹配不到任何测试**（该测试位于 `config/internal/model/paths_layout_rpm_test.go:9`），守卫静默“通过” — 修正为 `go test -tags=rpm -run TestPackageLayoutPaths ./config/internal/model/`，并同步 `docs/develop/` 中相同命令。
 - [ ] **DOC-007** [P1][测试] 归档布局的逐字锁定测试不存在 — `AGENT.md:31` 声称 `config/paths_layout_test.go` 锁住归档布局，仓库中只有 rpm 版本 `config/internal/model/paths_layout_rpm_test.go` — 补一个 `!rpm` 布局的逐字断言测试，否则归档/Docker/Windows 路径变更无守卫。
-- [ ] **DOC-004** [P2][文档] `performance-slimming-plan.md` 中多项（如 `LisType`、`InsecureSkipVerify`）已修复未回写 — 回写状态。
+- [x] **DOC-004** [P2][文档] `performance-slimming-plan.md` 中多项已修复未回写 — 已归档原计划并拆出 `performance-followup.md`（2026-12-23）。
 - [ ] **DOC-005** [P2][文档] 开发文档未说明 Linux 上测试需要 80 端口空闲（BASE-004 修复前） — `docs/develop/1-testing.md`。
 - [ ] **DOC-006** [P3][文档] 本文档每完成一批需同步 `docs/develop/README.md` 计划索引。
 
 ---
 
-## 13. 既有安全计划（S-01 ~ S-30）状态复核
+## 13. 既有安全计划（S-01 ~ S-30）状态
 
-仅列出本次可直接在代码中确认状态的条目；其余标“待复核”，实施前需逐项对照。
+2026-12-23 已逐项对照代码复核：S-04、S-05、S-07、S-09（TLS）、S-10、S-16、S-17（热重载路径）、S-18 ~ S-21、S-23、S-24、S-26、S-27、S-29 已修复；原计划已归档到 [../archive/security-and-bugfix-plan.md](../archive/security-and-bugfix-plan.md)。
 
-| 编号 | 本次复核结论 | 依据 |
-| --- | --- | --- |
-| S-05（TCP 分支 LisType） | **已修复** | `cmd/internal/servicecmd/handlers.go:97` 已同时判断 `2` 与 `PROXY_TCP` |
-| S-09（上游 `InsecureSkipVerify` 硬编码） | **已修复** | 提交 `ce14248`；`modules/proxy/tls.go:54-58` 默认校验，支持自定义 CA |
-| S-12（`everyFromRate`） | 已改为 `rate.Limit`，**待复核**边界（>1000 rps、Location 限流 `size=0`） | `modules/safe/limit.go:51-60` |
-| S-15（私钥/配置权限） | **部分存在**：`txn/files.go:97` 仍写 0644；日志文件已由 0666 改为 0644（仍偏宽） | `management/txn/files.go:97`、`infra/logging/logger.go:205` |
-| S-17（listen 失败 Fatal） | **仍存在** | `runtime/listener/listener.go:126,519,543`（见 RT-060） |
-| S-18（变量二次展开） | **已修复** | `core/commands.go:30` 起改为按长度排序的单遍 `strings.Replacer` |
-| S-19（operation ID 穿越） | **已修复** | `management/operation/operation.go` `isValidOperationID` 字符白名单 |
-| S-23（`signal.Notify` 订阅全部信号） | **已修复** | `runtime/server/server.go:73` 只订阅 TERM/QUIT/INT |
-| S-26（缓存原地覆写竞态） | **疑似仍存在** | BASE-003 E2E 失败表现与之吻合 |
-| 其余 S-01~S-04、S-06~S-08、S-10、S-11、S-13、S-14、S-16、S-20~S-22、S-24、S-25、S-27~S-30 | **待复核** | 实施前按原计划“位置”列逐项核对 |
+仍未闭环的 23 个子项（S-01a ~ S-30b）统一在 [security-and-bugfix-followup.md](security-and-bugfix-followup.md) 跟踪。本文中与之重复的条目（CACHE-004、MGT-001、MGT-003、MGT-011、INF-023、CFG-010、CLI-014、DSK-001 等）修复时两处一起勾选。
 
 ---
 
@@ -579,12 +568,12 @@
 
 | 里程碑 | 范围 | 验收 |
 | --- | --- | --- |
-| **M0 止血** | 第 1 节 BASE 全部、DEP-001、RT-001、PRX-001、RT-060、CACHE-001 | Linux/Windows 上 `go test ./...` 全绿；`govulncheck` 无可达漏洞 |
+| **M0 止血** | 第 1 节 BASE 全部、DEP-001、RT-001、PRX-001、CACHE-001 | Linux/Windows 上 `go test ./...` 全绿；`govulncheck` 无可达漏洞 |
 | **M1 安全加固** | 所有 P0/P1 安全项（权限统一 MNT-004、systemd/容器 BLD-030~036、DSK-001、MGT-001、MGT-011、CFG-015）+ 第 13 节“待复核”项清点 | gosec G301/G302/G306 清零或全部有 `#nosec` 理由；安全计划状态更新 |
 | **M2 可靠性** | 日志（INF-020~022）、监听/reload、进程控制（CLI-001/002）、Monitor P1、缓存一致性 | `go test -race ./...` 全绿；新增故障注入测试 |
 | **M3 CI 与质量门禁** | BLD-001~008、QA-001~004、QA-008、DSK-070/071 | CI 矩阵 + lint + race + vuln + 覆盖率上报 |
 | **M4 功能补齐** | FEAT-001~017，每项遵守 AGENT.md 硬规则 6（CLI + 桌面 + 文档） | 功能文档、man、usage.html 已重新生成；桌面端有对应入口与测试 |
-| **M5 性能** | 第 3~6 节所有性能项 + performance-slimming-plan P1~P5 | 基准对比 QPS/P99/allocs 有改善，无行为回归 |
+| **M5 性能** | 第 3~6 节所有性能项 + performance-followup 全部 | 基准对比 QPS/P99/allocs 有改善，无行为回归 |
 | **M6 可维护性** | MNT 全部、超长函数拆分、死代码清理、文档 DOC 全部 | staticcheck 零告警；funlen 门禁开启 |
 
 ## 15. 实施约束（摘自 AGENT.md，必须遵守）
