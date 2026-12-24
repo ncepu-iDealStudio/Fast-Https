@@ -10,6 +10,7 @@ import (
 	"fast-https/config/internal/sitefile"
 	"fast-https/config/internal/tlsconf"
 	"fast-https/config/internal/validate"
+	"fast-https/config/internal/wafconf"
 )
 
 // 配置校验。
@@ -69,6 +70,19 @@ func ReadProxySection(path string) (ProxyConfig, error) { return proxyconf.ReadP
 
 // IsDefaultProxy 报告 proxy 段是否等价于未配置；与写入时的删段判断共用同一逻辑。
 func IsDefaultProxy(c ProxyConfig) bool { return proxyconf.IsDefault(c) }
+
+// waf 段读写。
+func PreviewWAFSection(path string, c *WAFConfig) ([]byte, error) {
+	return wafconf.PreviewWAFSection(path, *c)
+}
+
+func WriteWAFSection(path string, c *WAFConfig) error {
+	return wafconf.WriteWAFSection(path, *c)
+}
+
+func ReadWAFSection(path string) (WAFConfig, error) { return wafconf.ReadWAFSection(path) }
+
+func IsDefaultWAF(c WAFConfig) bool { return wafconf.IsDefault(c) }
 
 // cache 段读写：缓存区在主配置定义，站点用 proxy_cache 引用区名。
 func ReadCacheZones(path string) ([]CacheZone, error) { return cacheconf.ReadCacheZones(path) }

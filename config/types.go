@@ -22,6 +22,7 @@ type (
 	Try             = model.Try
 	Engine          = model.Engine
 	WAFConfig       = model.WAFConfig
+	WAFExclusion    = model.WAFExclusion
 	AcmeConfig      = model.AcmeConfig
 	ACMECA          = model.ACMECA
 	SecurityConfig  = model.SecurityConfig
@@ -125,3 +126,17 @@ var (
 
 // DefaultACMECAs 返回默认 CA 降级链。
 func DefaultACMECAs() []ACMECA { return acme.DefaultACMECAs() }
+
+// WAF 检测器常量与归一化入口。
+const (
+	DefaultWAFBlockThreshold = model.DefaultWAFBlockThreshold
+	DefaultWAFLogThreshold   = model.DefaultWAFLogThreshold
+	MaxWAFThreshold          = model.MaxWAFThreshold
+	MaxWAFMultiplier         = model.MaxWAFMultiplier
+)
+
+func WAFDetectorNames() []string { return model.WAFDetectorNames() }
+
+func NormalizeWAFDetector(raw string) (string, bool) { return model.NormalizeWAFDetector(raw) }
+
+func ValidateWAF(w *WAFConfig) error { return model.ValidateWAF(w) }

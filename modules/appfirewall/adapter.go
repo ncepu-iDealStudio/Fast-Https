@@ -1,22 +1,26 @@
-// adapter.go 把自研解析结果适配成 GuardianWAF 需要的 *http.Request。
+// adapter.go 把自研解析结果适配成 GuardianWAF 需要的 *http.Request，
+// 并提供客户端真实 IP 提取与日志路径脱敏辅助。
 package appfirewall
 
 import (
 	"bytes"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 
+	"fast-https/config"
 	"fast-https/core"
 )
+
+const maxLogPathLen = 256
 
 // toHTTPRequest 从已解析的 core.Event 合成检测专用的 *http.Request。
 //
 // 调用时机在 body 完整缓冲之后（受 MaxBodySize 上限约束），
-// Body 是内存引用，无二次读 socket。合成的 Request 只供检测，
-// 不进入任何响应路径。
-//
+// Body 通过 bytes.NewReader 构造只读视图，零拷贝且绝不修改原始业务请求。
 // 故意不做 URL 解码：原始形态对检测编码绕过更有利。
 func toHTTPRequest(ev *core.Event) *http.Request {
 	req := ev.RR.Req
@@ -24,26 +28,42 @@ func toHTTPRequest(ev *core.Event) *http.Request {
 
 	h := make(http.Header, len(req.Headers))
 	for k, v := range req.Headers {
-		// 键在解析层已 canonical 化，直接赋值避免二次规范化
+		// Cookie 允许按 "; " 拼接，其它头保持规范键名直接赋值避免二次分配。
 		h[k] = []string{v}
 	}
 
-	r := &http.Request{
+	remoteAddr := ""
+	if ev.Conn != nil && ev.Conn.RemoteAddr() != nil {
+		remoteAddr = ev.Conn.RemoteAddr().String()
+	}
+
+	proto := "HTTP/1.1"
+	protoMajor := 1
+	protoMinor := 1
+	if req.H2 || strings.HasPrefix(req.Protocol, "HTTP/2") {
+		proto = "HTTP/2.0"
+		protoMajor = 2
+		protoMinor = 0
+	} else if req.Protocol == "HTTP/1.0" {
+		proto = "HTTP/1.0"
+		protoMinor = 0
+	}
+
+	bodyBytes := req.Body.Bytes()
+
+	return &http.Request{
 		Method:        req.Method,
-		URL:           &url.URL{Path: path, RawQuery: query},
+		URL:           &url.URL{Path: path, RawPath: path, RawQuery: query},
 		Host:          req.GetHost(),
 		Header:        h,
-		Body:          io.NopCloser(bytes.NewReader(req.Body.Bytes())),
-		ContentLength: int64(req.Body.Len()),
-		RemoteAddr:    ev.Conn.RemoteAddr().String(),
+		Body:          io.NopCloser(bytes.NewReader(bodyBytes)),
+		ContentLength: int64(len(bodyBytes)),
+		RemoteAddr:    remoteAddr,
 		RequestURI:    req.Path,
-		Proto:         "HTTP/1.1",
-		ProtoMajor:    1,
+		Proto:         proto,
+		ProtoMajor:    protoMajor,
+		ProtoMinor:    protoMinor,
 	}
-	if req.H2 {
-		r.Proto, r.ProtoMajor = "HTTP/2", 2
-	}
-	return r
 }
 
 // splitRequestURI 把 RequestURI 切成路径与原始 query。
@@ -53,4 +73,118 @@ func splitRequestURI(uri string) (string, string) {
 		return uri[:i], uri[i+1:]
 	}
 	return uri, ""
+}
+
+// sanitizeLogPath 返回适合写入安全日志的路径：
+// 1. 剥离查询字符串，避免记录口令、token、会话凭证等隐私参数；
+// 2. 过滤回车/换行等控制字符，防止日志注入；
+// 3. 限制最大长度，防止超长路径放大日志体积。
+func sanitizeLogPath(uri string) string {
+	p, _ := splitRequestURI(uri)
+	if p == "" {
+		return "/"
+	}
+	var b strings.Builder
+	b.Grow(min(len(p), maxLogPathLen))
+	for i := 0; i < len(p) && b.Len() < maxLogPathLen; i++ {
+		ch := p[i]
+		if ch < 0x20 || ch == 0x7f {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	if len(p) > maxLogPathLen {
+		return b.String() + "..."
+	}
+	return b.String()
+}
+
+// clientIP 提取用于安全日志的客户端 IP（遵循可信代理边界）：
+// 未配置 proxy.trusted_proxies 或直连对端不在可信列表时，严格返回直连 RemoteAddr，
+// 绝不无条件信任客户端可控的 X-Forwarded-For。
+func clientIP(ev *core.Event) string {
+	direct := remoteIP(ev)
+	if direct == "" || ev == nil || ev.RR.Req == nil {
+		return direct
+	}
+	cfg := config.Current()
+	if cfg == nil || len(cfg.Proxy.TrustedProxies) == 0 {
+		return direct
+	}
+	directAddr, err := netip.ParseAddr(direct)
+	if err != nil {
+		return direct
+	}
+	directAddr = directAddr.Unmap()
+	if !ipInTrusted(directAddr, cfg.Proxy.TrustedProxies) {
+		return directAddr.String()
+	}
+	xff := ev.RR.Req.HeaderFold("X-Forwarded-For")
+	if xff == "" {
+		return directAddr.String()
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		cand := strings.TrimSpace(parts[i])
+		addr, err := netip.ParseAddr(cand)
+		if err != nil {
+			continue
+		}
+		addr = addr.Unmap()
+		if !ipInTrusted(addr, cfg.Proxy.TrustedProxies) {
+			return addr.String()
+		}
+	}
+	return directAddr.String()
+}
+
+func ipInTrusted(addr netip.Addr, trusted []string) bool {
+	for _, raw := range trusted {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if pfx, err := netip.ParsePrefix(item); err == nil {
+			if pfx.Contains(addr) {
+				return true
+			}
+			continue
+		}
+		if a, err := netip.ParseAddr(item); err == nil && a.Unmap() == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func remoteIP(ev *core.Event) string {
+	if ev == nil || ev.Conn == nil || ev.Conn.RemoteAddr() == nil {
+		return ""
+	}
+	addr := ev.Conn.RemoteAddr().String()
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if parsed, err := netip.ParseAddr(host); err == nil {
+			return parsed.Unmap().String()
+		}
+		return host
+	}
+	trimmed := strings.Trim(addr, "[]")
+	if parsed, err := netip.ParseAddr(trimmed); err == nil {
+		return parsed.Unmap().String()
+	}
+	return trimmed
+}
+
+func reqProto(ev *core.Event) string {
+	if ev == nil || ev.RR.Req == nil {
+		return ""
+	}
+	if ev.RR.Req.H2 || strings.HasPrefix(ev.RR.Req.Protocol, "HTTP/2") {
+		return "HTTP/2"
+	}
+	if ev.RR.Req.Protocol != "" {
+		return ev.RR.Req.Protocol
+	}
+	return "HTTP/1.1"
 }
