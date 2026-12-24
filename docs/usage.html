@@ -258,7 +258,7 @@ fast-https site delete blog --yes</code></pre>
 <tr><td><code>pid</code></td><td>pid 文件路径，<code>status</code> / <code>stop</code> 依赖它</td></tr>
 <tr><td><code>log_root</code></td><td>日志目录，默认 <code>./logs</code></td></tr>
 <tr><td><code>engine</code></td><td>预留的主从注册字段，当前不参与运行逻辑</td></tr>
-<tr><td><code>waf</code></td><td>全局应用防火墙：`{&#34;mode&#34;: &#34;enforce&#34; \</td><td>&#34;monitor&#34; \</td><td>&#34;disabled&#34;}`</td></tr>
+<tr><td><code>waf</code></td><td>全局应用防火墙：支持 <code>mode</code>（<code>enforce</code> / <code>monitor</code> / <code>disabled</code>）、<code>block_threshold</code>、<code>log_threshold</code>、<code>detectors</code>（13 类检测器）、<code>multipliers</code> 与路径 <code>exclusions</code>；可用 <code>config waf</code> 或桌面端设置页管理</td></tr>
 <tr><td><code>http</code></td><td>HTTP 服务主体，见下</td></tr>
 <tr><td><code>acme</code></td><td>ACME 自动签发与续期，见 7.1。缺省即关闭，行为与老版本一致</td></tr>
 <tr><td><code>security</code></td><td>Host 校验与安全响应头，见 5.5。缺省只加 <code>X-Content-Type-Options: nosniff</code></td></tr>
@@ -604,6 +604,7 @@ fast-https config tls --cert= --key=   # 清除，回到默认回落行为</code
 <tr><td><code>config show</code></td><td>显示磁盘上的主配置与 <code>http.include</code> 站点，口令、令牌等敏感值一律脱敏；<code>--section</code> 可选 <code>http</code>、<code>acme</code>、<code>security</code>、<code>tls</code>、<code>proxy</code>、<code>waf</code>、<code>sites</code></td></tr>
 <tr><td><code>config tls</code></td><td>写入顶层 <code>tls.default_certificate</code>（<code>--cert</code> 与 <code>--key</code> 必须成对，文件必须存在）；只重写 <code>tls</code> 段、保留注释；两个参数传空清除；<code>--dry-run</code> 只打印；<code>config tls show</code> 查看</td></tr>
 <tr><td><code>config proxy</code></td><td>写入顶层 <code>proxy</code> 段（<code>--trusted-proxies</code>、<code>--max-hops</code>、<code>--preserve-host</code>）；只重写 <code>proxy</code> 段、保留注释；全部传默认值删除该段；<code>--dry-run</code> 只打印；<code>config proxy show</code> 查看</td></tr>
+<tr><td><code>config waf</code></td><td>写入顶层 <code>waf</code> 段（<code>--mode</code>、<code>--block-threshold</code>、<code>--log-threshold</code>、<code>--detectors</code>、<code>--clear</code>）；只重写 <code>waf</code> 段、保留注释；<code>--dry-run</code> 只打印；<code>config waf show</code> 查看</td></tr>
 <tr><td><code>config validate</code></td><td>校验当前配置，或用 <code>--candidate</code> 校验一棵候选目录（<code>fast-https.json</code> + <code>conf.d</code>）；只校验，不应用；失败退出码 5；路径含 <code>..</code> 或符号链接逃出目录时退出码 2</td></tr>
 <tr><td><code>config versions</code></td><td>列出状态目录里的配置快照。版本号是 <code>vYYYY.MM.DD.N</code>（如 <code>v2026.11.18.1</code>，同一天递增），<code>active</code> 由当前磁盘配置树哈希决定，都不匹配则 <code>drift:true</code>。快照包含主配置、<code>conf.d</code> 与服务证书/私钥（不含 ACME 存储目录）；版本永久保留</td></tr>
 <tr><td><code>config versions delete &lt;版本&gt;</code></td><td>手动删除一个历史版本快照；当前 active 版本不能删，operation 记录保留。<code>--dry-run</code> 只校验并显示会删除的版本。脚本/非终端中必须 <code>--yes</code>，终端中会询问 <code>y/N</code></td></tr>
