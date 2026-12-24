@@ -185,6 +185,12 @@ func CloneLiveTree(liveMain string) (string, error) {
 		_ = os.RemoveAll(dst)
 		return "", err
 	}
+	// 使用与线上相同的 MIME 表验证站点，避免把未变动的文件误报成删除。
+	mime := filepath.Join(filepath.Dir(abs), "mime.json")
+	if err := copyFile(mime, filepath.Join(dst, "mime.json")); err != nil && !os.IsNotExist(err) {
+		_ = os.RemoveAll(dst)
+		return "", err
+	}
 	dirs, err := config.SiteDirsFromFile(abs)
 	if err != nil {
 		_ = os.RemoveAll(dst)

@@ -275,7 +275,7 @@ export const zhCN: Record<string, string> = {
   'dialog.site.proxyHint': '后端服务的地址，协议在这里选',
   'dialog.site.proxySchemeAria': '反代协议',
   'dialog.site.proxyHostAria': '反代主机',
-  'dialog.site.proxyNote': 'proxy_pass：也可以直接粘贴完整地址（http:// 或 https:// 开头），协议会跟着识别',
+  'dialog.site.proxyNote': '可粘贴完整地址。多个上游用空格分隔，例如 http://a:80 http://b:80',
   'dialog.site.readonly': '只读信息',
   'dialog.site.raw': '原始 server 块（JSON）',
   'dialog.site.hint': '多个域名共享同一组设置；用 IP、localhost 或别名访问时，默认的 <span class="mono">security.host_check=off</span> 会回落到该端口的站点。证书、首页与文件名由配置事务自动处理（HTTPS 站点证书默认 <span class="mono">./cert/&lt;域名&gt;.pem</span>，文件名即主域名）。',

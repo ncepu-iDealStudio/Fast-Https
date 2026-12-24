@@ -66,6 +66,7 @@ type Request struct {
 var http_method = []string{
 	"GET",
 	"POST",
+	"PATCH",
 	"PUT",
 	"DELETE",
 	"HEAD",

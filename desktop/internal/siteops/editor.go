@@ -65,10 +65,10 @@ func parseSiteInput(in SiteInput) (parsedSite, error) {
 		if p.pass == "" {
 			return p, fmt.Errorf("反向代理需要填写 proxy_pass")
 		}
-		u, err := url.Parse(p.pass)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return p, fmt.Errorf("proxy_pass 必须是 http:// 或 https:// 开头的完整地址")
+		if err := validateProxyPeers(p.pass); err != nil {
+			return p, err
 		}
+		p.pass = strings.Join(strings.Fields(p.pass), " ")
 	}
 	for _, raw := range strings.FieldsFunc(in.Listen, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
 		raw = strings.TrimSpace(raw)
@@ -140,7 +140,7 @@ func planAdd(in SiteInput) ([][]string, error) {
 		add = append(add, "--listen", l)
 	}
 	if p.typ == "proxy" {
-		add = append(add, "--proxy-pass", p.pass)
+		add = append(add, "--proxy-pass", proxyArgument(p.pass))
 	} else {
 		add = append(add, "--root", p.root)
 	}
@@ -335,7 +335,7 @@ func ReadSiteDetail(dir, id string) (SiteDetail, error) {
 		d.Type = cli.Str(loc, "type")
 		// 站点根统一用绝对路径展示：默认配置里的 ./httpdoc/root 看不出基准。
 		d.Root = pathutil.Resolve(dir, cli.Str(loc, "root"))
-		d.ProxyPass = cli.Str(loc, "proxy_pass")
+		d.ProxyPass = proxyText(loc)
 		d.Index = strings.Join(cli.Strs(loc, "index"), " ")
 		fillAdvanced(&d, loc)
 		break
@@ -357,7 +357,7 @@ func ReadSiteDetail(dir, id string) (SiteDetail, error) {
 			URL:       u,
 			Type:      cli.Str(loc, "type"),
 			Root:      pathutil.Resolve(dir, cli.Str(loc, "root")),
-			ProxyPass: cli.Str(loc, "proxy_pass"),
+			ProxyPass: proxyText(loc),
 		})
 	}
 	if d.Type == "" {
@@ -421,7 +421,7 @@ func planUpdate(id string, cur SiteDetail, in SiteInput) ([]string, error) {
 	}
 	if p.typ == "proxy" {
 		if p.typ != cur.Type || p.pass != cur.ProxyPass {
-			args = append(args, "--proxy-pass", p.pass)
+			args = append(args, "--proxy-pass", proxyArgument(p.pass))
 			changed = true
 		}
 	} else if p.typ != cur.Type || p.root != cur.Root {
@@ -737,7 +737,7 @@ func locationSetArgs(id string, extras []model.SiteLocation) ([]string, error) {
 	for _, loc := range extras {
 		value, err := json.Marshal(cliLocation{
 			URL: strings.TrimSpace(loc.URL), Type: strings.TrimSpace(loc.Type),
-			Root: strings.TrimSpace(loc.Root), ProxyPass: strings.TrimSpace(loc.ProxyPass),
+			Root: strings.TrimSpace(loc.Root), ProxyPass: proxyArgument(strings.TrimSpace(loc.ProxyPass)),
 		})
 		if err != nil {
 			return nil, err
@@ -765,8 +765,8 @@ func validateExtraLocations(extras []model.SiteLocation) error {
 		switch strings.TrimSpace(loc.Type) {
 		case "proxy":
 			p := strings.TrimSpace(loc.ProxyPass)
-			if !strings.HasPrefix(p, "http://") && !strings.HasPrefix(p, "https://") {
-				return fmt.Errorf("路径代理 %s 的上游必须以 http:// 或 https:// 开头", u)
+			if err := validateProxyPeers(p); err != nil {
+				return fmt.Errorf("路径代理 %s: %w", u, err)
 			}
 		case "local", "":
 			if strings.TrimSpace(loc.Root) == "" {
@@ -865,4 +865,39 @@ func prettyJSON(v any) string {
 		return ""
 	}
 	return string(b)
+}
+
+func proxyArgument(pass string) string {
+	peers := strings.Fields(pass)
+	if len(peers) < 2 {
+		return pass
+	}
+	raw, _ := json.Marshal(peers)
+	return string(raw)
+}
+
+func proxyText(loc map[string]any) string {
+	if peers := cli.Strs(loc, "proxy_pass"); len(peers) > 0 {
+		return strings.Join(peers, " ")
+	}
+	return cli.Str(loc, "proxy_pass")
+}
+
+func validateProxyPeers(pass string) error {
+	peers := strings.Fields(pass)
+	if len(peers) == 0 {
+		return fmt.Errorf("反向代理需要填写 proxy_pass")
+	}
+	var scheme, path string
+	for i, peer := range peers {
+		u, err := url.Parse(peer)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return fmt.Errorf("proxy_pass 必须是以空格分隔的完整 HTTP 或 HTTPS 地址")
+		}
+		if i > 0 && (u.Scheme != scheme || u.EscapedPath() != path) {
+			return fmt.Errorf("同一组上游的协议和 URI 路径必须相同")
+		}
+		scheme, path = u.Scheme, u.EscapedPath()
+	}
+	return nil
 }

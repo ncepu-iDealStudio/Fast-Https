@@ -59,6 +59,22 @@ func validateLocationPattern(url string) error {
 	return nil
 }
 
+// validProxyPass 接受单地址或地址数组。协议一致性与 TLS 选项由完整配置校验检查。
+func validProxyPass(pass string) bool {
+	peers := []string{pass}
+	if strings.HasPrefix(pass, "[") {
+		if err := json.Unmarshal([]byte(pass), &peers); err != nil || len(peers) == 0 {
+			return false
+		}
+	}
+	for _, peer := range peers {
+		if !strings.HasPrefix(peer, "http://") && !strings.HasPrefix(peer, "https://") {
+			return false
+		}
+	}
+	return true
+}
+
 // buildLocation 校验类型与目标，返回可写入的 location。
 func buildLocation(in LocationInput) (config.SiteLocation, error) {
 	url, err := normalizeLocationURL(in.URL)
@@ -74,7 +90,7 @@ func buildLocation(in LocationInput) (config.SiteLocation, error) {
 		if pass == "" {
 			return config.SiteLocation{}, fmt.Errorf("%w: --proxy-pass is required for proxy locations", ErrUsage)
 		}
-		if !strings.HasPrefix(pass, "http://") && !strings.HasPrefix(pass, "https://") {
+		if !validProxyPass(pass) {
 			return config.SiteLocation{}, fmt.Errorf("%w: --proxy-pass must start with http:// or https://", ErrUsage)
 		}
 		return config.SiteLocation{URL: url, Type: "proxy", ProxyPass: pass}, nil
@@ -145,7 +161,7 @@ func UpdateLocation(dirs []string, liveMain string, in LocationUpdateInput) (str
 				if pass == "" {
 					return fmt.Errorf("%w: --proxy-pass must not be empty", ErrUsage)
 				}
-				if !strings.HasPrefix(pass, "http://") && !strings.HasPrefix(pass, "https://") {
+				if !validProxyPass(pass) {
 					return fmt.Errorf("%w: --proxy-pass must start with http:// or https://", ErrUsage)
 				}
 				loc.ProxyPass = pass
@@ -346,7 +362,12 @@ func locationBasicEdits(idx int, old, next config.SiteLocation) []jsonc.Edit {
 	}
 	if next.Type == "proxy" {
 		if oldType != "proxy" || strings.TrimSpace(old.ProxyPass) != next.ProxyPass {
-			edits = append(edits, locationMemberEdit(base, "proxy_pass", next.ProxyPass))
+			var pass any = next.ProxyPass
+			if strings.HasPrefix(next.ProxyPass, "[") {
+				// buildLocation 已校验数组，保留原生 JSON 类型。
+				pass = json.RawMessage(next.ProxyPass)
+			}
+			edits = append(edits, locationMemberEdit(base, "proxy_pass", pass))
 		}
 		if strings.TrimSpace(old.Root) != "" {
 			edits = append(edits, locationMemberDelete(base, "root"))

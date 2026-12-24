@@ -54,9 +54,15 @@ func TestProxyCacheZoneE2E(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 
+	// 同时设置 no-cache 和 no-store 时仍然回源，但不能覆盖 hit-2。
+	if body := cacheZoneRequest(t, base+"/page", "no-cache, No-Store", http.MethodGet); body != "hit-3" {
+		t.Fatalf("no-store response = %q, want hit-3", body)
+	}
+	time.Sleep(300 * time.Millisecond)
+
 	// POST 不参与缓存：再次回源。
-	if body := cacheZoneRequest(t, base+"/page", "", http.MethodPost); body != "hit-3" {
-		t.Fatalf("POST response = %q, want hit-3", body)
+	if body := cacheZoneRequest(t, base+"/page", "", http.MethodPost); body != "hit-4" {
+		t.Fatalf("POST response = %q, want hit-4", body)
 	}
 
 	// 重启进程后按缓存区目录恢复索引：命中上一次写入的 hit-2，不再回源。
@@ -74,8 +80,8 @@ func TestProxyCacheZoneE2E(t *testing.T) {
 	if body := cacheZoneRequest(t, base+"/page", "", http.MethodGet); body != "hit-2" {
 		t.Fatalf("after restart response = %q, want hit-2 (recovered from cache dir)", body)
 	}
-	if got := up.hits.Load(); got != 3 {
-		t.Fatalf("upstream hits after restart = %d, want 3 (no new upstream request)", got)
+	if got := up.hits.Load(); got != 4 {
+		t.Fatalf("upstream hits after restart = %d, want 4 (no new upstream request)", got)
 	}
 }
 

@@ -2,10 +2,12 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fast-https/config"
 	"fast-https/core"
+	"io"
 	"strconv"
 	"time"
 
@@ -14,7 +16,6 @@ import (
 	"fast-https/runtime/listener"
 	"fast-https/runtime/request"
 	"fast-https/runtime/response"
-	"io"
 	"net"
 	"strings"
 )
@@ -91,7 +92,7 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 
 	if err != nil {
 		logging.ConsoleLog.Debug().Msgf("proxy event: can't connect to upstream server %s", err.Error())
-		noteDialFail()
+		noteDialFail(addr)
 		return nil, ProxyErrorDialUpstream // no server
 	}
 	p.ProxyConn = conn
@@ -103,7 +104,7 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 		if err != nil {
 			logging.ConsoleLog.Debug().Msgf("proxy event: invalid upstream tls config for %s: %s", p.ProxyAddr, err.Error())
 			_ = conn.Close()
-			noteDialFail()
+			noteDialFail(addr)
 			return nil, ProxyErrorDialUpstream
 		}
 		tlsConn := tls.Client(conn, tlsCfg)
@@ -111,7 +112,7 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 		if err := tlsConn.Handshake(); err != nil {
 			logging.ConsoleLog.Debug().Msgf("proxy event: upstream tls handshake failed for %s: %s", p.ProxyAddr, err.Error())
 			_ = conn.Close()
-			noteDialFail()
+			noteDialFail(addr)
 			return nil, ProxyErrorDialUpstream
 		}
 		p.ProxyTlsConn = tlsConn
@@ -191,12 +192,12 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 			return nil, derr
 		}
 		fresh.ev = ev
-		fresh.ProxyNeedCache = cfg.ProxyCache != ""
 		return fresh, nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	p.ProxyNeedCache = cfg.ProxyCache != ""
 	if p.reused {
 		// 新的请求周期，刷新上游整体截止时间
 		p.ProxyConn.SetDeadline(time.Now().Add(config.Current().Proxy.UpstreamTimeoutDuration()))
@@ -359,7 +360,7 @@ func (p *Proxy) sendToUpstreamServer(req_data []byte) error {
 			if ok && neterr.Timeout() {
 				logging.ConsoleLog.Debug().Msg("send to upstream server time out")
 				err = ProxyErrorSendToUpstreamTimeout
-				noteSendTimeout()
+				noteSendTimeout(p.ProxyAddr)
 			} else {
 				// 非 net.Error 的写错误（io.ErrClosedPipe、TLS 包装错误等）
 				// 也必须按普通错误处理：此前这里走 Fatal（os.Exit），一条
@@ -387,7 +388,8 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	//logging.ConsoleLog.Debug().Msgf("\n\n" + string(req_data) + "\n\n")
 	if err := p.sendToUpstreamServer(req_data); err != nil {
 		// 复用的空闲连接可能已被上游悄悄关闭：换新连接重试一次
-		if !p.reused || err == ProxyErrorSendToUpstreamTimeout {
+		method, _, _ := bytes.Cut(req_data, []byte(" "))
+		if !p.reused || !canReplay(string(method)) || err == ProxyErrorSendToUpstreamTimeout {
 			return 0, err
 		}
 		p.Close()
@@ -418,6 +420,9 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 
 	headCode := p.ChangeHeader(ev.RR.Req.IsKeepalive(), resData, &ev.RR)
 	status, _ := strconv.Atoi(headCode)
+	// 这里只说明响应已经读完。HTTP 500 也算网络成功，不在这里改健康判断。
+	noteHTTPResponse(p.ProxyAddr, status)
+
 	return status, nil
 }
 
@@ -475,13 +480,17 @@ func proxyErrorResponse(err error) *response.Response {
 	return response.DefaultServerError()
 }
 
-func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.Event) {
+// proxyNoCache 仅在尚未向客户端写响应且可以换节点重试时返回 true。
+func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.Event, retry bool) bool {
 
 	status, err := p.getDataFromServer(ev, req_data)
 
 	if err != nil {
 		// 上游连接状态未知，一律关闭不回收
 		p.Close()
+		if retry && (err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout || err == ProxyErrorDialUpstream) {
+			return true
+		}
 		if err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout {
 			ev.Close()
 			ev.Reuse = false
@@ -489,7 +498,7 @@ func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.
 			ev.RR.Res = proxyErrorResponse(err)
 			ev.WriteResponseClose(nil)
 		}
-		return
+		return false
 	}
 	compressResponse(cfg, ev)
 	logProxyAccess(ev, status, len(ev.RR.Res.Body))
@@ -509,6 +518,7 @@ func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.
 	if ev.Upgrade != "websocket" {
 		releaseProxy(p)
 	}
+	return false
 }
 
 /*
@@ -516,45 +526,59 @@ func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.
  ****** Interfaces are as follows ****
  *************************************
  */
+// 连接建立失败尚未发送请求。发送开始后仅允许重放幂等方法。
+func canReplay(method string) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE":
+		return true
+	}
+	return false
+}
+
 func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
-	req_data := ev.RR.Req.ByteRow()
-	// proxy_pass 带 URI 时按 nginx 语义替换 location 前缀；日志与缓存键仍用原始路径。
-	if cfg != nil && cfg.ProxyPassPath != "" {
-		req_data = ev.RR.Req.ByteRowTo(upstreamTarget(ev.RR.Req.Path, ev.RR.PathLocation, cfg.ProxyPassPath))
-	}
-
-	// if len(req_data) > 8192 {
-	// 	fmt.Println(string(req_data[:8192]))
-
-	// } else {
-	// 	fmt.Println(string(req_data[:]))
-	// }
-	proxy, err := getProxy(ev, &ev.RR, cfg)
-	if err != nil { // one type error `ProxyErrorDialUpstream`
-		// 这条 500 之前完全静默：上游没起来、DNS 不通、连接池耗尽时只能靠猜。
-		upstream, path := "", ""
-		if cfg != nil {
-			upstream = cfg.ProxyAddr
+	peers := rotatePeers(activePeers(cfg))
+	for i, addr := range peers {
+		one := *cfg
+		one.ProxyAddr = addr
+		one.ProxyPeers = nil
+		proxy, err := getProxy(ev, &ev.RR, &one)
+		if err != nil {
+			logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v", addr, ev.RR.Req.Path, err)
+			continue
 		}
-		if ev.RR.Req != nil {
-			path = ev.RR.Req.Path
+		req := peerRequest(&one, ev)
+		if proxy.ProxyNeedCache {
+			zone, _ := config.Current().CacheZoneByName(one.ProxyCache)
+			proxy.proxyNeedCache(&one, NewProxyCache(zone), req, ev)
+			return
 		}
-		logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v",
-			upstream, path, err)
-		ev.RR.Res = DialFailureResponse(cfg)
-		ev.WriteResponseClose(nil)
-		return
+		retry := i+1 < len(peers) && ev.Upgrade == "" && canReplay(ev.RR.Req.Method)
+		if !proxy.proxyNoCache(&one, req, ev, retry) {
+			return
+		}
 	}
+	ev.RR.Res = DialFailureResponse(cfg)
+	ev.WriteResponseClose(nil)
+}
 
-	if proxy.ProxyNeedCache {
-		// 站点只存缓存区名，目录与有效期来自主配置；配置校验保证名字存在，
-		// 这里取不到时用零值区，CacheKey 返回空串即退化为不缓存。
-		zone, _ := config.Current().CacheZoneByName(cfg.ProxyCache)
-		proxyCache := NewProxyCache(zone)
-		proxy.proxyNeedCache(cfg, proxyCache, req_data, ev)
-	} else {
-		proxy.proxyNoCache(cfg, req_data, ev)
+// peerRequest 按本次选中的节点构造请求，保留显式 Host 覆盖及原始缓存路径。
+func peerRequest(cfg *listener.ListenCfg, ev *core.Event) []byte {
+	if !cfg.PreserveHost {
+		explicitHost := false
+		for _, item := range cfg.ProxySetHeader {
+			if strings.EqualFold(item.HeaderKey, "Host") {
+				explicitHost = true
+				break
+			}
+		}
+		if !explicitHost {
+			ev.RR.Req.SetHeader("Host", upstreamHost(cfg.ProxyAddr), cfg)
+		}
 	}
+	if cfg.ProxyPassPath != "" {
+		return ev.RR.Req.ByteRowTo(upstreamTarget(ev.RR.Req.Path, ev.RR.PathLocation, cfg.ProxyPassPath))
+	}
+	return ev.RR.Req.ByteRow()
 }
 
 func DialFailureResponse(cfg *listener.ListenCfg) *response.Response {

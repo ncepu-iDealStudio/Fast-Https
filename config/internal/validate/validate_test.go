@@ -377,7 +377,7 @@ func TestValidateZipOptions(t *testing.T) {
 func TestValidateLocationPattern(t *testing.T) {
 	server := schema.Server{
 		Listen: schema.FlexList{"80"}, ServerName: "a.example",
-		Locations: []schema.Path{{URL: "/api(", Type: "proxy", ProxyPass: "http://127.0.0.1:9000"}},
+		Locations: []schema.Path{{URL: "/api(", Type: "proxy", ProxyPass: schema.ProxyPassList{"http://127.0.0.1:9000"}}},
 	}
 	err := validateServer(&server, ".", ".", "site", false)
 	if err == nil || !strings.Contains(err.Error(), "not a valid pattern") {
@@ -899,6 +899,30 @@ func TestValidateDefaultCertificate(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want containing %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestProxyPeerValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		peers schema.ProxyPassList
+		want  string
+	}{
+		{"HTTPS with shared URI", schema.ProxyPassList{"https://a/v1/", "https://b/v1/"}, ""},
+		{"mixed schemes", schema.ProxyPassList{"https://a", "http://b"}, "mixes http and https"},
+		{"different paths", schema.ProxyPassList{"https://a/v1/", "https://b/v2/"}, "same URI path"},
+		{"empty peer", schema.ProxyPassList{"https://a", ""}, "is empty"},
+		{"TLS over HTTP", schema.ProxyPassList{"http://a", "http://b"}, "proxy_ssl"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := schema.Server{Listen: schema.FlexList{"80"}, ServerName: "a.example", Locations: []schema.Path{{
+				URL: "/api", Type: "proxy", ProxyPass: tc.peers, ProxySSL: model.ProxySSL{ServerName: "upstream.example"},
+			}}}
+			err := validateServer(&server, ".", ".", "site", false)
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}

@@ -10,15 +10,19 @@
 | --- | --- | --- |
 | `collect_error` | 采集失败且失败类别变化（HTTP 非 200、JSON 不合 schema、`schema_version` 不认识） | warning |
 | `unreachable` | 连续 3 次采集失败 | error |
-| `recovered` | 写过 `unreachable` 之后第一次采集成功 | info |
+| `recovered` | 不可达后同一实例连续两次报告 running，启用静态探针时两次业务检查也必须成功 | info |
 | `restarted` | 快照里的 `server.pid` 或 `server.started_at` 变化 | warning |
 | `5xx_ratio` | 最近 1 分钟的 5xx 增量 ÷ 请求增量超过阈值，且请求增量不少于下限 | warning |
 | `port_probe`（可关） | `/runtime` 正常，但快照里的业务端口连不上 | warning |
 | `stuck_suspected`（可关） | `requests.active` 长时间不降且 `requests.total` 不再增长 | info（只提示） |
+| `certificate_expiring` | `cert_files` 里某张证书剩余天数低于 `cert_warn_days`（默认 30） | warning |
+| `certificate_read_error` | `cert_files` 里的文件打不开或不是证书 PEM | warning |
 
 同一条规则触发后进入冷却（默认 5 分钟），冷却期内不重复写。`recovered` 与 `restarted` 是状态跳变，每次跳变都记一条，不受冷却影响。
 
 Monitor 不进 Server 的请求路径，也不被 `fast-https start` 启动。停掉它，业务端口与 `/runtime` 都不受影响。
+
+Monitor 将当前采样写入 `latest.json`。在连续且属于同一实例的两次成功快照之间，对累计请求、响应、字节和耗时桶分别求差。`rates.latency` 使用窗口内累计桶的最近秩计算分位数上界。桶边界变化、计数倒退、相邻桶增量不单调、总数与 `+Inf` 不一致或没有新增样本时省略窗口延迟，保留仍可计算的流量指标。处理耗时来自 Server 的 `EventHandler`，不覆盖完整客户端往返时间。详见 [Agent 指标口径](22-ai-agent.md)。
 
 `/runtime` 连不上时，Monitor 还会读 PID 文件（默认 `fast-https.pid`，与组合根的 `WritePid` 同格式）区分三种状态，写进 `status.json` 的 `last_error` 与事件文案：
 
@@ -54,17 +58,27 @@ go run ./monitor -config .\config\monitor.json
   "five_xx_ratio": 0.05,
   "five_xx_min_requests": 20,
   "port_probe": true,
-  "stuck_hint": true
+  "service_intent": "unknown",
+  "health_port": 0,
+  "stuck_hint": true,
+  "cert_files": [],
+  "cert_warn_days": 30
 }
 ```
 
 优先级：配置文件 > 环境变量 `FASTHTTPS_MONITOR_DIR` > 默认值。字段缺失或写成空值等于「没设置」，回落默认值。`timeout` 不得大于 `interval`；`cooldown` 省略或写 `0` 时用默认的 5 分钟。
 
+`service_intent` 表示运维人员声明的服务意图，可选 `unknown`（默认）、`running`、`maintenance`、`stopped`。计划停机前在 Monitor 配置中声明 `maintenance` 或 `stopped`，重启 Monitor 使设置生效。维护结束后改回 `running` 或 `unknown` 并重启 Monitor，仍然失联时会重新确认故障。配置不执行启停，手动停止服务不会自动改写配置。
+
+`health_port` 默认为 0，关闭静态探测。可填写独立的本机 HTTP 业务端口，须区别于快照端口、9088 和 9089。提前部署静态文件 `/fast-https-health.txt`，确保 `http://127.0.0.1:<端口>/fast-https-health.txt` 返回 200 和正文 `fast-https-ok`，不要转发到上游。探针不使用代理、不跟随重定向，响应最多 64 字节，超时取 300 毫秒和采集超时的较小值。它只在采集失败及恢复确认时发送 GET，这些请求会计入业务统计。错误页面和内容不符会提示检查探针配置。
+
 `port_probe` 与 `stuck_hint` **默认开启**：前者发现「接口活着但业务端口不通」，后者是 info 级别的提示。嫌噪声多就在配置里显式写 `false` 关掉——只写 `false` 能覆盖默认值，不会回落成开。
+
+`cert_files` 默认是空列表，空列表不检查证书，也不读 `fast-https.json`。写了路径之后，剩余整天数低于 `cert_warn_days`（默认 30，与 `cert list` 的提醒天数相同）就写 `certificate_expiring`。消息里只有文件名和 `days_left`，没有 PEM 正文，也没有目录。同一文件、同一到期时刻在 `cooldown` 内只写一次。文件打不开或解析失败写 `certificate_read_error`，同样不带路径和文件内容。
 
 ## 规则口径
 
-- **不可达 / 恢复**：连续 3 次采集失败写 `unreachable`；之后第一次成功写 `recovered`。失败类别变化时先写 `collect_error`，不必等三次。采集一断，5xx 统计窗口跟着作废，恢复后不拿断档前的样本算增量。
+- **不可达和恢复**　首次采集失败创建故障编号，连续 3 次失败确认不可达。恢复要求同一实例连续两次正常，中间再次失败、实例变化、时间回退或采样间隔超过 3 个周期时重新计数。首次成功期间 `status.json` 仍保留未恢复的故障。恢复前启用了静态探针时，探针也要连续通过。失败时重置 5xx 统计窗口。
 - **5xx 升高**：取最近 1 分钟内最早样本与本条样本的增量，`Δ5xx / Δ请求` 超过 `five_xx_ratio` 且 `Δ请求 ≥ five_xx_min_requests` 才告警。请求增量不足时不告警，避免除以一个很小的数。
 - **进程重启**：`server.pid` 或 `server.started_at` 变化即记 `restarted`。计数回落不算负流量，窗口直接换新基线。
 - **业务端口探测**（可关）：对快照 `listeners` 里的端口做本机 TCP 探测，`0.0.0.0` / 空主机按 `127.0.0.1` 处理，解析不出的端口跳过。只在端口从通变不通时写一条，端口表里不再存在的地址清掉状态。并发探测，单次超时 300ms。
@@ -137,7 +151,7 @@ Windows 与容器下由使用者自行托管；容器里 Monitor 与 Server 必�
 
 ## 已知限制
 
-- 不做耗时升高、内存增长这类窗口规则：内存、打开文件数与 CPU 不读，Server 侧也不采集。
+- 已采集 Server 进程内存（Windows 工作集、Linux VmRSS）并计算窗口延迟。Monitor 尚未持续采集 CPU、系统可用内存、磁盘空间和打开文件数。资源采集的后续安排见[任务 7](../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-7-资源监控与历史指标)。
 - 不发邮件、不调 Webhook、不自动重试、不自动修复，只写本地文件。
 - 端口探测只拨本机回环，不覆盖「跨机器访问不通」这类故障；被防火墙丢弃的连接会等到 300ms 超时才判失败。
 - 不区分「reload 后新增端口被占用导致进程退出」这种重启原因，一律按 `restarted` 记录。

@@ -6,12 +6,19 @@
 set -e
 
 if command -v systemctl >/dev/null 2>&1; then
+    if ! id -u fast-https-agent >/dev/null 2>&1; then
+        if command -v systemd-sysusers >/dev/null 2>&1; then
+            echo 'u fast-https-agent - "Fast-Https Agent" /nonexistent' | systemd-sysusers -
+        elif command -v useradd >/dev/null 2>&1; then
+            useradd --system --no-create-home --home-dir /nonexistent --shell /sbin/nologin fast-https-agent
+        fi
+    fi
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 
 # FHS 布局下的可写目录。systemd 的 LogsDirectory/RuntimeDirectory 会建，
 # 但 Alpine 没有 systemd，手工启动（非单元托管）时也得先存在，否则写日志失败。
-mkdir -p /etc/fast-https/cert/acme /etc/fast-https/conf.d /var/log/fast-https /run/fast-https /var/lib/fast-https
+mkdir -p /etc/fast-https/cert/acme /etc/fast-https/conf.d /var/log/fast-https /run/fast-https /var/lib/fast-https /var/lib/fast-https/agent
 chmod 0700 /etc/fast-https/cert /etc/fast-https/cert/acme /var/lib/fast-https 2>/dev/null || true
 
 # 早期版本的包把所有运行资源放在 /usr/share/fast-https/ 下。

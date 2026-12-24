@@ -26,10 +26,11 @@ Invoke-RestMethod http://127.0.0.1:9088/runtime | ConvertTo-Json -Depth 5
 
 - 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。快照不持 `Server.mu`，也不读无锁的 `Server.Listens`。
 - `listeners[].in_flight_requests` 由组合根注册的实时来源填充（`metrics.SetListenerInFlightSource`）：来源读取监听器快照与每个端口的原子计数，`metrics` 不反向 import `runtime/listener`。
-- HTTP 出口在组合根 `cmd/runtime_endpoint.go`。`StartHandler` 在写 PID 之后、`InitSystem` 之前启动监听；`RegisterServices` 把关闭挂到 `core.Services.AfterStop`，并把 `modules/proxy` 的上游计数挂为 `upstream` 分段。
+- 状态码按最终写出的响应行归入 2xx/3xx/4xx/5xx。502 与 504 在进入 `responses_5xx_total` 的同时分别计入 `responses_502_total`、`responses_504_total`。500、503 和其他 5xx 只进合计。`schema_version` 仍是 `"1"`。
+- HTTP 出口在组合根 `cmd/internal/servicecmd/runtime_endpoint.go`。`StartHandler` 在写 PID 之后、`InitSystem` 之前启动监听；`RegisterServices` 把关闭挂到 `core.Services.AfterStop`，并把 `modules/proxy` 的上游计数挂为 `upstream` 分段。
 - 分段注册：`metrics.RegisterSection` 供组合根挂入功能包数据，`runtime` 不 import `modules`。
 - `request_duration` 口径是进入 `EventHandler` 到返回，不含读请求头；HTTP/2 在 `EventHandler` 返回后才写响应的那部分不在内。桶为累积 `le`（1/5/10/25/50/100/250/500/1000/5000 ms 与 `+Inf`）。
-- 上游失败只在错误产生处计数：`dialUpstream` 的拨号失败、`sendToUpstreamServer` 的写超时、`proxy_read.go` 两处读超时。websocket 的 `CircleData` 类型转换失败不算拨号失败。
+- 上游失败只在错误产生处计数：`dialUpstream` 的拨号失败、`sendToUpstreamServer` 的写超时、`proxy_read.go` 两处读超时。四个总和保留，同时按 `host:port` 写入 `upstreams`，最多 64 个地址；再多的失败只进总和。地址去掉协议、路径和用户信息。websocket 的 `CircleData` 类型转换失败不算拨号失败。
 - `requests.total` 只含进入 `EventHandler` 的请求；解析失败与被拒绝连接单独计，不进入 `responses_*_total`。TCP / WebSocket 会话计入 `connections.active`，升级握手那一次请求计入 `requests.total`。
 
 ## 测试

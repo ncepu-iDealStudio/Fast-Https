@@ -1,0 +1,30 @@
+[Unit]
+Description=Fast-Https agent
+Documentation=https://gitee.com/ncepu-bj/fast-https
+After=network-online.target
+Wants=network-online.target
+# Server 没起来时 Agent 仍要能记下不可达，所以这里不声明对 Server 单元的依赖。
+# Server 单元也不依赖本单元，停掉 Agent 不影响业务端口与 /runtime。
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/share/fast-https
+ExecStart=/usr/bin/fast-https-agent -config /etc/fast-https/agent.json
+Restart=on-failure
+RestartSec=5s
+User=fast-https-agent
+StateDirectory=fast-https/agent
+StateDirectoryMode=0700
+# Server 的父目录保持 0700。只把 Agent 自己的子目录映射到可访问的位置。
+BindPaths=/var/lib/fast-https/agent:/run/fast-https-agent-state
+Environment=FASTHTTPS_AGENT_STATE_MOUNT=/run/fast-https-agent-state
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/fast-https-agent-state
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

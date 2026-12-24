@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"time"
@@ -16,8 +19,15 @@ type Runner struct {
 	clk    Clock
 	logger *log.Logger
 	engine *Engine
+	certs  *certChecker
 
-	lastEventAt string
+	history           []Signal
+	lastEventAt       string
+	confirmedIdentity string
+	previous          Snapshot
+	lastSuccess       string
+	lastObserved      time.Time
+	lastServer        ServerInfo
 }
 
 // NewRunner 按配置组装采集器、规则引擎与落盘器。
@@ -29,20 +39,68 @@ func NewRunner(cfg Config, clk Clock, logger *log.Logger) *Runner {
 	if logger == nil {
 		logger = log.New(os.Stderr, "monitor: ", log.LstdFlags)
 	}
-	return &Runner{
+	r := &Runner{
 		cfg:    cfg,
 		clk:    clk,
 		logger: logger,
 		col:    &Collector{URL: cfg.SnapshotURL, Timeout: cfg.Timeout.D()},
 		sink:   &Sink{Dir: cfg.Dir, EventMaxBytes: cfg.EventMaxBytes, EventKeep: cfg.EventKeep},
 		engine: newEngine(cfg, nil),
+		certs:  newCertChecker(cfg),
 	}
+	// 状态文件只保留端点摘要，切换采集目标时不能接续旧故障。
+	var prev MonitorStatus
+	if raw, err := os.ReadFile(r.sink.path(StatusFile)); err == nil && json.Unmarshal(raw, &prev) == nil &&
+		(!prev.PlannedStop || cfg.plannedStop()) && prev.EndpointID == r.endpointID() && prev.Status == StatusUnhealthy && len(prev.IncidentID) == 32 {
+		if _, err := hex.DecodeString(prev.IncidentID); err == nil {
+			r.engine.unreachable = true
+			r.engine.incidentID = prev.IncidentID
+			r.engine.plannedStop = prev.PlannedStop
+			r.lastEventAt = prev.LastEventAt
+		}
+	}
+	return r
+}
+func (r *Runner) endpointID() string {
+	return eventID(Event{Type: "endpoint", Message: r.cfg.SnapshotURL})
 }
 
 // RunOnce 采一次、判一次、落一次盘。返回采集结果与本轮产生的事件。
 func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
+	before := r.processSample()
 	obs := r.col.Collect(ctx, r.clk.Now())
+	if obs.Kind == CollectOK {
+		s := obs.Snapshot
+		at, err := time.Parse(time.RFC3339Nano, s.ObservedAt)
+		age := obs.At.Sub(at)
+		same := r.lastServer.PID == s.Server.PID && r.lastServer.StartedAt == s.Server.StartedAt
+		if err != nil || age > 3*r.cfg.Interval.D() || age < -r.cfg.Interval.D() || (same && !at.After(r.lastObserved)) {
+			obs = Observation{At: obs.At, Kind: FailInvalidSample, Err: errors.New("stale or invalid runtime timestamp")}
+		} else {
+			r.lastObserved = at
+			r.lastServer = s.Server
+		}
+	}
+	obs.Process = r.verifyProcess(before, obs)
+	if r.cfg.HealthPort > 0 && (obs.Kind != CollectOK || r.engine.unreachable) {
+		obs.Probe = probeHealth(ctx, r.cfg.HealthPort, min(r.cfg.Timeout.D(), portProbeTimeout))
+	}
+	latest := r.latest(obs)
 	events := r.engine.Observe(obs)
+	latest.Evidence = r.evidence(obs, latest)
+	for i := range events {
+		if events[i].Type == EventRecovered {
+			latest.Evidence.IncidentID = events[i].IncidentID
+		}
+		switch events[i].Type {
+		case EventCollectError, EventUnreachable, EventRecovered, EventRestarted:
+			events[i].Evidence = latest.Evidence
+		}
+	}
+	if err := r.sink.writeJSON("latest.json", latest); err != nil {
+		r.logger.Printf("write latest: %v", err)
+	}
+	events = append(events, r.certs.Check(obs.At)...)
 
 	if obs.Kind == CollectOK {
 		if err := r.sink.AppendSnapshot(obs.Raw); err != nil {
@@ -87,10 +145,19 @@ func (r *Runner) statusOf(obs Observation) MonitorStatus {
 		LastCollectAt: obs.At.Format(TimeFormat),
 		LastEventAt:   r.lastEventAt,
 	}
-	if obs.Kind != CollectOK {
+	if obs.Kind != CollectOK || r.engine.unreachable {
 		st.Status = StatusUnhealthy
 		st.Healthy = false
-		st.LastError = r.engine.FailureText(obs)
+		if obs.Kind != CollectOK {
+			st.LastError = r.engine.FailureText(obs)
+		} else {
+			st.LastError = "awaiting two successful observations"
+		}
+		if r.engine.unreachable {
+			st.PlannedStop = r.engine.plannedStop
+			st.IncidentID = r.engine.incidentID
+			st.EndpointID = r.endpointID()
+		}
 	}
 	return st
 }

@@ -57,6 +57,60 @@ type SiteLocation struct {
 	ProxyCache   string           `json:"proxy_cache,omitempty"`
 }
 
+// 站点编辑接口保留单地址文本，多地址以 JSON 数组文本传给 CLI。
+// 读写文件时使用原生数组，避免改其他字段时丢掉备用节点。
+type siteLocationFields SiteLocation
+
+func (loc *SiteLocation) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		siteLocationFields
+		Peers json.RawMessage `json:"proxy_pass"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*loc = SiteLocation(wire.siteLocationFields)
+	if len(wire.Peers) == 0 {
+		return nil
+	}
+	if wire.Peers[0] != '[' {
+		return json.Unmarshal(wire.Peers, &loc.ProxyPass)
+	}
+	var peers []string
+	if err := json.Unmarshal(wire.Peers, &peers); err != nil {
+		return err
+	}
+	compact, _ := json.Marshal(peers)
+	loc.ProxyPass = string(compact)
+	return nil
+}
+
+func (loc SiteLocation) MarshalJSON() ([]byte, error) {
+	pass, err := siteProxyValue(loc.ProxyPass)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		siteLocationFields
+		Peers json.RawMessage `json:"proxy_pass,omitempty"`
+	}{siteLocationFields(loc), pass})
+}
+
+func siteProxyValue(s string) (json.RawMessage, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var peers []string
+		if err := json.Unmarshal([]byte(s), &peers); err != nil {
+			return nil, fmt.Errorf("proxy_pass: %w", err)
+		}
+		return json.Marshal(peers)
+	}
+	return json.Marshal(s)
+}
+
 // SiteInput 是生成 conf.d/<name>.json 的输入。
 // Listens 可以有多条（例如 ["80", "443 ssl h2"]），站点文件里就写成数组。
 type SiteInput struct {

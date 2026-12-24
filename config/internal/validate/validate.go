@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -486,12 +487,37 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 			if strings.TrimSpace(loc.SymlinkPolicy) != "" {
 				return fmt.Errorf("%s: location[%d].symlink_policy only applies to local type", where, i)
 			}
-			pass := strings.TrimSpace(loc.ProxyPass)
-			if pass == "" {
+			if len(loc.ProxyPass) == 0 {
 				return fmt.Errorf("%s: location[%d].proxy_pass is required for proxy type", where, i)
 			}
-			if !strings.HasPrefix(pass, "http://") && !strings.HasPrefix(pass, "https://") {
-				return fmt.Errorf("%s: location[%d].proxy_pass must start with http:// or https://", where, i)
+			var scheme, peerPath string
+			for j, pass := range loc.ProxyPass {
+				pass = strings.TrimSpace(pass)
+				if pass == "" {
+					return fmt.Errorf("%s: location[%d].proxy_pass[%d] is empty", where, i, j)
+				}
+				if !strings.HasPrefix(pass, "http://") && !strings.HasPrefix(pass, "https://") {
+					return fmt.Errorf("%s: location[%d].proxy_pass must start with http:// or https://", where, i)
+				}
+				this := "http"
+				if strings.HasPrefix(pass, "https://") {
+					this = "https"
+				}
+				if len(loc.ProxyPass) > 1 {
+					u, err := url.Parse(pass)
+					if err != nil || u.Hostname() == "" {
+						return fmt.Errorf("%s: location[%d].proxy_pass[%d] invalid upstream", where, i, j)
+					}
+					if j > 0 && u.EscapedPath() != peerPath {
+						return fmt.Errorf("%s: location[%d].proxy_pass must use the same URI path for all peers", where, i)
+					}
+					peerPath = u.EscapedPath()
+				}
+				if scheme == "" {
+					scheme = this
+				} else if scheme != this {
+					return fmt.Errorf("%s: location[%d].proxy_pass mixes http and https", where, i)
+				}
 			}
 		case "rewrite", "devmod":
 			// valid and no extra required fields for minimal validator
@@ -499,7 +525,7 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 			return fmt.Errorf("%s: location[%d].type is invalid: %s", where, i, typeStr)
 		}
 
-		if err := validateLocationProxySSL(typeStr, loc.ProxyPass, &loc.ProxySSL, certBaseDir, rootBaseDir, opts, where, i); err != nil {
+		if err := validateLocationProxySSL(typeStr, loc.ProxyPass.First(), &loc.ProxySSL, certBaseDir, rootBaseDir, opts, where, i); err != nil {
 			return err
 		}
 

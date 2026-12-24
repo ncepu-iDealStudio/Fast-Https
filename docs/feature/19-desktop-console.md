@@ -57,7 +57,7 @@
 
 - **候选配置树**（`internal/configops`）：保存表单时把主配置（改过字段）与 `conf.d` 站点文件副本搭成候选树（复刻主程序 `siteops.CloneLiveTree`），再 `config apply --candidate --yes`；桌面端只准备候选，不直接改线上配置。
 - **多语言**（`src/i18n.js` + `src/locales/`）：界面文案全部走 `t('key')`（静态 HTML 挂 `data-i18n`，动态渲染调 `t()`），中英字典各 437 key 一一对应，`npm run i18n:check` 自查一致性与覆盖率；加一种语言只加一个字典文件 + 注册表一行，缺 key 回落中文。切换语言**原地重渲染**（静态文案重刷 + 各模块用缓存数据重绘），不整窗重载、不闪屏。
-- **内嵌帮助**（`src/help-content.js` + `src/dialogs/help.js`）：初学者向帮助（上手、常见操作、平台差异、命令行备忘、FAQ）在应用内弹窗展示，中英双语；文中命令都在实机跑过，Windows 的 `start` 前台运行、`reload` 跨窗口失败等差异如实写明。
+- **内嵌帮助**（`src/components/common/HelpDialog.vue`）提供中英文操作说明，包含 Windows [后台服务崩溃恢复](18-cli-service.md#Windows-后台服务崩溃恢复)、主动停服和重载限制。
 - **前端点击测试台**（`frontend/devtest/`）：bindings 换成 mock 后用 Playwright（无头 Edge）遍历所有页面、弹窗与关键交互，逐屏截图并收集控制台错误，中英界面各跑一遍（`node run.mjs [en]`）。
 - **窗口与托盘**（`main.go`、`tray.go`、`service.go`）：`Frameless: true`，`WindowClosing` hook 默认取消关闭并隐藏；`appQuitting` 标记由弹窗「直接退出」或托盘「退出」置位后才放行真正的退出。
 - **交付形态**：Windows NSIS 安装包带对应架构的 `fast-https-desktop.exe`，桌面与开始菜单快捷方式指向它（`fast-https.exe` 是无控制台窗口的命令行服务端，双击不会出现界面）；安装向导为**完全自绘的现代界面**（PowerShell+WPF：圆角卡片、品牌图、胶囊按钮、自定义进度与完成页，中英双语），NSIS 仅作静默安装引擎，卸载经自绘确认页后静默清理（程序/配置/站点/证书/日志/状态/缓存全删，不留残留）。Linux 的 `deb` / `rpm` / `apk` 是「主程序包 + 桌面端」的完整包，离线只装一个包即可启动服务，与独立主程序包声明 `Conflicts` / `Replaces` 避免同一路径被两个包各装一份。

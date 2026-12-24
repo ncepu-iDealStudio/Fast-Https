@@ -160,3 +160,6 @@ func WaitDaemonStarted(pid int, timeout time.Duration) error {
 func SignalStopProcess(process *os.Process) error {
 	return process.Signal(syscall.SIGTERM)
 }
+
+// StopSupervised 在 Unix 下由外部服务管理器负责，CLI 继续按 PID 停服。
+func StopSupervised() (bool, error) { return false, nil }

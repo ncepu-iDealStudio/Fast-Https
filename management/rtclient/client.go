@@ -91,6 +91,8 @@ type Snapshot struct {
 	Responses3xx     uint64             `json:"responses_3xx_total"`
 	Responses4xx     uint64             `json:"responses_4xx_total"`
 	Responses5xx     uint64             `json:"responses_5xx_total"`
+	Responses502     uint64             `json:"responses_502_total"`
+	Responses504     uint64             `json:"responses_504_total"`
 	ResponsesUnknown uint64             `json:"responses_unknown_total"`
 	RequestDuration  *DurationHistogram `json:"request_duration,omitempty"`
 	Upstream         *UpstreamInfo      `json:"upstream,omitempty"`
@@ -148,11 +150,25 @@ type DurationBucket struct {
 }
 
 // UpstreamInfo 是代理上游计数。未挂入时整段省略。
+// 四个总和覆盖全部地址；upstreams 最多列出 64 个 host:port，不含用户信息和路径。
 type UpstreamInfo struct {
+	DialFailTotal    uint64             `json:"dial_fail_total"`
+	SendTimeoutTotal uint64             `json:"send_timeout_total"`
+	ReadTimeoutTotal uint64             `json:"read_timeout_total"`
+	IdleConns        int64              `json:"idle_conns"`
+	Upstreams        []UpstreamAddrInfo `json:"upstreams,omitempty"`
+}
+
+// UpstreamAddrInfo 是一个上游地址上的失败计数。
+type UpstreamAddrInfo struct {
+	LastHTTPStatus   int    `json:"last_http_status,omitempty"`
+	Address          string `json:"address"`
 	DialFailTotal    uint64 `json:"dial_fail_total"`
 	SendTimeoutTotal uint64 `json:"send_timeout_total"`
 	ReadTimeoutTotal uint64 `json:"read_timeout_total"`
-	IdleConns        int64  `json:"idle_conns"`
+	Healthy          *bool  `json:"healthy,omitempty"`
+	Health           string `json:"health,omitempty"`
+	Drained          bool   `json:"drained,omitempty"`
 }
 
 // UptimeSeconds 由 started_at 推算。解析失败则省略。

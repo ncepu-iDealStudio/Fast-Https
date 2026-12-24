@@ -46,10 +46,12 @@ type ListenCfg struct {
 	Trys       []Try
 
 	// 10 is dev mod
-	Type           uint16 // 0 1 2 3 4
-	ProxyAddr      string
+	Type      uint16 // 0 1 2 3 4
+	ProxyAddr string
 	// ProxyPassPath 是 proxy_pass 的 URI 部分；非空时替换命中的 location 前缀。
-	ProxyPassPath  string
+	ProxyPassPath string
+	// ProxyPeers 多于一个时按轮询选路。空切片表示只有 ProxyAddr。
+	ProxyPeers     []string
 	ProxySetHeader []config.Header
 	ProxySSL       config.ProxySSL
 	ProxyCache     string
@@ -133,7 +135,7 @@ func (l *Listener) tryOpenListener() error {
 	if l.LisType == 1 || l.LisType == 10 {
 		l.certs = newCertSet()
 		l.alpnACMESnapshot = TLSALPNEnabled()
-		lfd, err := tryListenSsl("0.0.0.0:"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
+		lfd, err := tryListenSsl(BindHost+":"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
 		if err != nil {
 			return err
 		}
@@ -141,7 +143,7 @@ func (l *Listener) tryOpenListener() error {
 		return nil
 	}
 	l.alpnACMESnapshot = false
-	lfd, err := tryListenTcp("0.0.0.0:"+l.Port, true)
+	lfd, err := tryListenTcp(BindHost+":"+l.Port, true)
 	if err != nil {
 		return err
 	}
@@ -358,6 +360,7 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ProxyPassPath = paths.ProxyPassPath
 				data.ProxySetHeader = paths.ProxySetHeader
 				data.ProxySSL = paths.ProxySSL
+				data.ProxyPeers = append([]string(nil), paths.ProxyPeers...)
 				data.AppFireWall = paths.AppFireWall
 				data.Limit = paths.Limit
 				data.Auth = paths.Auth
@@ -528,9 +531,16 @@ func tryListenTcp(laddr string, reuse bool) (net.Listener, error) {
 		cfg := net.ListenConfig{
 			Control: ReuseCallBack,
 		}
-		return cfg.Listen(context.Background(), "tcp", laddr)
+		return withTraffic(cfg.Listen(context.Background(), "tcp", laddr))
 	}
-	return net.Listen("tcp", laddr)
+	return withTraffic(net.Listen("tcp", laddr))
+}
+
+func withTraffic(l net.Listener, err error) (net.Listener, error) {
+	if err != nil {
+		return nil, err
+	}
+	return trafficListener{l}, nil
 }
 
 // ssl listen

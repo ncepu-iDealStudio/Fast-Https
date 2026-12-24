@@ -105,7 +105,9 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if !pc.methodAllowed(ev.RR.Req.Method) || strings.EqualFold(strings.TrimSpace(ev.RR.Req.Method), "HEAD") {
 		return
 	}
-	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
+	// 请求 no-cache 要求回源，允许用可缓存的新响应刷新旧条目。
+	// no-store 或携带认证信息的请求仍然不能写入共享缓存。
+	if strings.Contains(strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control")), "no-store") || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return
 	}
 	key := pc.CacheKey(ev)

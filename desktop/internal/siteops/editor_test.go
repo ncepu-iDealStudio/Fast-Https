@@ -520,3 +520,26 @@ func TestExtraLocationHelpers(t *testing.T) {
 		t.Fatal("上游变化应视为不同")
 	}
 }
+
+func TestDesktopMultiplePeers(t *testing.T) {
+	plan, err := planAdd(model.SiteInput{Name: "site.example", Listen: "80", Type: "proxy", ProxyPass: "http://a:80 http://b:80"})
+	if err != nil || len(plan) != 1 || !strings.Contains(strings.Join(plan[0], " "), `["http://a:80","http://b:80"]`) {
+		t.Fatalf("%v %v", plan, err)
+	}
+}
+
+func TestExtraPeerEditor(t *testing.T) {
+	text := proxyText(map[string]any{"proxy_pass": []any{"https://a/api", "https://b/api"}})
+	locs := []model.SiteLocation{{URL: "/api", Type: "proxy", ProxyPass: text}}
+	if text != "https://a/api https://b/api" || validateExtraLocations(locs) != nil {
+		t.Fatalf("proxy text %q", text)
+	}
+	args, err := locationSetArgs("example", locs)
+	if err != nil || !strings.Contains(args[5], "https://b/api") {
+		t.Fatalf("args=%v err=%v", args, err)
+	}
+	locs[0].ProxyPass = "https://a/api http://b/api"
+	if validateExtraLocations(locs) == nil {
+		t.Fatal("mixed upstream schemes accepted")
+	}
+}

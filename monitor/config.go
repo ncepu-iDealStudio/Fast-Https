@@ -39,6 +39,10 @@ const (
 	DefaultPortProbe = true
 	DefaultStuckHint = true
 
+	// DefaultCertWarnDays 是证书剩余天数低于该值时写 certificate_expiring。
+	// 未配置 cert_files 时不检查证书。
+	DefaultCertWarnDays = 30
+
 	// EnvDir 与 CLI 读状态文件时使用的环境变量一致。
 	EnvDir = "FASTHTTPS_MONITOR_DIR"
 )
@@ -70,6 +74,8 @@ func (d *Duration) UnmarshalJSON(raw []byte) error {
 // Config 是 Monitor 自己的配置，独立于站点配置 fast-https.json。
 // 它只决定采什么、多久采一次、往哪里写。
 type Config struct {
+	ServiceIntent string   `json:"service_intent,omitempty"`
+	HealthPort    int      `json:"health_port,omitempty"`
 	Interval      Duration `json:"interval"`
 	Timeout       Duration `json:"timeout"`
 	SnapshotURL   string   `json:"snapshot_url"`
@@ -84,6 +90,8 @@ type Config struct {
 	FiveXXMinRequests int      `json:"five_xx_min_requests"`
 	PortProbe         bool     `json:"port_probe"`
 	StuckHint         bool     `json:"stuck_hint"`
+	CertFiles         []string `json:"cert_files,omitempty"`
+	CertWarnDays      int      `json:"cert_warn_days"`
 }
 
 // DefaultConfig 返回不带文件与环境变量影响的默认值。
@@ -102,6 +110,7 @@ func DefaultConfig() Config {
 		FiveXXMinRequests: DefaultFiveXXMinRequests,
 		PortProbe:         DefaultPortProbe,
 		StuckHint:         DefaultStuckHint,
+		CertWarnDays:      DefaultCertWarnDays,
 	}
 }
 
@@ -147,6 +156,8 @@ func LoadConfig(path string) (Config, error) {
 
 // mergeConfig 用配置文件里的非零字段覆盖默认值。
 func mergeConfig(cfg *Config, file configFile) {
+	cfg.ServiceIntent = file.ServiceIntent
+	cfg.HealthPort = file.HealthPort
 	if file.Interval != 0 {
 		cfg.Interval = file.Interval
 	}
@@ -184,10 +195,30 @@ func mergeConfig(cfg *Config, file configFile) {
 	if file.StuckHint != nil {
 		cfg.StuckHint = *file.StuckHint
 	}
+	if len(file.CertFiles) > 0 {
+		files := make([]string, 0, len(file.CertFiles))
+		for _, p := range file.CertFiles {
+			if v := strings.TrimSpace(p); v != "" {
+				files = append(files, v)
+			}
+		}
+		cfg.CertFiles = files
+	}
+	if file.CertWarnDays > 0 {
+		cfg.CertWarnDays = file.CertWarnDays
+	}
 }
 
 // Validate 挡住会让采集空转的配置。它不检查目录可写：目录在首次落盘时才需要。
 func (c Config) Validate() error {
+	switch c.ServiceIntent {
+	case "", "unknown", "running", "maintenance", "stopped":
+	default:
+		return fmt.Errorf("invalid service_intent %q", c.ServiceIntent)
+	}
+	if c.HealthPort < 0 || c.HealthPort > 65535 || c.HealthPort == 9088 || c.HealthPort == 9089 {
+		return fmt.Errorf("invalid health_port %d", c.HealthPort)
+	}
 	if c.Interval.D() < 100*time.Millisecond {
 		return fmt.Errorf("interval %s is too small (minimum 100ms)", c.Interval.D())
 	}
@@ -215,9 +246,24 @@ func (c Config) Validate() error {
 	if c.FiveXXMinRequests < 1 {
 		return fmt.Errorf("five_xx_min_requests must be at least 1")
 	}
+	if c.CertWarnDays < 1 {
+		return fmt.Errorf("cert_warn_days must be at least 1")
+	}
 	u, err := url.Parse(c.SnapshotURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("invalid snapshot_url %q", c.SnapshotURL)
 	}
+	if c.HealthPort != 0 {
+		if u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1" {
+			return fmt.Errorf("health_port requires a local snapshot_url")
+		}
+		if u.Port() == fmt.Sprint(c.HealthPort) {
+			return fmt.Errorf("health_port must be independent of snapshot_url")
+		}
+	}
 	return nil
+}
+
+func (c Config) plannedStop() bool {
+	return c.ServiceIntent == "maintenance" || c.ServiceIntent == "stopped"
 }

@@ -76,6 +76,7 @@ type RequestsInfo struct {
 
 // Snapshot 是 /runtime 的可序列化结构。只 Load 原子值。
 type Snapshot struct {
+	Traffic          TrafficInfo       `json:"traffic"`
 	SchemaVersion    string            `json:"schema_version"`
 	ObservedAt       string            `json:"observed_at"`
 	Server           ServerInfo        `json:"server"`
@@ -86,6 +87,8 @@ type Snapshot struct {
 	Responses3xx     uint64            `json:"responses_3xx_total"`
 	Responses4xx     uint64            `json:"responses_4xx_total"`
 	Responses5xx     uint64            `json:"responses_5xx_total"`
+	Responses502     uint64            `json:"responses_502_total"`
+	Responses504     uint64            `json:"responses_504_total"`
 	ResponsesUnknown uint64            `json:"responses_unknown_total"`
 	RequestDuration  DurationHistogram `json:"request_duration"`
 	extra            map[string]any    `json:"-"`
@@ -97,12 +100,16 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 	if err != nil || len(s.extra) == 0 {
 		return raw, err
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, err
 	}
 	for k, v := range s.extra {
-		m[k] = v
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		m[k] = encoded
 	}
 	return json.Marshal(m)
 }
@@ -134,6 +141,7 @@ func TakeSnapshot() Snapshot {
 	}
 
 	snap := Snapshot{
+		Traffic:       TrafficInfo{InBytes: incomingBytes.Load(), OutBytes: outgoingBytes.Load()},
 		SchemaVersion: SchemaVersion,
 		ObservedAt:    time.Now().Format(logging.TimeFormat),
 		Server:        srv,
@@ -154,6 +162,8 @@ func TakeSnapshot() Snapshot {
 		Responses3xx:     Responses3xx(),
 		Responses4xx:     Responses4xx(),
 		Responses5xx:     Responses5xx(),
+		Responses502:     Responses502(),
+		Responses504:     Responses504(),
 		ResponsesUnknown: ResponsesUnknown(),
 		RequestDuration:  DurationSnapshot(),
 	}
