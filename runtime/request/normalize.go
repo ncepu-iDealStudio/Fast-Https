@@ -18,9 +18,12 @@ const MaxPathLength = 8192
 //   - 合并连续的 /
 //   - 查询串原样保留，不参与规范化
 //
-// 不以 / 开头的请求目标（绝对形式、*）保持原样，交给调用方按既有逻辑处理。
+// 不以 / 开头的请求目标：
+//   - "*"（无查询串）按 asterisk-form 放行，由调用方按方法（仅 OPTIONS）校验
+//   - "http://" / "https://" 绝对 URI 提取其 path+query 后走同一套规范化流程
+//   - 其余形式直接拒绝（ok=false）
 func NormalizePath(target string) (string, bool) {
-	if len(target) > MaxPathLength {
+	if len(target) == 0 || len(target) > MaxPathLength {
 		return "", false
 	}
 	path, query := target, ""
@@ -34,18 +37,13 @@ func NormalizePath(target string) (string, bool) {
 	}
 	if !strings.HasPrefix(path, "/") {
 		if path == "*" && query == "" {
-			return target, true
+			return "*", true
 		}
-		decoded, ok := decodePercentOnce(path)
-		if !ok || hasPercentEscape(decoded) || strings.ContainsRune(decoded, '\\') {
+		absPath, ok := extractAbsoluteURIPath(path)
+		if !ok {
 			return "", false
 		}
-		for i := 0; i < len(decoded); i++ {
-			if decoded[i] < 0x20 || decoded[i] == 0x7f {
-				return "", false
-			}
-		}
-		return target, true
+		path = absPath
 	}
 
 	decoded, ok := decodePercentOnce(path)
@@ -71,6 +69,34 @@ func NormalizePath(target string) (string, bool) {
 	}
 	merged = collapseDotSegments(merged)
 	return merged + query, true
+}
+
+// extractAbsoluteURIPath 从 http:// 或 https:// 绝对 URI 中提取以 "/" 开头的路径部分。
+// 校验 authority 非空且不含空白、控制字符、反斜杠或 userinfo（@）。
+func extractAbsoluteURIPath(raw string) (string, bool) {
+	var rest string
+	switch {
+	case len(raw) >= len("http://") && strings.EqualFold(raw[:len("http://")], "http://"):
+		rest = raw[len("http://"):]
+	case len(raw) >= len("https://") && strings.EqualFold(raw[:len("https://")], "https://"):
+		rest = raw[len("https://"):]
+	default:
+		return "", false
+	}
+	authority, absPath := rest, "/"
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		authority, absPath = rest[:slash], rest[slash:]
+	}
+	if len(authority) == 0 {
+		return "", false
+	}
+	for i := 0; i < len(authority); i++ {
+		c := authority[i]
+		if c <= 0x20 || c == 0x7f || c == '\\' || c == '@' {
+			return "", false
+		}
+	}
+	return absPath, true
 }
 
 // collapseDotSegments 折叠路径内部的 "." 与 "segment/.."，防止 "/public/../admin"

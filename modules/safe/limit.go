@@ -14,17 +14,22 @@ import (
 
 // limiterIdleTTL 是 per-IP 限流器的空闲回收阈值：超过它没有请求的
 // IP 条目在周期清扫时删除，map 不随历史客户端无界增长。
-const limiterIdleTTL = 5 * time.Minute
+const (
+	limiterIdleTTL   = 5 * time.Minute
+	limiterSweepStep = 30 * time.Second
+	maxIPBuckets     = 100000
+)
 
 // ipLimiters 为每个客户端 IP 维护独立的令牌桶。
 //
 // 此前全进程共用一个 rate.Limiter，一个慢客户端就能把 burst 消耗光，
 // 拒掉所有人；按 IP 分桶后各客户端互不影响。
 type ipLimiters struct {
-	mu       sync.Mutex
-	limiters map[string]*ipLimiter
-	rate     rate.Limit
-	burst    int
+	mu        sync.Mutex
+	limiters  map[string]*ipLimiter
+	rate      rate.Limit
+	burst     int
+	lastSweep time.Time
 }
 
 type ipLimiter struct {
@@ -95,10 +100,23 @@ func (il *ipLimiters) allow(ip string) bool {
 	il.mu.Lock()
 	defer il.mu.Unlock()
 
+	// 未配置限流（rate.Inf）时直接放行，避免无意义创建 per-IP 桶占用内存。
+	if il.rate == rate.Inf {
+		return true
+	}
+
 	now := time.Now()
-	il.sweepLocked(now)
+	if il.lastSweep.IsZero() || now.Sub(il.lastSweep) >= limiterSweepStep {
+		il.sweepLocked(now)
+	}
 	l, ok := il.limiters[ip]
 	if !ok {
+		if len(il.limiters) >= maxIPBuckets {
+			il.sweepLocked(now)
+			if len(il.limiters) >= maxIPBuckets {
+				return false
+			}
+		}
 		l = &ipLimiter{lim: rate.NewLimiter(il.rate, il.burst)}
 		il.limiters[ip] = l
 	}
@@ -108,6 +126,7 @@ func (il *ipLimiters) allow(ip string) bool {
 
 // sweepLocked 删除长时间不活跃的 IP 桶，调用方必须已持锁。
 func (il *ipLimiters) sweepLocked(now time.Time) {
+	il.lastSweep = now
 	for ip, l := range il.limiters {
 		if now.Sub(l.lastSeen) >= limiterIdleTTL {
 			delete(il.limiters, ip)

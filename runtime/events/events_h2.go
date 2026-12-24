@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -114,9 +115,10 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 // h2Handler 把 http.Request 翻译成既有的 core.Event，并把模块写出的
 // response.Response 序列化回 http.ResponseWriter。
 type h2Handler struct {
-	lis  *listener.Listener
-	conn net.Conn
-	fif  *filters.Filter
+	lis      *listener.Listener
+	conn     net.Conn
+	fif      *filters.Filter
+	reqCount atomic.Int64
 }
 
 // ServeHTTP 把一条 HTTP/2 流转成 Event 交给 EventHandler。
@@ -169,6 +171,13 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out := &h2ResponseWriter{w: w, req: r}
 	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
 
+	// S-12b：HTTP/2 单连接多路复用，第 2 个及后续流复检黑名单与全局限流，
+	// 避免封禁/超限客户端在已有连接上持续发送请求。
+	if h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
+		metrics.NoteRejected()
+		return
+	}
+
 	EventHandler(ev, h.fif)
 
 	// 有模块（如 websocket 升级）可能不写响应，h2 下不能挂住客户端。
@@ -212,7 +221,7 @@ func h2HeaderSize(r *http.Request) int {
 // 408 表示读取正文超时。
 func fillRequest(req *request.Request, r *http.Request) int {
 	path, ok := request.NormalizePath(r.URL.RequestURI())
-	if !ok {
+	if !ok || (path == "*" && r.Method != http.MethodOptions) {
 		return http.StatusBadRequest
 	}
 	req.Method = r.Method
@@ -243,11 +252,8 @@ func fillRequest(req *request.Request, r *http.Request) int {
 		return 0
 	}
 	if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-			_ = r.Body.Close()
-			return 0
-		}
+		_ = r.Body.Close()
+		return 0
 	}
 	limit := maxBodySize()
 	body, err := readH2Body(r.Body, limit, config.Current().Limit.BodyTimeoutDuration())
