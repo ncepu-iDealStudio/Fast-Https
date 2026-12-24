@@ -1,6 +1,6 @@
 # Agent 资源与历史指标验证
 
-2026-12-24，阶段计划[任务 7](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-7-资源监控与历史指标)。本轮验证 Windows 单机采集和故障隔离，保持原有卡死恢复策略。Ubuntu 实机对照、长时间运行和开销基线仍待补测。
+2026-12-24，阶段计划[任务 7](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-7-资源监控与历史指标)。本轮已完成 Windows 与 Ubuntu 26.04 LTS 双平台单机采集、外部 CPU 争用、默认 5 秒采样与故障隔离验证，保持原有卡死恢复策略。更长周期（数小时以上）的内存趋势基线仍待后续长跑补充。
 
 ## Windows 负载对照
 
@@ -29,6 +29,34 @@
 - 通过 SQLite 页数上限触发 SQLITE_FULL，解除限制后再模拟独占锁，验证锁定历史库期间最新观测与事件任务仍可提交，解除后恢复写入。模拟可用空间低于 64 MiB 时跳过历史，恢复后写入下一条。未填满物理磁盘。
 - 验证 Agent 重启去重、7 天过期清理、16,384 条滚动上限、时间筛选、实例分段和缺口处清除增量。具体保留时间与命令见[历史查询](../../feature/22-ai-agent.md#查询历史指标)。
 
+## Ubuntu 实机对照
+
+2026-12-24 在 VMware Ubuntu 26.04 LTS（Linux `7.0.0-38-generic` x86_64，2 vCPU，3.27 GiB RAM）隔离临时目录 `/tmp/fh-res-*` 实测。使用交叉构建的 `loadlab` 回环 Server（`--loadlab-host` 返回 `127.0.0.1`）以及 Linux amd64 Monitor、Agent。核对内核 `AT_CLKTCK` 与 `SC_CLK_TCK` 均为 `100`，`statvfs` 的 `f_bsize` 与 `f_frsize` 均为 `4096`。对照脚本每 25 毫秒轮询 `latest.json`，遇到新时间戳即读取同 PID 的 `/proc/<pid>/stat`、`/proc/<pid>/status`（VmRSS）、`/proc/stat`、`/proc/meminfo` 与 `os.statvfs`。
+
+### 1 秒采样负载与外部争用对照
+
+| 阶段 | 秒 | 目标请求/秒 | HTTP 200 | 进程 | 进程参考 | 系统 % | 系统参考 % |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 空闲 | 6 | 0 | 0 | 0.00167 | 0.00170 | 4.66 | 4.58 |
+| 阶梯一 | 8 | 30 | 240 | 0.01285 | 0.01286 | 3.59 | 3.57 |
+| 阶梯二 | 8 | 60 | 480 | 0.02146 | 0.02151 | 3.14 | 3.08 |
+| 阶梯三 | 8 | 120 | 960 | 0.05011 | 0.05009 | 7.45 | 7.29 |
+| 突发 | 3 | 180 | 540 | 0.03514 | 0.03540 | 4.86 | 4.66 |
+| 稳定 | 65 | 60 | 3,900 | 0.02766 | 0.02766 | 4.09 | 4.07 |
+| 外部 CPU 争用 | 8 | 30 | 240 | 0.00998 | 0.00999 | 42.38 | 42.24 |
+
+- 7 阶段共 6,360 次请求全部 HTTP 200。阶段平均进程 CPU 最大绝对差约 `0.00026` 核（突发阶段），65 秒稳定阶段差值为 `0.00000` 核；系统 CPU 最大绝对差 `0.20` 个百分点。外部高 CPU 进程争用阶段中，系统 CPU 升至 `42.38%`，Server 进程 CPU 保持在 `0.00998` 核，可有效区分整机资源争用与服务自身繁忙。
+- 109 个观测点均命中同卷 `logs+state` 且与 `os.statvfs` 总容量差值为 `0`。VmRSS 最大绝对差 `0.3125 MiB`，系统可用内存最大绝对差 `0.22 MiB`，观测滞后 P95 `32.5 ms`、最大 `161.1 ms`。
+- Monitor 和 Agent 平均 CPU 分别为 `0.00102` 和 `0.00399` 核，峰值 VmRSS 分别为 `12.18` 和 `17.92 MiB`。Go goroutine 前后均为 `11`，堆在用由 `4.27 MiB` 增至 `5.02 MiB`，GC 周期由 `1` 增至 `118`（累计暂停 `5.17 ms` → `172.14 ms`）。
+
+### 默认 5 秒周期与故障隔离
+
+- **默认 5 秒周期**：`interval=5s`、`timeout=1s`，30 req/s 静态负载下 `agent metrics --json` 报告 `interval_ms=5000`、`qps=29.85`、进程 CPU `0.01402` 核、系统 CPU `1.62%`、`gc_window` 为 `0.401` cycles/s（暂停占比 `0.0044%`）。
+- **Server 无响应（`SIGSTOP`）**：暂停测试 Server 后 `collection=unreachable`，`go_runtime` 自动隐藏并保留 `go_last_success_at`，进程 CPU（`0` 核）与系统 CPU（`3.19%`）保持 `fresh`。
+- **Monitor 停机与恢复**：停止 Monitor 4 秒后 `agent metrics --json` 返回 `stale` 并隐藏旧读数、保留 `last_success_at`；重启 Monitor 后恢复 `fresh`，`agent metrics history --json` 标记 `gaps=1` 且缺口后增量字段已清零。
+- **Server 重启换实例**：PID 由 `5014` 变为 `5256`，历史库完整记录两个实例标识 `5014:150937` 与 `5256:153600`（含 1 个 `runtime_ok=false` 失联样本，共 5 个分段、13 条历史记录）。
+- **清理**：全部测试进程已退出，`9088`、`9089`、`18989` 端口已释放，`/tmp/fh-res-*` 临时目录已删除，SSH 退出码为 `0`。
+
 ## 复测
 
 在空闲的 Windows 测试机上运行，卡死测试要求本机 9088 端口空闲。
@@ -40,4 +68,4 @@ go test ./tests/client_test -run '^TestWindowsAgentHangE2E$' -count=1 -v -timeou
 Remove-Item Env:FASTHTTPS_E2E_RUNTIME
 ```
 
-下一轮在 Ubuntu 隔离环境对照 `/proc`、`statfs` 与实际查询，补测默认 5 秒周期、外部进程争用、GC 前后变化和长稳开销。资源读数暂不触发重启、限流或告警。
+资源读数暂不触发重启、限流或告警，下一步进入[任务 8](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-8-过载识别重启保护与告警)验证过载识别与防误重启保护。
