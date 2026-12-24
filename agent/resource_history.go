@@ -131,6 +131,11 @@ func (st *Store) startHistoryWithSpace(dir string, space func(string) (uint64, b
 			}
 			if err == nil {
 				err = budget.write(db, record, time.Now())
+				if err != nil && !sqliteBusy(err) {
+					_ = db.Close()
+					db = nil
+					budget = historyBudget{}
+				}
 			}
 			if err != nil && time.Since(lastWarning) > time.Minute {
 				fmt.Fprintf(os.Stderr, "agent: metrics history unavailable: %v\n", err)
@@ -147,7 +152,7 @@ func openHistory(dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`PRAGMA busy_timeout=50; PRAGMA page_size=4096; PRAGMA max_page_count=8192;
+	_, err = db.Exec(`PRAGMA busy_timeout=200; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA page_size=4096; PRAGMA max_page_count=8192;
  CREATE TABLE IF NOT EXISTS points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL)`)
 	if err != nil {
 		db.Close()

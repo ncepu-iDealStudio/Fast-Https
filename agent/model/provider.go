@@ -51,8 +51,14 @@ func (r Router) Generate(ctx context.Context, req Request) (*Response, error) {
 		if err == nil {
 			return resp, nil
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
 	if r.External != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return tryProvider(ctx, r.External, "external", req)
 	}
 	return nil, ErrUnavailable
@@ -70,6 +76,8 @@ func tryProvider(ctx context.Context, p Provider, name string, req Request) (*Re
 	resp, err := p.Generate(ctx, req)
 	outcome := "success"
 	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		outcome, err = "canceled", ctx.Err()
 	case ctx.Err() != nil:
 		outcome, err = "timeout", ctx.Err()
 	case err != nil:

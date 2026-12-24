@@ -47,8 +47,8 @@ func (st *Store) claimHang(ctx context.Context, p RecoveryPlan, now time.Time) (
 	defer tx.Rollback()
 	res, err := tx.Exec(`INSERT OR IGNORE INTO agent_hang_restart(scope,incident_id,created_ms,plan,outcome)
  SELECT ?,?,?,?,'claimed' WHERE NOT EXISTS(
- SELECT 1 FROM agent_hang_restart WHERE scope=? AND created_ms>?)`,
-		p.Manager.Scope, p.Incident, now.UnixMilli(), string(raw), p.Manager.Scope, now.Add(-recoveryCooldown).UnixMilli())
+ SELECT 1 FROM agent_hang_restart WHERE scope=? AND created_ms>? AND created_ms<=?)`,
+		p.Manager.Scope, p.Incident, now.UnixMilli(), string(raw), p.Manager.Scope, now.Add(-recoveryCooldown).UnixMilli(), now.Add(time.Minute).UnixMilli())
 	if err != nil {
 		return false, err
 	}
@@ -91,8 +91,8 @@ func (st *Store) checkHangAttempt(p *RecoveryPlan, d Decision, s RecoveryState) 
 		// 冷却中的新事故不再向已卡死的服务发送额外请求。真正领取仍由写事务裁决。
 		if p.Reason == "config_unverified" {
 			var cooling bool
-			if err := st.db.QueryRow("SELECT EXISTS(SELECT 1 FROM agent_hang_restart WHERE scope=? AND created_ms>?)",
-				s.Manager.Scope, s.Now.Add(-recoveryCooldown).UnixMilli()).Scan(&cooling); err != nil {
+			if err := st.db.QueryRow("SELECT EXISTS(SELECT 1 FROM agent_hang_restart WHERE scope=? AND created_ms>? AND created_ms<=?)",
+				s.Manager.Scope, s.Now.Add(-recoveryCooldown).UnixMilli(), s.Now.Add(time.Minute).UnixMilli()).Scan(&cooling); err != nil {
 				return false, err
 			}
 			if cooling {
@@ -116,6 +116,38 @@ func (st *Store) checkHangAttempt(p *RecoveryPlan, d Decision, s RecoveryState) 
 		return true, st.finishHang(*p, outcome, "verified", s.Now)
 	}
 	return true, nil
+}
+
+// verifyOpenHangAttempt 在 Monitor 已跨过单帧 EventRecovered 清空 IncidentID 时，
+// 仍允许按当前托管范围内尚未结案的重启记录核验新实例恢复。
+func (st *Store) verifyOpenHangAttempt(p *RecoveryPlan, d Decision, s RecoveryState) error {
+	if !p.Baseline || s.Intent != "running" || s.Now.Sub(d.At) < 0 || s.Now.Sub(d.At)/3 >= s.Interval {
+		return nil
+	}
+	var raw, outcome string
+	err := st.db.QueryRow(`SELECT plan,outcome FROM agent_hang_restart
+ WHERE scope=? AND outcome IN ('claimed','requested') ORDER BY created_ms DESC LIMIT 1`,
+		s.Manager.Scope).Scan(&raw, &outcome)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var prior RecoveryPlan
+	if err := json.Unmarshal([]byte(raw), &prior); err != nil {
+		return err
+	}
+	if !s.Now.Before(prior.ExpiresAt) || !s.verifiedAfter(prior, d) {
+		return nil
+	}
+	prior.setHangOutcome("verified")
+	if err := st.finishHang(prior, outcome, "verified", s.Now); err != nil {
+		return err
+	}
+	p.Incident = prior.Incident
+	p.setHangOutcome("verified")
+	return nil
 }
 
 // Monitor 停止、事故切换、Agent 中断都可能导致错过恢复证据。超时转人工，不重发。

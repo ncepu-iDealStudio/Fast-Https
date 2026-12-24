@@ -20,11 +20,13 @@ var clockTicks = func() float64 {
 	}
 	for len(b) >= 2*word {
 		if read(b) == 17 {
-			return float64(read(b[word:]))
+			if v := read(b[word:]); v > 0 {
+				return float64(v)
+			}
 		}
 		b = b[2*word:]
 	}
-	return 0
+	return 100
 }()
 
 func readSystem() (cpuTimes, *Capacity) {
@@ -35,8 +37,15 @@ func readSystem() (cpuTimes, *Capacity) {
 func readVolume(path string) (uint64, *Capacity) {
 	var st unix.Stat_t
 	var fs unix.Statfs_t
-	if unix.Stat(path, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || unix.Statfs(path, &fs) != nil || fs.Bsize <= 0 {
+	if unix.Stat(path, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || unix.Statfs(path, &fs) != nil {
 		return 0, nil
 	}
-	return uint64(st.Dev), capacity(fs.Blocks*uint64(fs.Bsize), fs.Bavail*uint64(fs.Bsize))
+	unit := fs.Frsize
+	if unit <= 0 {
+		unit = fs.Bsize
+	}
+	if unit <= 0 {
+		return 0, nil
+	}
+	return uint64(st.Dev), capacity(fs.Blocks*uint64(unit), fs.Bavail*uint64(unit))
 }

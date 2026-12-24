@@ -57,6 +57,10 @@ func ReadMetricHistory(dir string, since, until time.Time, limit int) (MetricHis
 		return out, err
 	}
 	defer db.Close()
+	var exists int
+	if err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='points'").Scan(&exists); err != nil || exists == 0 {
+		return out, err
+	}
 	rows, err := db.Query("SELECT at_ns,sample FROM points WHERE at_ns BETWEEN ? AND ? AND length(sample)<=2048 ORDER BY at_ns DESC LIMIT ?", since.UnixNano(), until.UnixNano(), limit+1)
 	if err != nil {
 		return out, err

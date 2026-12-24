@@ -28,17 +28,21 @@ func DiagnosePending(stateDir string, now time.Time, narrator model.Provider) (i
 	return diagnosePending(context.Background(), stateDir, now, narrator, 0, false)
 }
 func diagnosePending(ctx context.Context, stateDir string, now time.Time, narrator model.Provider, ttl time.Duration, analyze bool) (int, error) {
+	st, err := OpenStore(stateDir)
+	if err != nil {
+		return 0, err
+	}
+	defer st.Close()
+	return diagnosePendingStore(ctx, st, now, narrator, ttl, analyze)
+}
+
+func diagnosePendingStore(ctx context.Context, st *Store, now time.Time, narrator model.Provider, ttl time.Duration, analyze bool) (int, error) {
 	if ttl <= 0 {
 		ttl = time.Duration(defaultConfig().ApprovalTTLSeconds) * time.Second
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	st, err := OpenStore(stateDir)
-	if err != nil {
-		return 0, err
-	}
-	defer st.Close()
 	if err := st.expireApprovals(now); err != nil {
 		return 0, err
 	}

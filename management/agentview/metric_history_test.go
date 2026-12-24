@@ -46,3 +46,14 @@ func TestHistoryRangeAndGaps(t *testing.T) {
 		t.Fatalf("page=%+v %v", h, err)
 	}
 }
+
+func TestReadMetricHistoryEmptyDBFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "metrics.db"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := ReadMetricHistory(dir, time.Time{}, time.Time{}, 10)
+	if err != nil || len(h.Samples) != 0 {
+		t.Fatalf("empty db should return empty history without error: h=%+v err=%v", h, err)
+	}
+}

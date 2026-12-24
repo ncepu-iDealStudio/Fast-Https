@@ -241,8 +241,8 @@ func recordSimulation(tx *sql.Tx, d Decision, s RecoveryState) (RecoveryPlan, er
 
 	res, err := tx.Exec(`INSERT OR IGNORE INTO agent_recovery_simulation(scope,incident_id,created_ms,plan,outcome)
  SELECT ?,?,?,?,? WHERE ? IN ('blocked','managed') OR (?='pending' AND NOT EXISTS(
- SELECT 1 FROM agent_recovery_simulation WHERE scope=? AND created_ms>? AND outcome NOT IN ('blocked','managed')))`,
-		s.Manager.Scope, s.Incident, s.Now.UnixMilli(), string(raw), initial, initial, initial, s.Manager.Scope, s.Now.Add(-recoveryCooldown).UnixMilli())
+ SELECT 1 FROM agent_recovery_simulation WHERE scope=? AND created_ms>? AND created_ms<=? AND outcome NOT IN ('blocked','managed')))`,
+		s.Manager.Scope, s.Incident, s.Now.UnixMilli(), string(raw), initial, initial, initial, s.Manager.Scope, s.Now.Add(-recoveryCooldown).UnixMilli(), s.Now.Add(time.Minute).UnixMilli())
 	if err != nil {
 		return RecoveryPlan{}, err
 	}

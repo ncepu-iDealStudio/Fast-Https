@@ -49,7 +49,7 @@ func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnD
 	}
 	body, err := runAllowed(ctx, run, binary, []string{"cert", "list", "--json"})
 	if err != nil {
-		return 0, st.Audit("cert_list_failed", err.Error(), now)
+		return 0, st.auditCertFailure(err.Error(), now)
 	}
 	var envelope struct {
 		OK   bool `json:"ok"`
@@ -58,8 +58,9 @@ func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnD
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil || !envelope.OK {
-		return 0, st.Audit("cert_list_failed", "cert list JSON is not ok", now)
+		return 0, st.auditCertFailure("cert list JSON is not ok", now)
 	}
+	st.lastCertErr, st.lastCertErrAt = "", time.Time{}
 	added := 0
 	for _, item := range envelope.Data.Certificates {
 		if item.DaysLeft == nil {
@@ -98,6 +99,17 @@ func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnD
 		}
 	}
 	return added, nil
+}
+
+func (st *Store) auditCertFailure(msg string, now time.Time) error {
+	if st.lastCertErr == msg && !st.lastCertErrAt.IsZero() && now.Sub(st.lastCertErrAt) >= 0 && now.Sub(st.lastCertErrAt) < time.Hour {
+		return nil
+	}
+	if err := st.Audit("cert_list_failed", msg, now); err != nil {
+		return err
+	}
+	st.lastCertErr, st.lastCertErrAt = msg, now
+	return nil
 }
 
 func certName(item certItem) string {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -24,11 +25,13 @@ VALUES (?, ?, 'PENDING', 0, ?, ?)`, taskID, eventID, at, at)
 
 // Store 是 Agent 自己的 SQLite 文件，不使用 Server 的状态目录。
 type Store struct {
-	history     chan<- historyRecord
-	historyAt   time.Time
-	recovery    *hangController // 只由常驻观测循环持有
-	db          *sql.DB
-	alertTarget string
+	history       chan<- historyRecord
+	historyAt     time.Time
+	recovery      *hangController // 只由常驻观测循环持有
+	db            *sql.DB
+	alertTarget   string
+	lastCertErr   string
+	lastCertErrAt time.Time
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -45,6 +48,18 @@ func OpenStore(dir string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// 多进程首次同时建库切换 WAL 时，SQLite 可能绕过 busy_timeout 立即返回 SQLITE_BUSY；短暂退避重试即可收敛。
+	var walErr error
+	for attempt := range 25 {
+		if _, walErr = db.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL`); walErr == nil || !sqliteBusy(walErr) {
+			break
+		}
+		time.Sleep(time.Duration(10+attempt*5) * time.Millisecond)
+	}
+	if walErr != nil {
+		_ = db.Close()
+		return nil, walErr
+	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -55,32 +70,70 @@ func OpenStore(dir string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) migrate() error {
-	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS agent_schema (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  version INTEGER NOT NULL
-)`); err != nil {
-		return err
-	}
-	var version int
-	err := s.db.QueryRow(`SELECT version FROM agent_schema WHERE id = 1`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		version = 0
-	} else if err != nil {
-		return err
-	}
 	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11}
-	for i, step := range steps {
-		next := i + 1
-		if version >= next {
-			continue
+	// 已是最新版本时只读快速返回，避免无谓争抢写锁。
+	var current int
+	if err := s.db.QueryRow(`SELECT version FROM agent_schema WHERE id = 1`).Scan(&current); err == nil && current >= len(steps) {
+		return nil
+	}
+	// 先在写锁下建表并读取版本，每步迁移各自在 BEGIN IMMEDIATE 内执行，
+	// 防止跨进程并发 ALTER TABLE，同时保留单步失败回滚与后续重试语义。
+	runInWriteTx := func(fn func() error) error {
+		var beginErr error
+		for attempt := range 25 {
+			if _, beginErr = s.db.Exec(`BEGIN IMMEDIATE`); beginErr == nil || !sqliteBusy(beginErr) {
+				break
+			}
+			time.Sleep(time.Duration(10+attempt*5) * time.Millisecond)
 		}
-		if err := step(); err != nil {
-			return fmt.Errorf("schema %d: %w", next, err)
+		if beginErr != nil {
+			return beginErr
 		}
-		if _, err := s.db.Exec(`INSERT OR REPLACE INTO agent_schema (id, version) VALUES (1, ?)`, next); err != nil {
+		if err := fn(); err != nil {
+			_, _ = s.db.Exec(`ROLLBACK`)
 			return err
 		}
-		version = next
+		_, err := s.db.Exec(`COMMIT`)
+		if err != nil {
+			_, _ = s.db.Exec(`ROLLBACK`)
+		}
+		return err
+	}
+	readVersion := func() (int, error) {
+		var v int
+		err := s.db.QueryRow(`SELECT version FROM agent_schema WHERE id = 1`).Scan(&v)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return v, err
+	}
+	if err := runInWriteTx(func() error {
+		_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS agent_schema (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL
+)`)
+		return err
+	}); err != nil {
+		return err
+	}
+	for i, step := range steps {
+		next := i + 1
+		if err := runInWriteTx(func() error {
+			version, err := readVersion()
+			if err != nil {
+				return err
+			}
+			if version >= next {
+				return nil
+			}
+			if err := step(); err != nil {
+				return fmt.Errorf("schema %d: %w", next, err)
+			}
+			_, err = s.db.Exec(`INSERT OR REPLACE INTO agent_schema (id, version) VALUES (1, ?)`, next)
+			return err
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -276,7 +329,7 @@ func (s *Store) Beat(now time.Time, pid int, started, lastEvent, lastErr string)
 	at := now.UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(`
 INSERT INTO agent_heartbeat (id, agent_id, pid, started_at, heartbeat_at, last_event_at, last_success_at, last_error)
-VALUES (1, 'local', ?, ?, ?, NULLIF(?, ''), CASE WHEN ? = '' THEN NULL ELSE ? END, ?)
+VALUES (1, 'local', ?, ?, ?, NULLIF(?, ''), CASE WHEN ? = '' THEN ? ELSE NULL END, ?)
 ON CONFLICT(id) DO UPDATE SET
   pid = excluded.pid,
   started_at = excluded.started_at,
@@ -286,6 +339,43 @@ ON CONFLICT(id) DO UPDATE SET
   last_error = excluded.last_error`,
 		pid, started, at, lastEvent, lastErr, at, lastErr)
 	return err
+}
+
+const (
+	agentRetentionAge   = 30 * 24 * time.Hour
+	agentMinAuditRows   = 5000
+)
+
+// pruneOldRecords 定期清理超过保留期的终态大载荷与历史记录，防止长期运行写满磁盘。
+func (s *Store) pruneOldRecords(now time.Time) error {
+	cutoffISO := now.Add(-agentRetentionAge).UTC().Format(time.RFC3339)
+	cutoffMS := now.Add(-agentRetentionAge).UnixMilli()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE agent_task SET context_json = ''
+ WHERE status IN ('COMPLETED', 'CANCELLED', 'IGNORED') AND updated_at < ? AND context_json <> ''`, cutoffISO); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_alert
+ WHERE status IN ('sent', 'failed', 'expired', 'superseded', 'unknown') AND event_ms < ?`, cutoffMS); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_recovery_simulation
+ WHERE outcome NOT IN ('pending', 'verifying') AND created_ms < ?`, cutoffMS); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_hang_restart
+ WHERE outcome NOT IN ('claimed', 'requested') AND created_ms < ?`, cutoffMS); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM agent_audit
+ WHERE at < ? AND id NOT IN (SELECT id FROM agent_audit ORDER BY id DESC LIMIT ?)`, cutoffISO, agentMinAuditRows); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SchemaVersion() (int, error) {
@@ -418,13 +508,23 @@ ORDER BY created_at`)
 }
 
 func (s *Store) saveContext(taskID, raw string, now time.Time) error {
-	tx, err := s.db.Begin()
+	return s.saveContextCtx(context.Background(), taskID, raw, now)
+}
+
+func (s *Store) saveContextCtx(ctx context.Context, taskID, raw string, now time.Time) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	at := now.UTC().Format(time.RFC3339)
-	res, err := tx.Exec(`UPDATE agent_task SET context_json=?,status='PENDING',updated_at=?
+	res, err := tx.ExecContext(ctx, `UPDATE agent_task SET context_json=?,status='PENDING',updated_at=?
  WHERE task_id=? AND status IN ('PENDING','COLLECTING') AND (context_json IS NULL OR context_json='')`, raw, at, taskID)
 	if err != nil {
 		return err

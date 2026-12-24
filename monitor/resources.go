@@ -63,7 +63,10 @@ func sampleVolumes(logs, state string, read func(string) (uint64, *Capacity)) []
 }
 
 // 网络卷的系统调用可能无法取消。每个 Runner 最多保留一个未完成的探测，丢弃迟到的结果。
-type volumeProbe struct{ pending chan []DiskSample }
+type volumeProbe struct {
+	pending chan []DiskSample
+	timeout time.Duration
+}
 
 func (p *volumeProbe) sample(logs, state string, read func(string) (uint64, *Capacity)) []DiskSample {
 	if p.pending != nil {
@@ -73,6 +76,10 @@ func (p *volumeProbe) sample(logs, state string, read func(string) (uint64, *Cap
 			return nil
 		}
 	}
+	wait := p.timeout
+	if wait <= 0 {
+		wait = 150 * time.Millisecond
+	}
 	ch := make(chan []DiskSample, 1)
 	p.pending = ch
 	go func() { ch <- sampleVolumes(logs, state, read) }()
@@ -80,7 +87,7 @@ func (p *volumeProbe) sample(logs, state string, read func(string) (uint64, *Cap
 	case d := <-ch:
 		p.pending = nil
 		return d
-	case <-time.After(10 * time.Millisecond):
+	case <-time.After(wait):
 		return nil
 	}
 }

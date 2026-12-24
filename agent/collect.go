@@ -26,16 +26,20 @@ type contextDoc struct {
 }
 
 // CollectPending 给还没有上下文的 PENDING / COLLECTING 任务写 context_json。
-// 单项失败记入 warnings，不把任务标成失败。
+// 单项失败记入 warnings，不把任务标成失败；上下文被取消时中止采集，不落盘残缺结果。
 func CollectPending(stateDir string, opt CollectOptions) (int, error) {
-	if opt.Now.IsZero() {
-		opt.Now = time.Now()
-	}
 	st, err := OpenStore(stateDir)
 	if err != nil {
 		return 0, err
 	}
 	defer st.Close()
+	return collectPendingStore(st, opt)
+}
+
+func collectPendingStore(st *Store, opt CollectOptions) (int, error) {
+	if opt.Now.IsZero() {
+		opt.Now = time.Now()
+	}
 	ids, err := st.tasksWithoutContext()
 	if err != nil {
 		return 0, err
@@ -52,12 +56,16 @@ func CollectPending(stateDir string, opt CollectOptions) (int, error) {
 		}
 		// 同批积压任务共享采集时刻，避免为每条记录重复执行整套 CLI。
 		if raw == nil {
-			raw, err = json.Marshal(buildContext(ctx, opt))
+			doc, berr := buildContextChecked(ctx, opt)
+			if berr != nil {
+				return n, berr
+			}
+			raw, err = json.Marshal(doc)
 		}
 		if err != nil {
 			return n, err
 		}
-		if err := st.saveContext(id, string(raw), opt.Now); err != nil {
+		if err := st.saveContextCtx(ctx, id, string(raw), opt.Now); err != nil {
 			return n, err
 		}
 		n++
@@ -66,10 +74,18 @@ func CollectPending(stateDir string, opt CollectOptions) (int, error) {
 }
 
 func buildContext(ctx context.Context, opt CollectOptions) contextDoc {
+	doc, _ := buildContextChecked(ctx, opt)
+	return doc
+}
+
+func buildContextChecked(ctx context.Context, opt CollectOptions) (contextDoc, error) {
 	doc := contextDoc{
 		RuntimeURL: opt.RuntimeURL,
 		Commands:   map[string]json.RawMessage{},
 		Warnings:   []string{},
+	}
+	if err := ctx.Err(); err != nil {
+		return doc, err
 	}
 	if opt.MonitorDir != "" {
 		raw, _, _ := readObservation(opt.MonitorDir)
@@ -77,19 +93,28 @@ func buildContext(ctx context.Context, opt CollectOptions) contextDoc {
 	}
 	snap, err := fetchRuntime(ctx, opt.RuntimeURL)
 	if err != nil {
+		if ctx.Err() != nil {
+			return doc, ctx.Err()
+		}
 		doc.Runtime = json.RawMessage(`"unavailable"`)
 		doc.Warnings = append(doc.Warnings, "runtime: "+err.Error())
 	} else {
 		doc.Runtime = snap
 	}
 	for _, args := range allowedCLI {
+		if err := ctx.Err(); err != nil {
+			return doc, err
+		}
 		key := strings.Join(args, " ")
 		body, err := runAllowed(ctx, opt.Run, opt.Binary, args)
 		if err != nil {
+			if ctx.Err() != nil {
+				return doc, ctx.Err()
+			}
 			doc.Warnings = append(doc.Warnings, key+": "+err.Error())
 			continue
 		}
 		doc.Commands[key] = body
 	}
-	return doc
+	return doc, ctx.Err()
 }
