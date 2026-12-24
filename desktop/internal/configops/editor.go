@@ -60,6 +60,9 @@ var configSpecs = []fieldSpec{
 	{"security.headers.content_security_policy", "Content-Security-Policy", "security", "textarea", "留空关闭；策略较长时可分行写", nil, ""},
 
 	{"waf.mode", "WAF 模式", "waf", "select", "enforce 阻断 / monitor 只记录 / disabled 不启用", []string{"", "enforce", "monitor", "disabled"}, ""},
+	{"waf.block_threshold", "WAF 阻断阈值", "waf", "number", "0 表示使用默认值 50；需大于记录阈值", nil, ""},
+	{"waf.log_threshold", "WAF 记录阈值", "waf", "number", "0 表示使用默认值 25；达到后记入安全日志", nil, ""},
+	{"waf.detectors", "WAF 全局检测器", "waf", "multiselect", "留空时按站点 location 配置或启用全部检测器", []string{"sqli", "xss", "lfi", "cmdi", "xxe", "ssrf", "ssti", "nosqli", "smuggling", "openredirect", "graphql", "crlf", "ldapi"}, ""},
 
 	{"acme.enabled", "启用自动签发", "acme", "bool", "关闭后走静态证书", nil, ""},
 	{"acme.email", "ACME 邮箱", "acme", "email", "用于注册 ACME 账户", nil, ""},
