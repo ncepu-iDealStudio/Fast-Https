@@ -33,6 +33,11 @@ func observeProcess(pid int) (ProcessSample, error) {
 		return p, err
 	}
 	p = ProcessSample{State: "alive", PID: pid, Identity: fmt.Sprintf("%d:%d", pid, start)}
+	user, e1 := strconv.ParseUint(fields[11], 10, 64)
+	kernel, e2 := strconv.ParseUint(fields[12], 10, 64)
+	if e1 == nil && e2 == nil && clockTicks > 0 {
+		p.cpuSeconds = ptr((float64(user) + float64(kernel)) / clockTicks)
+	}
 	status, err := root.ReadFile("status")
 	if err != nil {
 		return p, nil

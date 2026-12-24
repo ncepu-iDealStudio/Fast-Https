@@ -110,6 +110,12 @@ func TestWindowsAgentHangE2E(t *testing.T) {
 	}
 	metrics := []string{"agent", "metrics", "--json"}
 	waitFor(`"baseline_verified":true`, metrics...)
+	fresh := waitFor(`"cpu_cores":`, metrics...)
+	for _, key := range []string{`"cpu_busy_ratio":`, `"go_runtime":`, `"gc_window":`, `"logs+state"`} {
+		if !strings.Contains(fresh, key) {
+			t.Fatalf("missing %s in %s", key, fresh)
+		}
+	}
 	suspend := func() int {
 		t.Helper()
 		pid := getRuntimeSnapshot(t).Server.PID
@@ -146,7 +152,14 @@ func TestWindowsAgentHangE2E(t *testing.T) {
 	if suspend() != newPID {
 		t.Fatal("unexpected restart")
 	}
-	waitFor(`"cooldown"`, metrics...)
+	offline := waitFor(`"cooldown"`, metrics...)
+	if !strings.Contains(offline, `"cpu_cores":`) || !strings.Contains(offline, `"go_last_success_at":`) || strings.Contains(offline, `"go_runtime":`) {
+		t.Fatal(offline)
+	}
+	history := waitFor(`"runtime_ok":false`, "agent", "metrics", "history", "--json")
+	if !strings.Contains(history, fmt.Sprintf(`"instance":"%d:`, old)) || !strings.Contains(history, fmt.Sprintf(`"instance":"%d:`, newPID)) {
+		t.Fatalf("history missing process boundary: %s", history)
+	}
 	records := waitFor(`"verified"`, audit...)
 	if !json.Valid([]byte(records)) || strings.Count(records, `"requested"`) != 1 {
 		t.Fatal(records)

@@ -13,13 +13,16 @@ import (
 // Runner 驱动采集与落盘：采一次、交给规则引擎、写快照/事件/状态。
 // 判定全在 Engine（rules.go），这里不重复任何规则。
 type Runner struct {
-	cfg    Config
-	col    *Collector
-	sink   *Sink
-	clk    Clock
-	logger *log.Logger
-	engine *Engine
-	certs  *certChecker
+	volumes  volumeProbe
+	baseline resourceBaseline
+	lastGo   string
+	cfg      Config
+	col      *Collector
+	sink     *Sink
+	clk      Clock
+	logger   *log.Logger
+	engine   *Engine
+	certs    *certChecker
 
 	history           []Signal
 	lastEventAt       string
@@ -86,6 +89,7 @@ func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
 		obs.Probe = probeHealth(ctx, r.cfg.HealthPort, min(r.cfg.Timeout.D(), portProbeTimeout))
 	}
 	latest := r.latest(obs)
+	r.resources(&latest)
 	events := r.engine.Observe(obs)
 	latest.Evidence = r.evidence(obs, latest)
 	for i := range events {

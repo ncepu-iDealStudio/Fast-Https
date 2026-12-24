@@ -12,15 +12,15 @@
 
 ## 一、进度与实测证据
 
-### 2026-12-23 进度
+### 2026-12-24 进度
 
 | 能力 | 已验证的范围 | 尚待完成 |
 |---|---|---|
-| 实时监控 | [流量、进程内存与样本时效](../../develop/plans/agent-metrics-m1-result.md)、[Ubuntu 进程读数](../../develop/plans/agent-linux-smoke.md)和[异常分类](../../develop/plans/agent-triage-lab.md)已有记录 | 任务 7 补充系统资源、Go 运行时和历史指标 |
+| 实时监控 | [流量、进程内存与样本时效](../../develop/plans/agent-metrics-m1-result.md)、[Ubuntu 进程读数](../../develop/plans/agent-linux-smoke.md)和[异常分类](../../develop/plans/agent-triage-lab.md)已有记录 | [资源和历史指标](../../develop/plans/agent-resource-lab.md)已完成 Windows 首轮验证，待 Ubuntu 实机对照与长稳测试 |
 | 崩溃与卡死恢复 | [Windows 守护进程](../../develop/plans/windows-watchdog-lab.md)与 Linux systemd 负责崩溃恢复。[卡死自动重启](../../develop/plans/agent-hang-lab.md)已在 Windows 和 Ubuntu 用户级 systemd 演练，默认关闭 | 任务 8 验证过载下的误重启风险。Linux 系统级安装包、升级和专用账号权限仍按任务 0 验收 |
 | 负载、告警与 AI | 任务 6A–6C 已完成候选阈值离线回放、飞书事故通知和单次故障辅助分析 | 任务 8 增加高负载告警，任务 9 增加受控调节、历史趋势分析和桌面展示 |
 
-下一步从[任务 7](#任务-7-资源监控与历史指标)开始。任务 7–9 是开发计划，当前可用功能和开启方式见 [Agent 使用说明](../../feature/22-ai-agent.md)。
+继续[任务 7](#任务-7-资源监控与历史指标)的双平台对照，确认资源读数与开销后再进入任务 8。当前可用功能和开启方式见 [Agent 使用说明](../../feature/22-ai-agent.md)。
 
 ### 2026-12-20 起点
 
@@ -161,8 +161,10 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 | Go 运行时 | goroutine 数、堆在用字节、GC 次数和累计暂停时间，窗口内按计数增量观察 GC 频率和暂停开销 | 区分瞬时值和累计值。对照压测前后及 GC 后的堆变化，避免将一次增长判为泄漏 |
 
 - [ ] 在 Windows 和 Ubuntu 上对照空闲、阶梯负载、短突发和长稳运行。记录采样时间、误差、额外 CPU 和内存开销、读数延迟及失败原因。旧版 Server 缺字段、权限不足和数据过期时显示未知，禁止用零补齐。
-- [ ] Agent 保留最新样本查询，另按实例和时间窗口保存历史摘要，支持按时间范围查询。记录有效样本数和缺口，重启前后分段，禁止跨缺口插值。给历史数据设置保留期限与容量预算，验证清理、磁盘不足和 Agent 重启后的行为。
-- [ ] 联调覆盖 Monitor 中断、Server 无响应和 PID 复用。管理面失联时，Go 指标标明最后成功时间，操作系统指标单独判断新鲜度。历史写入失败不得阻塞事故处理。
+- [x] Agent 保留最新样本查询，另按实例和时间窗口保存历史摘要，支持按时间范围查询。记录有效样本数和缺口，重启前后分段，禁止跨缺口插值。给历史数据设置保留期限与容量预算，验证清理、磁盘不足和 Agent 重启后的行为。
+- [x] 联调覆盖 Monitor 中断、Server 无响应和 PID 复用。管理面失联时，Go 指标标明最后成功时间，操作系统指标单独判断新鲜度。历史写入失败不得阻塞事故处理。
+
+[首轮实测记录](../../develop/plans/agent-resource-lab.md)覆盖 Windows 负载、Monitor 中断、服务卡死恢复以及 SQLite 容量和锁冲突。PID 复用使用模拟身份验证。Linux 已交叉构建，尚未在 Ubuntu 上实测本轮改动。
 
 ### 任务 8 过载识别、重启保护与告警
 

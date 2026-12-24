@@ -9,7 +9,7 @@ import (
 )
 
 func newAgentMetricsCmd() *cobra.Command {
-	return &cobra.Command{
+	c := &cobra.Command{
 		Use:          "metrics",
 		Short:        cli.T("查看 Agent 最新运行指标和采样状态", "show the latest agent metrics and sample freshness"),
 		Args:         cobra.NoArgs,
@@ -53,11 +53,15 @@ func newAgentMetricsCmd() *cobra.Command {
 				if p.PID > 0 {
 					fmt.Fprintf(w, "  pid: %d", p.PID)
 				}
+				if p.CPUCores != nil {
+					fmt.Fprintf(w, "  cpu: %.3f cores", *p.CPUCores)
+				}
 				if p.MemoryBytes != nil {
 					fmt.Fprintf(w, "  memory: %.2f MiB (%s)", float64(*p.MemoryBytes)/(1<<20), p.Source)
 				}
 				fmt.Fprintln(w)
 			}
+			printResources(w, m.Resources)
 			if m.ServiceMetrics != nil {
 				fmt.Fprintf(w, "requests: %d", *m.Requests.Total)
 				if m.Connections != nil {
@@ -90,4 +94,6 @@ func newAgentMetricsCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.AddCommand(newMetricsHistoryCmd())
+	return c
 }

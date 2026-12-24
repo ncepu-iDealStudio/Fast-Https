@@ -24,6 +24,8 @@ VALUES (?, ?, 'PENDING', 0, ?, ?)`, taskID, eventID, at, at)
 
 // Store 是 Agent 自己的 SQLite 文件，不使用 Server 的状态目录。
 type Store struct {
+	history     chan<- historyRecord
+	historyAt   time.Time
 	recovery    *hangController // 只由常驻观测循环持有
 	db          *sql.DB
 	alertTarget string

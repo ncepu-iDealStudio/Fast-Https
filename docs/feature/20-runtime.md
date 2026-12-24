@@ -20,9 +20,11 @@ Invoke-RestMethod http://127.0.0.1:9088/runtime | ConvertTo-Json -Depth 5
 
 `request_duration` 始终出现，桶计数和 `count` 为 0 表示还没有请求。`upstream` 由组合根挂入；未装配代理时该对象省略，装配后即使没有代理流量也输出 0（真实的零）。
 
+`go_runtime` 提供当前 goroutine 数 `goroutines`、堆在用字节 `heap_inuse_bytes`、进程启动以来的 GC 次数 `gc_cycles_total` 和累计暂停纳秒 `gc_pause_ns_total`。堆在用量包含已分配给堆对象但尚未使用的空间，与进程驻留内存的统计范围不同。窗口变化见 [Agent 指标](22-ai-agent.md)。
+
 ## 实现方案
 
-- 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。快照只做原子 `Load`，不持 `Server.mu`，不读无锁的 `Server.Listens`。
+- `runtime/metrics` 原子读取生命周期、连接、请求、状态码、耗时直方图、reload 生成号和监听端口副本。Go 指标来自 `runtime`、`runtime/metrics` 和 `runtime/debug`。快照不持 `Server.mu`，不读无锁的 `Server.Listens`。
 - 状态码按最终写出的响应行归入 2xx/3xx/4xx/5xx。502 与 504 在进入 `responses_5xx_total` 的同时分别计入 `responses_502_total`、`responses_504_total`。500、503 和其他 5xx 只进合计。`schema_version` 仍是 `"1"`。
 - HTTP 出口在组合根 `cmd/runtime_endpoint.go`。`StartHandler` 在写 PID 之后、`InitSystem` 之前启动监听；`RegisterServices` 把关闭挂到 `core.Services.AfterStop`，并把 `modules/proxy` 的上游计数挂为 `upstream` 分段。
 - 分段注册：`metrics.RegisterSection` 供组合根挂入功能包数据，`runtime` 不 import `modules`。

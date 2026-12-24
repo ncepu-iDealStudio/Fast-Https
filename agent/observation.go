@@ -180,10 +180,21 @@ func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Durat
 	if err = tx.Commit(); err != nil {
 		return delay, err
 	}
+	if st.history != nil && sample != nil && !sample.At.Equal(st.historyAt) {
+		if record, ok := summarize(sample); ok {
+			select {
+			case st.history <- record:
+				st.historyAt = sample.At
+			default:
+			}
+		}
+	}
 	return delay, readErr
 }
 
 func (st *Store) watchObservations(ctx context.Context, cfg Config) {
+	stopHistory := st.startHistory(cfg.StateDir)
+	defer stopHistory()
 	if cfg.AutoRestartHang {
 		st.recovery = &hangController{}
 	}

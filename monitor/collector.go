@@ -51,6 +51,7 @@ func (k FailKind) String() string {
 // Snapshot 是 Monitor 侧对 /runtime 的最小复制。
 // 它只声明自己要用的字段，不依赖 runtime/metrics，也不跟着 Server 的结构体走。
 type Snapshot struct {
+	Go            *GoSample       `json:"go_runtime,omitempty"`
 	SchemaVersion string          `json:"schema_version"`
 	ObservedAt    string          `json:"observed_at"`
 	Server        ServerInfo      `json:"server"`
@@ -151,7 +152,8 @@ func (c *Collector) Collect(ctx context.Context, at time.Time) Observation {
 
 	var wire struct {
 		Snapshot
-		Requests struct {
+		OptionalGo json.RawMessage `json:"go_runtime"`
+		Requests   struct {
 			Active int64   `json:"active"`
 			Total  *uint64 `json:"total"`
 		} `json:"requests"`
@@ -166,6 +168,11 @@ func (c *Collector) Collect(ctx context.Context, at time.Time) Observation {
 		return obs
 	}
 	snap := wire.Snapshot
+	// 可选的运行时字段不参与健康判定，兼容旧版和不同版本的 Server。
+	var goStats GoSample
+	if json.Unmarshal(wire.OptionalGo, &goStats) == nil && (goStats.Goroutines != nil || goStats.HeapInUseBytes != nil || goStats.GCCount != nil || goStats.PauseNS != nil) {
+		snap.Go = &goStats
+	}
 	if snap.SchemaVersion != SchemaVersion {
 		obs.Kind = FailSchema
 		obs.Err = fmt.Errorf("snapshot schema_version %q is not supported (want %q)", snap.SchemaVersion, SchemaVersion)

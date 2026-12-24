@@ -110,6 +110,8 @@ func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
 	if err != nil {
 		return err
 	}
+	stopHistory := st.startHistory(cfg.StateDir)
+	defer stopHistory()
 	_, err = st.refreshObservation(ctx, cfg)
 	st.Close()
 	if err != nil {

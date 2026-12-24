@@ -31,6 +31,7 @@ func observeProcess(pid int) (ProcessSample, error) {
 		return p, err
 	}
 	p = ProcessSample{State: "alive", PID: pid, Identity: fmt.Sprintf("%d:%d", pid, created.Nanoseconds())}
+	p.cpuSeconds = ptr((float64(ticks(user)) + float64(ticks(kernel))) / 1e7)
 	var m memoryCounters
 	m.Size = uint32(unsafe.Sizeof(m))
 	if processMemoryInfo.Find() == nil {
