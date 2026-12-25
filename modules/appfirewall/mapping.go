@@ -1,23 +1,22 @@
 // mapping.go 把配置（location 的 appfirewall 规则名、全局 waf 块）
-// 映射为 GuardianWAF 的检测器选项。
+// 映射为 GuardianWAF 的检测器、灵敏度、阈值与排除策略。
 package appfirewall
 
 import (
+	"sort"
+	"strings"
+
 	"fast-https/config"
 	"fast-https/infra/logging"
+
+	"github.com/guardianwaf/guardianwaf"
 )
-
-// wafDetectorNames 是 v0.6.0 的全部检测器（WithDetector 合法名）。
-var wafDetectorNames = []string{"sqli", "xss", "lfi", "cmdi", "xxe", "ssrf"}
-
-// legacyRuleMap 把旧 appfirewall 规则名映射到检测器名。
-var legacyRuleMap = map[string]string{
-	"sql": "sqli",
-	"xss": "xss",
-}
 
 // wafConfigured 报告是否有任何 location 或全局块启用了防火墙。
 func wafConfigured(cfg *config.Fast_Https) bool {
+	if cfg == nil {
+		return false
+	}
 	if cfg.Waf != nil {
 		return true
 	}
@@ -31,53 +30,142 @@ func wafConfigured(cfg *config.Fast_Https) bool {
 	return false
 }
 
-// resolveDetectors 计算启用的检测器集合：
-// location 的 appfirewall 名（含旧规则名映射）与直写检测器名取并集；
-// 全局 waf 块存在但没有 location 级配置时启用全部检测器。
-func resolveDetectors(cfg *config.Fast_Https) (map[string]bool, bool) {
-	set := make(map[string]bool)
-	for i := range cfg.Servers {
-		for j := range cfg.Servers[i].Path {
-			for k, v := range locationDetectors(cfg.Servers[i].Path[j].AppFireWall) {
-				if v {
-					set[k] = true
-				}
-			}
-		}
-	}
-	globalOnly := false
-	if len(set) == 0 && cfg.Waf != nil {
-		globalOnly = true
-		// 显式 waf 块 = 全量启用
-		for _, name := range wafDetectorNames {
-			set[name] = true
-		}
-	}
-	return set, globalOnly
-}
-
-func locationDetectors(rules []string) map[string]bool {
+// normalizeDetectorSet 将规则名列表归一化为去重后的检测器集合。
+// 无法识别的名称会记一条告警并忽略（配置校验层已前置拦截）。
+func normalizeDetectorSet(rules []string) map[string]bool {
 	set := make(map[string]bool, len(rules))
 	for _, rule := range rules {
-		name, ok := legacyRuleMap[rule]
-		if !ok {
-			if isKnownDetector(rule) {
-				name = rule
-			} else {
-				logging.ConsoleLog.Warn().Msgf("appfirewall: unknown rule %q is ignored", rule)
-				continue
-			}
+		if name, ok := config.NormalizeWAFDetector(rule); ok {
+			set[name] = true
+		} else if strings.TrimSpace(rule) != "" {
+			logging.ConsoleLog.Warn().Msgf("appfirewall: unknown rule %q is ignored", rule)
 		}
-		set[name] = true
 	}
 	return set
 }
 
-func isKnownDetector(name string) bool {
-	for _, d := range wafDetectorNames {
-		if d == name {
-			return true
+// detectorSetKey 生成检测器集合的稳定排序键，用于对相同策略的 location 复用同一引擎实例。
+func detectorSetKey(set map[string]bool) string {
+	if len(set) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(set))
+	for name, on := range set {
+		if on {
+			names = append(names, name)
 		}
 	}
-	return false
+	sort.Strings(names)
+	return strings.Join(names, ",")
+}
+
+// resolveGlobalDetectors 解析全局默认启用的检测器集合以及是否对未显式配置的 location 生效。
+func resolveGlobalDetectors(cfg *config.Fast_Https) (map[string]bool, bool) {
+	if cfg == nil || cfg.Waf == nil {
+		return nil, false
+	}
+	// 显式指定了 waf.detectors 时，全局策略即使用该列表并对所有未单独覆盖的 location 生效。
+	if len(cfg.Waf.Detectors) > 0 {
+		return normalizeDetectorSet(cfg.Waf.Detectors), true
+	}
+	// 未指定 waf.detectors：检查是否有 location 配置了 appfirewall。
+	// 若没有任何 location 配置，则全局 waf 块等价于启用全部受支持的检测器。
+	hasLocationRule := false
+	for i := range cfg.Servers {
+		for j := range cfg.Servers[i].Path {
+			if len(cfg.Servers[i].Path[j].AppFireWall) > 0 {
+				hasLocationRule = true
+				break
+			}
+		}
+		if hasLocationRule {
+			break
+		}
+	}
+	if hasLocationRule {
+		return nil, false
+	}
+	all := make(map[string]bool, len(config.WAFDetectorNames()))
+	for _, name := range config.WAFDetectorNames() {
+		all[name] = true
+	}
+	return all, true
+}
+
+// collectLocationPolicies 收集所有 location 使用到的检测器集合（按规范 key 去重）。
+func collectLocationPolicies(cfg *config.Fast_Https) map[string]map[string]bool {
+	policies := make(map[string]map[string]bool)
+	if cfg == nil {
+		return policies
+	}
+	for i := range cfg.Servers {
+		for j := range cfg.Servers[i].Path {
+			rules := cfg.Servers[i].Path[j].AppFireWall
+			if len(rules) == 0 {
+				continue
+			}
+			set := normalizeDetectorSet(rules)
+			key := detectorSetKey(set)
+			if key != "" {
+				policies[key] = set
+			}
+		}
+	}
+	return policies
+}
+
+func resolveThresholds(w *config.WAFConfig) (block, log int) {
+	block = config.DefaultWAFBlockThreshold
+	log = config.DefaultWAFLogThreshold
+	if w == nil {
+		return block, log
+	}
+	if w.BlockThreshold > 0 {
+		block = w.BlockThreshold
+	}
+	if w.LogThreshold > 0 {
+		log = w.LogThreshold
+	}
+	return block, log
+}
+
+func resolveMultipliers(w *config.WAFConfig) map[string]float64 {
+	out := make(map[string]float64)
+	if w == nil {
+		return out
+	}
+	for raw, mult := range w.Multipliers {
+		if name, ok := config.NormalizeWAFDetector(raw); ok && mult > 0 {
+			out[name] = mult
+		}
+	}
+	return out
+}
+
+func resolveExclusions(w *config.WAFConfig) []guardianwaf.ExclusionConfig {
+	if w == nil || len(w.Exclusions) == 0 {
+		return nil
+	}
+	out := make([]guardianwaf.ExclusionConfig, 0, len(w.Exclusions))
+	for _, exc := range w.Exclusions {
+		p := strings.TrimSpace(exc.Path)
+		if p == "" {
+			continue
+		}
+		dets := make([]string, 0, len(exc.Detectors))
+		for _, raw := range exc.Detectors {
+			if name, ok := config.NormalizeWAFDetector(raw); ok {
+				dets = append(dets, name)
+			}
+		}
+		if len(dets) == 0 {
+			continue
+		}
+		out = append(out, guardianwaf.ExclusionConfig{
+			Path:      p,
+			Detectors: dets,
+			Reason:    exc.Reason,
+		})
+	}
+	return out
 }

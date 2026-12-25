@@ -73,13 +73,14 @@ func (b *Blacklist) Remove(entry string) error {
 	return fmt.Errorf("IP 或 IP 段 %s 不在黑名单中", entry)
 }
 
-// Contains 报告 ip 是否命中黑名单（按展开后的 IP 线性比对）。
+// Contains 报告 ip 是否命中黑名单（IPv4/IPv6 及 IPv4-mapped IPv6 归一化后比对）。
 func (b *Blacklist) Contains(ip string) bool {
+	target := normalizeIP(ip)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for _, e := range b.entries {
 		for _, listed := range e.IPs {
-			if listed == ip {
+			if normalizeIP(listed) == target {
 				return true
 			}
 		}
@@ -129,8 +130,9 @@ func IsInBlacklist(ev *core.Event) bool {
 	}
 	stats.blacklistRejected.Add(1)
 
-	ev.RR.Res = response.ResponseInit()
-	ev.RR.Req = request.RequestInit(false)
+	if ev.RR.Req == nil {
+		ev.RR.Req = request.RequestInit(false)
+	}
 	ev.RR.Res = response.DefaultBlackBan()
 	log := dynlog.DynLogger{}
 	dynlog.Log(&log, ev)

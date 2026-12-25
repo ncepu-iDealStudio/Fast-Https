@@ -262,7 +262,7 @@ Linux / macOS 上 `stop` 发送 `SIGTERM`，服务会关闭监听并等在途请
 | `pid` | pid 文件路径，`status` / `stop` 依赖它 |
 | `log_root` | 日志目录，默认 `./logs` |
 | `engine` | 预留的主从注册字段，当前不参与运行逻辑 |
-| `waf` | 全局应用防火墙：`{"mode": "enforce" \| "monitor" \| "disabled"}` |
+| `waf` | 全局应用防火墙：支持 `mode`（`enforce` / `monitor` / `disabled`）、`block_threshold`、`log_threshold`、`detectors`（13 类检测器）、`multipliers` 与路径 `exclusions`；可用 `config waf` 或桌面端设置页管理 |
 | `http` | HTTP 服务主体，见下 |
 | `acme` | ACME 自动签发与续期，见 7.1。缺省即关闭，行为与老版本一致 |
 | `security` | Host 校验与安全响应头，见 5.5。缺省只加 `X-Content-Type-Options: nosniff` |
@@ -697,6 +697,7 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `config show` | 显示磁盘上的主配置与 `http.include` 站点，口令、令牌等敏感值一律脱敏；`--section` 可选 `http`、`acme`、`security`、`tls`、`proxy`、`waf`、`sites` |
 | `config tls` | 写入顶层 `tls.default_certificate`（`--cert` 与 `--key` 必须成对，文件必须存在）；只重写 `tls` 段、保留注释；两个参数传空清除；`--dry-run` 只打印；`config tls show` 查看 |
 | `config proxy` | 写入顶层 `proxy` 段（`--trusted-proxies`、`--max-hops`、`--preserve-host`）；只重写 `proxy` 段、保留注释；全部传默认值删除该段；`--dry-run` 只打印；`config proxy show` 查看 |
+| `config waf` | 写入顶层 `waf` 段（`--mode`、`--block-threshold`、`--log-threshold`、`--detectors`、`--clear`）；只重写 `waf` 段、保留注释；`--dry-run` 只打印；`config waf show` 查看 |
 | `config validate` | 校验当前配置，或用 `--candidate` 校验一棵候选目录（`fast-https.json` + `conf.d`）；只校验，不应用；失败退出码 5；路径含 `..` 或符号链接逃出目录时退出码 2 |
 | `config versions` | 列出状态目录里的配置快照。版本号是 `vYYYY.MM.DD.N`（如 `v2026.11.18.1`，同一天递增），`active` 由当前磁盘配置树哈希决定，都不匹配则 `drift:true`。快照包含主配置、`conf.d` 与服务证书/私钥（不含 ACME 存储目录）；版本永久保留 |
 | `config versions delete <版本>` | 手动删除一个历史版本快照；当前 active 版本不能删，operation 记录保留。`--dry-run` 只校验并显示会删除的版本。脚本/非终端中必须 `--yes`，终端中会询问 `y/N` |

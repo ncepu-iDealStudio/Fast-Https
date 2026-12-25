@@ -111,12 +111,8 @@ func validateConfigAt(configPath string, opts validateOpts) ([]string, error) {
 		baseDir = filepath.Dir(configPath)
 	}
 
-	if root.WAF != nil {
-		switch root.WAF.Mode {
-		case "", "enforce", "monitor", "disabled":
-		default:
-			return nil, fmt.Errorf("waf.mode is invalid: %s (want enforce, monitor or disabled)", root.WAF.Mode)
-		}
+	if err := model.ValidateWAF(root.WAF); err != nil {
+		return nil, err
 	}
 
 	if err := acme.Validate(root.Acme); err != nil {
@@ -504,6 +500,10 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 		}
 
 		if err := validateLocationAuth(&loc.Auth, where, i); err != nil {
+			return err
+		}
+
+		if err := model.ValidateLocationAppFirewall(loc.AppFireWall, where, i); err != nil {
 			return err
 		}
 

@@ -1,0 +1,22 @@
+# Fast-Https WAF 与安全加固专项任务验收矩阵（WAF_TASK_MATRIX）
+
+**负责人**：马曦晨  
+**分支**：`feat/maxichen-waf-security-hardening`（基线 `origin/develop` `a0183b9`）  
+**更新日期**：2026-12-24
+
+| 任务名称 | 所属职责 | 优先级 | 现状证据 | 变更文件 | 实现方案 | 对应测试 | 测试结果 | 验收状态 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 竞品深度调研（Nginx/Caddy/雷池/GuardianWAF） | 竞品调研负责人 | P0 | 组会纪要 2026-12-19 明确要求 | `docs/research/Fast-Https-竞品调研与技术演进报告.md` + DOCX/PDF | 17 章完整调研，19 处官方/RFC/OWASP 引用 + 12 维决策与评分矩阵 | 文档一致性核查 + PDF 排版检查 | 完整交付 | ✅ 已验收 |
+| GuardianWAF 演进评估与稳定版升级（v0.6.0→v0.7.0） | WAF 负责人 | P0 | v0.6.0 `Check` 忽略 `monitor` 且隐式启用限流 | `go.mod`, `go.sum` | 升级至 MIT 零依赖稳定版 v0.7.0，修复 `Check` 模式与限流冲突，扩展至 13 检测器 | `modules/appfirewall/...` (`-race`) | PASS | ✅ 已验收 |
+| 修复 `monitor` 模式阻断缺陷与反写测试 | WAF 负责人 | P0 | `waf_test.go:57` 断言写反，monitor 实际阻断 | `modules/appfirewall/waf.go`, `waf_test.go` | 显式处理 `ModeMonitor` 只记 Info 日志不阻断，修正并增强断言 | `TestWAFMonitorDoesNotBlockAndLogs`, `TestWAFEndToEndStaticAndProxyModes` | PASS | ✅ 已验收 |
+| Per-Location 策略隔离与检测器全纳管（13 类） | WAF 负责人 | P0 | `waf.go` 单引擎导致跨 location 总分污染 | `modules/appfirewall/waf.go`, `mapping.go`, `config/internal/model/waf.go` | 按归一化检测器集合去重构建隔离 `policyEngines`，显式开关全部 13 类检测器 | `TestWAFPerLocationRuleIsolation`, `TestNormalizeDetectorNames` | PASS | ✅ 已验收 |
+| 阈值、灵敏度倍率与作用域排除规则 | Web 安全建设 | P1 | 原 `WAFConfig` 仅支持 `mode` | `config/internal/model/waf.go`, `types.go`, `validate.go`, `waf.go` | 新增 `block_threshold`/`log_threshold`/`detectors`/`multipliers`/`exclusions` 及严格校验（禁根路径全免检） | `TestValidateWAF`, `TestWAFThresholdMultiplierAndExclusions` | PASS | ✅ 已验收 |
+| 并发安全热重载与在途请求保护 | WAF 负责人 | P0 | `current.Store` 后立刻 `Close` 旧引擎存在竞态 | `modules/appfirewall/waf.go` | `buildMu` 串行化 + `wafState` 在途引用计数延迟关闭 + 失败保留旧引擎 | `TestWAFBuildRaceAndIdempotentShutdown`, `TestWAFInvalidReloadKeepsPreviousEngine` | PASS (`-race`) | ✅ 已验收 |
+| 安全事件日志脱敏、防洪水与 `/runtime` 统计 | Web 安全建设 | P1 | 原日志缺字段、无脱敏、无统计、monitor 仅 Debug | `modules/appfirewall/adapter.go`, `stats.go`, `waf.go`, `cmd/internal/servicecmd/handlers.go` | 剥离 query 与控制字符、每 IP 限频防洪水、无高基数原子统计注册 `/runtime` `"waf"` 段 | `TestSanitizeLogPathStripsQueryAndControlChars`, `TestWAFBlockLogCarriesUnifiedFields`, `TestWAFEndToEndStaticAndProxyModes` | PASS | ✅ 已验收 |
+| S-12a：Location 限流超容量 fail-closed | Web 安全建设 | P0 | `modules/safe/counts.go:122` 超容直接 `return true` | `modules/safe/counts.go`, `safe.go` | 超容强制清扫后 fail-closed 拒绝新 IP 并记 `LocationCapacityRejected` | `TestCountLimitCapacityExhaustionFailClosed` | PASS (`-race`) | ✅ 已验收 |
+| S-12b：Keep-alive 与 H2 请求级访问控制复检 | HTTP 协议安全 | P0 | `events.go`/`events_h2.go` 仅建连检查一次 | `runtime/events/events.go`, `events_h2.go`, `modules/safe/blacklist.go` | 复用连接上第 2 个及后续请求/流复检 `ConnFilter` | `TestKeepAliveRechecksConnFilterPerRequest`, `TestH2RechecksConnFilterOnSubsequentStreams` | PASS (`-race`) | ✅ 已验收 |
+| 高基数限流内存保护与 IPv4/IPv6 归一化 | Web 安全建设 | P1 | `limit.go` 每次 `allow` 全扫 map；未归一化 mapped IPv6 | `modules/safe/limit.go`, `safe.go`, `blacklist.go` | 30s 节流清扫 + 100k 桶上限；`netip.ParseAddr().Unmap()` 统一 IPv4/IPv6 | `TestIPv4AndIPv6NormalizationConsistency`, `TestIPLimitersConcurrentAndSweep` | PASS (`-race`) | ✅ 已验收 |
+| HTTP 协议安全遗留项（S-01a/b/c、S-06a、S-08a、S-22a） | HTTP 协议安全 | P0 | `security-and-bugfix-followup.md` 未闭环项 | `runtime/request/parse.go`, `normalize.go`, `runtime/events/events.go`, `events_h2.go` | 多行 TE 合并与冲突 400、前导 CRLF 计入 headerLen、无 CL 清空 body、绝对 URI 规范化、multipart 缺 boundary 400、H2 空正文跳过读取 | `runtime/request/security_hardening_test.go`, `runtime/events/security_hardening_test.go` | PASS (`-race`) | ✅ 已验收 |
+| 修复基线失败 `TestKeepAliveRequestIsFullyReset` | HTTP 协议安全 | P1 | testdata LF 行尾触发严格 CRLF 校验失败 | `runtime/request/testdata/keepalive-*.http`, `keepalive_reset_test.go` | 恢复标准 CRLF 样本并增加跨平台头部换行规范化 | `TestKeepAliveRequestIsFullyReset` | PASS | ✅ 已验收 |
+| CLI / 桌面端 GUI / i18n / 文档与生成物同步 | 工程交付规范 | P1 | AGENT.md 硬规则 3 & 6 强制要求 | `config/internal/wafconf/write.go`, `cmd/internal/configcmd/waf.go`, `desktop/internal/configops/editor.go`, `zh-CN.ts`, `en-US.ts`, `docs/usage.md`, `fast-https.1`, `usage.html` | 新增 `config waf`/`show`、桌面端设置页 3 字段与 829 键双语同步、重生成 man/HTML | `TestConfigWAFDryRunAndShow`, `TestConfigSpecsCoverWAF`, `i18n:check`, `tools/manpage`, `tools/docgen` | PASS | ✅ 已验收 |
+| 性能基准对比与 WAF 安全体系建设报告 | WAF 负责人 | P1 | 需同环境基线与修改版实测数据及正式报告 | `modules/appfirewall/perf_comparison_test.go`, `docs/research/Fast-Https-WAF安全防护体系设计与建设报告.md` + DOCX/PDF | 9,600 请求 16 并发实测 + 微基准 + 22 章完整建设报告 | `BenchmarkWAF*`, `TestWAFHTTPPerfComparison` | PASS（+51µs, 67k QPS, 0% 错误） | ✅ 已验收 |

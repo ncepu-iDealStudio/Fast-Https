@@ -37,6 +37,7 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 		return
 	}
 
+	reqSeq := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -52,6 +53,15 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 			if parseRequest(ev, fif) != 1 {
 				return
 			}
+
+			// S-12b：keep-alive 复用连接上的第 2 个及后续请求必须复检黑名单与全局限流，
+			// 防止连接建立后被封禁的客户端或高频复用连接绕过连接级拦截。
+			// 首个请求（reqSeq == 0）已在建连时检查过，避免单请求双重扣减令牌。
+			if reqSeq > 0 && !fif.Fif.ConnFilter(ev) {
+				metrics.NoteRejected()
+				return
+			}
+			reqSeq++
 
 			EventHandler(ev, fif)
 
@@ -214,6 +224,10 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 				rejectHeaderTooLarge(ev)
 				return 0
 			}
+			// 同步剥除前导 CRLF，使后续 ParseBody 看到的缓冲起点与 ParseHeader 一致。
+			for bytes.HasPrefix(byte_row, []byte("\r\n")) {
+				byte_row = byte_row[2:]
+			}
 			break
 		}
 		if parse != request.RequestNeedReadMore {
@@ -286,13 +300,10 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	if rr.Req.HeaderFold("Transfer-Encoding") != "" {
 		rr.Req.DelHeader("Transfer-Encoding")
 	}
-	// 无 Content-Length 的 GET/HEAD/OPTIONS/TRACE 请求不应携带请求体，
-	// 丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止被 ByteRow 拼接转发成走私请求。
+	// RFC 9112 §6.3 规则 7：非 chunked 且无 Content-Length 的请求（不含合法无 CL multipart）
+	// 正文长度为 0，统一丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止 pipelining 走私。
 	if rr.Req.GetContentLength() == "" && !strings.Contains(strings.ToLower(rr.Req.GetContentType()), "multipart/form-data") {
-		switch rr.Req.Method {
-		case "GET", "HEAD", "OPTIONS", "TRACE":
-			rr.Req.Body.Reset()
-		}
+		rr.Req.Body.Reset()
 	}
 
 	// 请求体可能随首个数据包完整到达（ParseBody 一次就读完了），此时下面的
@@ -350,13 +361,14 @@ func maxHeaderSize() int {
 	return config.DEFAULT_MAX_HEADER_SIZE
 }
 
-// headerLen 返回头部段长度（含终止空行）；头还没读完时返回已读字节数。
+// headerLen 返回头部段长度（含前导 CRLF 与终止空行）；头还没读完时返回已读字节数。
 func headerLen(b []byte) int {
-	for bytes.HasPrefix(b, []byte("\r\n")) {
-		b = b[2:]
+	leading := 0
+	for bytes.HasPrefix(b[leading:], []byte("\r\n")) {
+		leading += 2
 	}
-	if i := bytes.Index(b, []byte("\r\n\r\n")); i >= 0 {
-		return i + 4
+	if i := bytes.Index(b[leading:], []byte("\r\n\r\n")); i >= 0 {
+		return leading + i + 4
 	}
 	return len(b)
 }
