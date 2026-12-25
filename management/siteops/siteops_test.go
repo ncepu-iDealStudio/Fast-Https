@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"fast-https/config"
 	"fast-https/management/cfgver"
 	"fast-https/management/operation"
 	"fast-https/management/state"
@@ -745,4 +746,96 @@ func mustHash(t *testing.T, live string) string {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// TestSiteAddRestoresMissingHttpInclude 复刻用户手改 fast-https.json 删掉 http.include
+// 后再执行 site add 的场景：事务应自动在主配置补回 ./conf.d，使新增站点端口真正被加载。
+func TestSiteAddRestoresMissingHttpInclude(t *testing.T) {
+	cases := []struct {
+		name string
+		main string
+	}{
+		{
+			name: "inline_server_without_include",
+			main: `{
+  // 用户按旧教程手写的精简主配置
+  "log_root": "./logs",
+  "http": {
+    "server": [
+      {
+        "listen": 18080,
+        "server_name": "inline.example",
+        "location": [{"url": "/", "type": "local", "root": "."}]
+      }
+    ]
+  }
+}`,
+		},
+		{
+			name: "no_http_section",
+			main: `{"log_root": "./logs"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			liveDir := filepath.Join(work, "config")
+			docroot := filepath.Join(work, "www")
+			if err := os.MkdirAll(liveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(docroot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			liveMain := filepath.Join(liveDir, "fast-https.json")
+			if err := os.WriteFile(liveMain, []byte(tc.main), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(work)
+
+			reload := &countReload{}
+			var probed []int
+			eng := &txn.Engine{
+				State:    state.Dir{Root: filepath.Join(work, "state"), Alive: func(int, string) bool { return true }},
+				Reloader: reload,
+				Probe:    func(p int) bool { probed = append(probed, p); return true },
+				Bind:     func(int) error { return nil },
+			}
+
+			res, err := runAdd(t, eng, liveMain, "added.example", docroot, "inc-"+tc.name, false)
+			if err != nil {
+				t.Fatalf("site add failed: %v", err)
+			}
+			if res.Operation.Status != operation.StatusSucceeded {
+				t.Fatalf("status = %s", res.Operation.Status)
+			}
+			dirs, err := config.SiteDirsFromFile(liveMain)
+			if err != nil || len(dirs) != 1 {
+				t.Fatalf("SiteDirsFromFile = %v, err=%v", dirs, err)
+			}
+			ports, err := config.ListenPortsFromFile(liveMain)
+			if err != nil {
+				t.Fatalf("ListenPortsFromFile: %v", err)
+			}
+			foundPort := false
+			for _, p := range ports {
+				if p == 18081 {
+					foundPort = true
+				}
+			}
+			if !foundPort {
+				t.Fatalf("added site port 18081 not loaded from main config, got ports=%v", ports)
+			}
+			foundProbe := false
+			for _, p := range probed {
+				if p == 18081 {
+					foundProbe = true
+				}
+			}
+			if !foundProbe {
+				t.Fatalf("expected health probe on new port 18081, probed=%v", probed)
+			}
+		})
+	}
 }
