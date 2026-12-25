@@ -106,6 +106,26 @@ type jsonPath struct {
 	Zip            []string      `json:"zip"`
 	Try            []Try         `json:"try"`
 	AllowMethods   []string      `json:"allow_methods"`
+	// SymlinkPolicy 控制静态根里的符号链接：allow / reject / check-at-load。
+	SymlinkPolicy string `json:"symlink_policy"`
+	// PreserveHost 为 false 时把 Host 改写成上游地址；默认透传。
+	PreserveHost *bool `json:"preserve_host"`
+	// ForwardedFor 控制代理追加 X-Forwarded-For 的策略。
+	ForwardedFor *jsonForwardedFor `json:"forwarded_for"`
+	// Compress 是压缩协商的附加约束（最小长度、跳过类型）。
+	Compress *jsonCompress `json:"compress"`
+}
+
+// jsonForwardedFor 是 location 级的 XFF 策略。
+type jsonForwardedFor struct {
+	MaxHops        int      `json:"max_hops"`
+	TrustedProxies []string `json:"trusted_proxies"`
+}
+
+// jsonCompress 是 location 级的压缩约束。
+type jsonCompress struct {
+	MinLength int      `json:"min_length"`
+	SkipTypes []string `json:"skip_types"`
 }
 
 type jsonErrorPage struct {
@@ -145,5 +165,6 @@ type jsonConfig struct {
 	WAF      *WAFConfig      `json:"waf"`
 	Acme     *AcmeConfig     `json:"acme"`
 	Security *SecurityConfig `json:"security"`
+	TLS      *TLSConfig      `json:"tls"`
 	HTTP     jsonHTTP        `json:"http"`
 }

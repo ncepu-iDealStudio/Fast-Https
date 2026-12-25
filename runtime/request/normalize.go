@@ -1,6 +1,9 @@
 package request
 
-import "strings"
+import (
+	"runtime"
+	"strings"
+)
 
 // MaxPathLength 是请求目标（路径 + 查询串）允许的最大长度。
 // 超过直接按 400 拒绝：location 正则会作用在整条路径上，超长输入
@@ -52,7 +55,48 @@ func NormalizePath(target string) (string, bool) {
 	if merged == "" {
 		merged = "/"
 	}
+	// Windows 语义下 "file." 与 "file " 会被文件系统归一成 "file"，
+	// CON/NUL 这类保留名会被映射到设备。只在 Windows 上拒绝，
+	// 其他平台保持原样（这类名字是合法文件名）。
+	if runtime.GOOS == "windows" && !windowsPathSafe(merged) {
+		return "", false
+	}
 	return merged + query, true
+}
+
+// windowsReservedNames 是 Windows 的设备保留名（不含扩展名时的判定基准）。
+var windowsReservedNames = func() map[string]struct{} {
+	names := []string{"CON", "PRN", "AUX", "NUL"}
+	for i := 1; i <= 9; i++ {
+		names = append(names, "COM"+string(rune('0'+i)), "LPT"+string(rune('0'+i)))
+	}
+	m := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		m[n] = struct{}{}
+	}
+	return m
+}()
+
+// windowsPathSafe 逐段检查 Windows 下的危险名字：
+// 以点或空格结尾的段、以及 CON/NUL/COM1 这类保留设备名（含带扩展名的形式）。
+// "." 与 ".." 交给既有的路径逃逸检查处理，不在这里重复判。
+func windowsPathSafe(path string) bool {
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return false
+		}
+		base := seg
+		if i := strings.IndexByte(base, '.'); i >= 0 {
+			base = base[:i]
+		}
+		if _, reserved := windowsReservedNames[strings.ToUpper(strings.TrimSpace(base))]; reserved {
+			return false
+		}
+	}
+	return true
 }
 
 // decodePercentOnce 解码一层百分号转义。非法转义（% 后面不是两位十六进制）

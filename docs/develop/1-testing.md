@@ -17,6 +17,7 @@ go vet ./...                  # 静态检查
 | 包内 `*_test.go` | 白盒：未导出逻辑、并发竞争、基准 | `runtime/listener/hot_update_race_test.go`、`runtime/request/parse_bench_test.go` |
 | `tests/unit_test/...` | 黑盒：导出 API、配置校验、格式 | `tests/unit_test/runtime/request` |
 | `tests/client_test/` | E2E：子进程起真实服务走网络 | proxy/h2/reload 三篇 |
+| `tests/perf/` | 真实二进制性能基线、PGO 对照、门控长稳测试 | static/proxy/mixed、1000 请求 goroutine 差分 |
 | `tests/arch/` | 架构守卫：import 分层规则 | layering_test.go |
 | `tests/packaging/` | 打包守卫：行尾、logrotate 覆盖、卸载语义、脚本结构 | `lf_test.go`、`logrotate_test.go` |
 | `tests/packaging/distro/` | 容器内实机验证：真装一遍 deb/rpm/apk | `deb.sh`、`rpm.sh`、`apk.sh`、`upgrade.sh` |
@@ -38,6 +39,26 @@ go test ./runtime/request/ -bench . -benchmem -benchtime=2s -run xxx
 ```
 
 现有基准：解析器 vs net/http（`parse_bench_test.go`）。写基准的教训：流式喂入用固定内存的 cycleReader，`bytes.Repeat(…, b.N)` 会随迭代数膨胀到数百 MB 引入 GC 噪声。
+
+### 真实二进制性能基线
+
+`tests/perf` 使用标准库启动临时服务、上游和静态站点，覆盖 static/proxy/mixed，输出 QPS、P50/P99、错误数与二进制大小：
+
+```powershell
+New-Item -ItemType Directory -Force .\.perf | Out-Null
+go build -o .\.perf\fast-https.exe .
+go run ./tests/perf -binary .\.perf\fast-https.exe -scenario all -duration 10s -warmup 1s -concurrency 16 -out .\.perf\baseline.json
+```
+
+长稳测试默认门控，完成 1000 次短连接请求后要求 goroutine 回落到基线 ±5：
+
+```powershell
+$env:FASTHTTPS_PERF_LONG_RUN = "1"
+go test -race ./tests/perf -run '^TestGoroutineStability$' -count=1 -v
+Remove-Item Env:FASTHTTPS_PERF_LONG_RUN
+```
+
+PGO 对照运行 `tests/perf/pgo.ps1`（Unix 用 `pgo.sh`）。详见 [tests/perf/README.md](../../tests/perf/README.md)。性能报告默认写入被忽略的 `.perf/`，实测达标前不生成 `default.pgo`。
 
 ## 架构守卫
 

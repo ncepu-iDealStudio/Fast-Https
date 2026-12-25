@@ -230,6 +230,17 @@ func TestCandidateSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestCandidateUnresolvableSymlinkFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "broken")
+	if err := os.Symlink(filepath.Join(root, "missing"), target); err != nil {
+		t.Skipf("无法创建符号链接：%v", err)
+	}
+	if err := withinRoot(root, target); !errors.Is(err, ErrCandidatePath) {
+		t.Fatalf("无法解析的现有符号链接 err = %v, want ErrCandidatePath", err)
+	}
+}
+
 func TestTreeValidateAcceptsRuntimeCert(t *testing.T) {
 	certDir := t.TempDir()
 	cert := filepath.Join(certDir, "s7-runtime.pem")

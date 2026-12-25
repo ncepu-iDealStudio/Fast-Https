@@ -38,6 +38,10 @@ type Server struct {
 	mu       sync.Mutex
 	stopping bool
 	stopOnce sync.Once
+	// reloadMu 串行化整次 reload。配置快照本身是原子替换的，
+	// 但「读文件 → 校验 → 重建监听器 → 发布快照」这一整段必须互斥，
+	// 否则两个并发 reload 会交叉重建监听器，留下半旧半新的监听表。
+	reloadMu sync.Mutex
 }
 
 // initModules initializes all modules that need to be initialized after the listener
@@ -275,7 +279,12 @@ var reloadConfig = config.Reload
 
 // Reload reloads the server configuration.
 // An invalid file, including a missing certificate, leaves the current listeners open.
+// Concurrent calls are serialized: the whole read-validate-rebuild-publish
+// sequence must not interleave, or two reloads can leave a half-old listen table.
 func (s *Server) Reload() {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
 	metrics.MarkReloading()
 	defer metrics.MarkRunning()
 

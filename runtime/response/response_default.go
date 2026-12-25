@@ -90,6 +90,23 @@ func DefaultPayloadTooLarge() *Response {
 	return res
 }
 
+// DefaultRequestHeaderFieldsTooLarge 是 431：请求头超过 max_header_size。
+// 与 400 区分开，客户端才能看出是「头太长、改配置或精简 Cookie」，
+// 而不是「请求语法写错了」。
+func DefaultRequestHeaderFieldsTooLarge() *Response {
+	res := ResponseInit()
+	res.SetFirstLine(431, "REQUESTHEADERFIELDSTOOLARGE")
+	res.SetHeader("Server", "Fast-Https")
+	res.SetHeader("Date", CachedDate())
+
+	res.SetHeader("Content-Type", "text/html")
+	body := []byte(DefaultResponseBody("431 Request Header Fields Too Large",
+		"The request header fields exceed the size limit configured by the server."))
+	res.SetHeader("Content-Length", strconv.Itoa(len(body)))
+	res.SetBody(body)
+	return res
+}
+
 func DefaultNotFound() *Response {
 	res := ResponseInit()
 	res.SetFirstLine(404, "NOTFOUND")

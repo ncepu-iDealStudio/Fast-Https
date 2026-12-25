@@ -63,6 +63,17 @@ type ListenCfg struct {
 
 	// AllowMethods 非空时限定该 location 允许的 HTTP 方法，越界返回 405。
 	AllowMethods []string
+
+	// SymlinkPolicy 是静态根符号链接策略：allow / reject / check-at-load。
+	SymlinkPolicy string
+	// CompressMin 大于 0 时，小于该字节数的静态响应不压缩。
+	CompressMin int
+	// CompressSkip 是跳过压缩的扩展名列表。
+	CompressSkip []string
+	// PreserveHost 为 false 时把 Host 改写成上游地址。
+	PreserveHost bool
+	// ForwardedFor 是 X-Forwarded-For 的追加策略。
+	ForwardedFor config.ForwardedFor
 }
 
 // listenerSnapshot 是请求路径读取的配置快照。
@@ -322,6 +333,11 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ReWrite = paths.Rewrite
 				data.ProxyCache = paths.ProxyCache
 				data.AllowMethods = paths.AllowMethods
+				data.SymlinkPolicy = paths.SymlinkPolicy
+				data.CompressMin = paths.Compress.MinLength
+				data.CompressSkip = paths.Compress.SkipTypes
+				data.PreserveHost = paths.PreserveHost
+				data.ForwardedFor = paths.ForwardedFor
 				eachlisten.Cfg = append(eachlisten.Cfg, data)
 				Id = Id + 1
 			}

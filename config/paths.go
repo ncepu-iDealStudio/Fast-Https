@@ -30,6 +30,11 @@ func ResolveRuntimePaths(cfg *Fast_Https) {
 			server.Path[j].ErrorProxy = absDataPath(server.Path[j].ErrorProxy)
 		}
 	}
+	// 兜底证书与站点证书同属运维文件，按 ETC 基址解析。
+	if cfg.TLS != nil {
+		cfg.TLS.DefaultCertificate = absETCPath(cfg.TLS.DefaultCertificate)
+		cfg.TLS.DefaultCertificateKey = absETCPath(cfg.TLS.DefaultCertificateKey)
+	}
 }
 
 // absETCPath 解析配置、证书一类路径：包布局是 /etc/fast-https，归档是 ./config。

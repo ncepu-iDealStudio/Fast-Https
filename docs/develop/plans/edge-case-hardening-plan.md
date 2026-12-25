@@ -1,7 +1,58 @@
 # Fast-Https 边界加固功能需求
 
-状态：📋 **待实现**。本文只写**要开发什么能力**；对应的缺陷核验记录（本项目
-目前有没有这些问题、修没修）在 [4-edge-case-coverage.md](../../test/4-edge-case-coverage.md)。
+状态：🛠 **代码完成，单测 / 回归通过，待用户实测 E2E**（2026-12-25）。本文只写
+**要开发什么能力**；对应的缺陷核验记录（本项目目前有没有这些问题、修没修）在
+[4-edge-case-coverage.md](../../test/4-edge-case-coverage.md)。
+
+已完成的自检（在开发机上跑通，不是最终验收）：
+
+- `go build ./...`、`go vet ./...`、`go vet -tags=rpm ./...` 全绿
+- `go test -short ./...` 中本次改动涉及的包（`config`、`modules/proxy`、
+  `modules/static`、`runtime/events`、`runtime/listener`、`runtime/server`、
+  `runtime/request`、`runtime/response`、`tests/perf`、`tools/...`）全部通过
+- 两个**与本次无关、在干净 HEAD 上同样失败**的既有用例，未在本计划内处理：
+  - `fast-https/cmd` 的 `TestSiteAddDuplicateCLI`（重复站点退出码，CLI 层）
+  - `fast-https/tests/arch` 的 `TestNoExecInProduction`（`cmd/` 下 `os/exec`
+    白名单只放行了 `daemon_unix.go`，未覆盖 `txn.go` / `daemon_windows.go`）
+- `docs/usage.html` 相对 `docs/usage.md` 的既有漂移（来自早前
+  `feat(cli): 归档布局支持从任意目录执行`）已用 `go run ./tools/docgen` 重新生成
+
+> ⚠️ **行为变更提醒**：`symlink_policy` 默认 `check-at-load`，若现有站点根目录
+> 内含符号链接，配置加载会被拒绝；`compress.skip_types` 默认跳过
+> 图片 / 压缩包 / 字体 / 视频等类型，未显式配置时这些类型不再被压缩。
+
+实现落点（验收命令随本次交付一并给出，尚未实测填表）：
+
+- R-01 `location.symlink_policy`：`allow` / `reject` / `check-at-load`，默认
+  `check-at-load`（配置校验阶段扫描站点根）；`reject` 在请求期用
+  `EvalSymlinks` 比对根目录。
+- R-02 Windows 路径语义在 `runtime/request/normalize.go` 按段校验，只在
+  `GOOS=windows` 生效。
+- R-03 顶层 `tls.default_certificate` / `tls.default_certificate_key`；未配置时
+  仍回落第一张证书，并记 `unknown_sni` 日志。
+- R-04 同名多证书用 `ClientHelloInfo.SupportsCertificate` 按客户端能力选择。
+- R-05 `location.forwarded_for.{max_hops,trusted_proxies}` 与
+  `location.preserve_host`；默认不信任客户端自带 XFF。
+- R-06 转发前剥离 hop-by-hop 头与 `Connection` 点名头，WebSocket 只保留受控
+  Upgrade 握手。
+- R-07 `location.compress.{min_length,skip_types}`；修正压缩后
+  `Content-Length` 仍写原始大小的缺陷。
+- R-08/R-13 声明长度超限先回 413 且不发 `100 Continue`；未超限才回 100。
+- R-09 `Server.Reload` 增加独立 `reloadMu`，串行化整次 reload。
+- R-10 拒绝日志统一写 `reject_reason` / `reason` / `rule` / `remote_ip`。
+- R-11 请求头超限返回 431，畸形请求仍返回 400。
+- R-12 204/304/HEAD 识别为无 body 并允许复用上游连接；HTTP/1.1 未写
+  `Connection` 不再默认关闭。1xx 仍按中间响应处理（后面还有最终响应），
+  不在此列。
+
+尚未覆盖（不计入本计划完成条件，另行跟踪）：
+
+- R-09 只做了 reload 串行化与快照原子替换，**没有**做「一个在途请求全程
+  固定在同一配置版本」的版本钉住；当前语义是每次读取看到最新完整快照。
+- R-09 中「reload 新增端口被占用时保留旧监听并回滚」属于
+  [cli-monitor-followup.md](cli-monitor-followup.md) 的 F6，不在本计划内。
+- R-10 的拒绝日志同时写 `reject_reason` 与既有 `reason` 字段，
+  `logs query --reason` 可直接过滤；未新增专用 `--reject-reason` 参数。
 
 ## 需求来源
 

@@ -23,15 +23,15 @@
 | B-02 | 用 `%2e%2e`、`..%2f` 等编码绕过上一条的检查 | ✅ 无此问题 | `TestStaticPathTraversalVectors`（本轮新增） | 解码发生在静态层之前，编码形式到该层已是普通字符 |
 | B-03 | 用 `%5c`（编码反斜杠）在 Windows 上再绕过一次 | ✅ 无此问题 | 同上 | 编码形式落到普通文件名分支；裸 `\..\..\` 被 `Clean` 当分隔符拒绝 |
 | B-04 | 四点是合法文件名，被误判成 `..` | ✅ 无此问题 | 同上（`/....//etc/passwd`） | 按普通名处理，不误拒 |
-| B-05 | 尾点 / 尾空格被 Windows 静默截断，读到别的文件 | ⚠️ 存在待修 | 同上（`/file.`、`/file `） | 当前当普通名，结果取决于目标文件是否存在；需在 Windows 上单独验证并决定是否显式拒绝 |
+| B-05 | 尾点 / 尾空格被 Windows 静默截断，读到别的文件 | 🔧 已修复 | `TestNormalizePathWindowsReservedNames`（本轮新增，仅 Windows 生效） | `windowsPathSafe` 按段拒绝尾点 / 尾空格与保留设备名（`CON`/`NUL`/`COM1` 等，含带扩展名形式）；非 Windows 平台不受影响。详见 R-02 |
 | B-06 | 绝对盘符路径（`/C:/Windows/win.ini`）跳出根目录 | ✅ 无此问题 | 同上 | `Clean` 后仍在 root 内，最终 404 |
 | B-07 | 重复斜杠（`//etc/passwd`）被当成绝对路径 | ✅ 无此问题 | 同上 | 归一化后仍在 root 内 |
-| B-08 | 文档根内的符号链接指向外部，被当普通文件读出 | ⚠️ 存在待修 | `TestStaticSymlinkEscape`（Windows 上 Skip） | `staticPathInRoot` 只看字符串前缀，不 `EvalSymlinks`；需决定「拒绝」还是「配置期校验」 |
+| B-08 | 文档根内的符号链接指向外部，被当普通文件读出 | 🔧 已修复 | `TestSymlinkRejectedOutsideRoot`、`TestSymlinkAllowsRegularFileInsideRoot`（本轮新增） | 新增 `location.symlink_policy`：默认 `check-at-load`（启动期扫描 root，含外链则拒绝加载），`reject` 在请求期 `EvalSymlinks` 比对根目录。详见 R-01 |
 | B-09 | 未配置证书的域名发起 TLS 握手，进程崩溃 | ✅ 无此问题 | `TestCertSetUnknownSNIFallsBack`、`TestCertSetEmptyReturnsError` | 未知 SNI 与空 SNI 都回落到第一张证书；证书列表为空时返回错误而非 panic |
 | B-10 | 通配符证书 `*.example.com` 匹配了 `a.b.example.com` | ✅ 无此问题 | `TestCertSetWildcardMatchesOneLabelOnly` | 走标准库 `VerifyHostname`，通配符只跨一层 |
 | B-10b | 大小写或结尾的点导致选不到证书 | ✅ 无此问题 | `TestCertSetNormalizesCaseAndTrailingDot` | `EXACT.EXAMPLE`、`exact.example.` 均命中同一张 |
-| B-11 | 客户端伪造 `X-Forwarded-For`，上游看到假链路 | ✅ 无此问题 | `TestProxyDoesNotAddXForwardedFor` | 代理不添加该头，伪造无从谈起；**代价是上游拿不到真实来源**，属功能缺失，见 R-05 |
-| B-12 | hop-by-hop 头（`Connection`、`TE`、`Proxy-Authorization`）被原样转发给上游 | ⚠️ 存在待修 | `TestProxyForwardsHopByHopHeadersVerbatim` | 代理按字节转发，未做剥离。用例先锁定现状，等 R-06 实现后改成反向断言 |
+| B-11 | 客户端伪造 `X-Forwarded-For`，上游看到假链路 | 🔧 已修复 | `TestForwardedForReplacesForgedChain`、`TestForwardedForAppendsFromTrustedProxy`、`TestForwardedForStopsAtMaxHops`（本轮新增） | 默认用真实远端地址覆盖客户端自带 XFF；仅 `trusted_proxies` 前缀的请求才保留 / 追加其 XFF；`max_hops` 超限截断并记日志。详见 R-05 |
+| B-12 | hop-by-hop 头（`Connection`、`TE`、`Proxy-Authorization`）被原样转发给上游 | 🔧 已修复 | `TestStripHopByHopHeaders`、`TestStripHopByHopKeepsWebSocketUpgrade`（本轮新增） | 转发前剥离 hop-by-hop 头与 `Connection` 点名的扩展头；`Expect` 头在本层消费后不再透传（避免上游重复 100）；WebSocket 只保留受控的 Upgrade 握手。详见 R-06 |
 | B-13 | `Accept-Encoding: gzip;q=0` 仍被压缩 | ✅ 无此问题 | `TestEncodingWantedVectors`（21 条向量）、`TestStaticQZeroIsNotCompressed` | `request.QValue` 解析 q 值，q=0 判为拒绝；端到端确认响应不带 `Content-Encoding` |
 | B-14 | 上游已带 `Content-Encoding` 时被二次压缩 | ✅ 不适用 | — | 压缩只发生在「读静态文件」这一步，不存在响应中间件链路，没有二次压缩的入口 |
 | B-15 | keep-alive 复用连接时，请求间状态泄漏 | ✅ 无此问题 | `TestKeepAliveRequestIsFullyReset`、`TestFlushClearsAuxiliaryFields` | `Request.Flush` 清 Header/Query/Body；本轮补齐 `Encoding` / `HeaderLen` / `BodyLen` 三个此前未清的辅助字段 |
@@ -105,14 +105,25 @@ PASS: TestReloadInvalidKeepsPreviousConfig
 PASS: TestReloadMissingFileKeepsPreviousConfig
 ```
 
-核验结果：**17 条反馈里，14 条确认无此问题，2 条存在待修，1 条已修复，0 条未验证**。
+核验结果：**18 条反馈里，13 条确认无此问题，5 条已修复，0 条待修，0 条未验证**。
 
-本轮修掉的两处：
+第一轮修掉的两处：
 
 | 问题 | 改动 |
 | --- | --- |
 | `Accept-Encoding: *` 不生效（B-17） | `runtime/request` 拆出 `QValue`（返回 q 值与是否出现），`encodingWanted` 在显式未命中时回落到 `*`；显式 `q=0` 仍优先于 `*` |
 | `Request.Flush` 漏清三个辅助字段（B-15 的一部分） | 补 `Encoding` / `HeaderLen` / `BodyLen`。三者当前没有读取方，但属于「随请求变化」的状态，留着等于给将来埋跨请求残留的坑 |
+
+第二轮（落地 [edge-case-hardening-plan.md](../develop/plans/edge-case-hardening-plan.md) 的 R-01 ~ R-13）修掉的四处，均已由新增单测锁定为回归：
+
+| 问题 | 对应需求 | 改动与用例 |
+| --- | --- | --- |
+| Windows 尾点 / 尾空格 / 保留名读到别的文件（B-05） | R-02 | `runtime/request/normalize.go` 的 `windowsPathSafe` 按段拒绝；`TestNormalizePathWindowsReservedNames` 仅在 Windows 运行 |
+| 文档根内符号链接逃逸（B-08） | R-01 | 新增 `location.symlink_policy`，默认 `check-at-load`；`TestSymlinkRejectedOutsideRoot` / `TestSymlinkAllowsRegularFileInsideRoot` |
+| 伪造 XFF 上游看到假链路（B-11） | R-05 | 默认用真实远端覆盖伪造 XFF，`trusted_proxies` / `max_hops` 可控；`TestForwardedForReplacesForgedChain` 等三条 |
+| hop-by-hop 头原样转发（B-12） | R-06 | 转发前剥离，`Expect` 本层消费不再透传，WebSocket 保留受控 Upgrade；`TestStripHopByHopHeaders` / `TestStripHopByHopKeepsWebSocketUpgrade` |
+
+此外 R-03 / R-04（默认证书与按能力选证书）、R-07（压缩阈值/跳过列表与 Content-Length 修正）、R-08/R-11/R-13（431 / 413 / 100-continue 边界）、R-09（reload 串行化）、R-10（拒绝日志字段）、R-12（无 body 上游连接复用）均有对应单测覆盖，复跑命令见 [计划文档的验收段](../develop/plans/edge-case-hardening-plan.md) 与下文 4.5。
 
 
 - **URL 解码发生在静态层之前**：`%2e%2e` 到这一层已是普通字符，因此既不会
@@ -120,26 +131,28 @@ PASS: TestReloadMissingFileKeepsPreviousConfig
   这个前提——若将来在解析层改成延迟解码，需要重跑这组向量。
 - **反斜杠**在 Windows 上被 `filepath.Clean` 当作分隔符，裸 `\..\..\` 会被
   正确拒绝；编码形式 `%5c` 不会，落到普通文件名分支。
-- **两个待修项**（B-05 尾点尾空格、B-08 符号链接）都涉及「配置者自己放进
-  root 的东西」或「Windows 文件系统行为」，没有明确的产品判断，先记录，
-  处理方式见 [计划里的 R-01 / R-02](../develop/plans/edge-case-hardening-plan.md)。
+- **B-05 / B-08 已在第二轮修复**：B-05 由 `windowsPathSafe` 在 Windows 上显式拒绝
+  尾点尾空格与保留名；B-08 由 `symlink_policy`（默认 `check-at-load`）在配置期
+  拦截、`reject` 在请求期 `EvalSymlinks` 兜底。两条均已加回归用例。
 
 ## 4.5 复跑方式
 
 ```bash
-# 静态路径
-go test ./modules/static/ -run 'TestStaticPathTraversalVectors|TestStaticSymlinkEscape' -v
-# SNI 与通配符
-go test ./runtime/listener/ -run TestCertSet -v
-# 代理头
-go test ./modules/proxy/ -run 'TestProxyForwardsHopByHop|TestProxyDoesNotAddXForwardedFor' -v
+# 静态路径（第一轮向量 + 第二轮符号链接 / 压缩）
+go test ./modules/static/ -run 'TestStaticPathTraversalVectors|TestStaticSymlinkEscape|TestSymlink|TestStaticCompressedContentLengthMatchesBody|TestStaticSkipsPrecompressedTypes|TestStaticRespectsCompressMinLength' -v
+# Windows 路径语义（仅 Windows 生效，其他平台 Skip）
+go test ./runtime/request/ -run TestNormalizePathWindowsReservedNames -v
+# SNI / 通配符 / 默认证书
+go test ./runtime/listener/ -run 'TestCertSet|TestReloadCerts' -v
+# 代理头（hop-by-hop 剥离、XFF 策略、无 body 复用）
+go test ./modules/proxy/ -run 'TestStripHopByHop|TestForwardedFor|TestBodylessResponse' -v
 # 内容编码协商
 go test ./modules/static/ -run 'TestEncodingWantedVectors|TestStaticQZero' -v
 # keep-alive 状态隔离
 go test ./runtime/request/ -run 'TestKeepAliveRequestIsFullyReset|TestFlushClearsAuxiliaryFields' -v
 # reload 原子性
 go test ./config/ -run 'TestReloadInvalidKeepsPreviousConfig|TestReloadMissingFileKeepsPreviousConfig' -v
-# 全量
+# 全量（含 -race 需 gcc；Windows 上若无 gcc 可跳过 -race）
 go test ./... -count=1
 ```
 
@@ -148,11 +161,8 @@ B-05、B-08 需要在 Windows / Linux 各跑一次，结果才有意义（`EvalS
 
 ## 4.6 后续核验
 
-当前收集到的反馈已全部核验完毕，没有 ❓ 项。
-
-两个 ⚠️ 待修（B-05 Windows 尾点尾空格、B-08 符号链接逃逸）需要先定产品判断：
-「拒绝」还是「配置期校验」，方案见
-[edge-case-hardening-plan.md](../develop/plans/edge-case-hardening-plan.md) 的 R-01 / R-02。
+当前收集到的反馈已全部核验完毕，没有 ❓ 项，也没有 ⚠️ 待修项——B-05、B-08、
+B-11、B-12 已在第二轮（R-01 ~ R-13）修复并加了回归用例。
 
 后续再收到新的问题反馈，按同样节奏处理：
 

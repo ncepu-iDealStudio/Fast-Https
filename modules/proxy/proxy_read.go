@@ -25,6 +25,30 @@ type ReadKeepAlive struct {
 	res          *response.Response
 	body         []byte
 	p            *Proxy
+	// reqMethod 是本次请求的方法：HEAD 的响应按协议没有 body。
+	reqMethod string
+	// bodyless 标记 204/304/HEAD 这类"协议上就没有 body"的响应。
+	// 它们读到头就结束，且上游连接仍然可以复用；
+	// 与之相对，"长度未知、读到连接关闭为止"的响应必须关闭连接。
+	bodyless bool
+}
+
+// bodylessResponse 判断响应是否在协议层面就没有 body。
+// 1xx 不在此列：它是中间响应，后面还会跟最终响应，
+// 若当成最终响应会把 200 截断掉。
+func bodylessResponse(firstLine, method string) bool {
+	if strings.EqualFold(method, "HEAD") {
+		return true
+	}
+	parts := strings.Fields(firstLine)
+	if len(parts) < 2 {
+		return false
+	}
+	code, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return false
+	}
+	return code == 204 || code == 304
 }
 
 /*
@@ -51,6 +75,15 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 
 	res := response.ResponseInit()
 	res.HttpResParse(string(tmpData))
+	// R-12：204/304/HEAD 没有 body，读到响应头就结束，
+	// 且不因为"没有 Content-Length"就误判成需要关闭连接。
+	if bodylessResponse(res.FirstLine, rka.reqMethod) {
+		rka.bodyPosition = i + 4
+		rka.body = nil
+		rka.res = res
+		rka.bodyless = true
+		return 0
+	}
 	var contentLength int
 	if res.GetHeader("Content-Length") != "" {
 		// fmt.Println(res.GetHeader("Content-Length"))
@@ -184,6 +217,11 @@ readAgain:
 		}
 		return nil
 	} else if size == -4 {
+		// 既没有 Content-Length 也没有 chunked：body 只能读到连接关闭为止，
+		// 这条上游连接不能放回池里复用。
+		if !rka.bodyless {
+			rka.p.ProxyNeedClose = true
+		}
 		return nil
 	}
 	// }

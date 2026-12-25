@@ -6,6 +6,9 @@ import (
 	"errors"
 	"slices"
 	"sync"
+
+	"fast-https/config"
+	"fast-https/infra/logging"
 )
 
 // certSet is the certificate list served by an already-open TLS listener.
@@ -13,6 +16,9 @@ import (
 type certSet struct {
 	mu    sync.RWMutex
 	certs []tls.Certificate
+	// defaultCert 是 tls.default_certificate 配置的兜底证书：
+	// 未知 SNI 时优先用它完成握手。
+	defaultCert *tls.Certificate
 }
 
 func newCertSet() *certSet {
@@ -40,13 +46,44 @@ func (c *certSet) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		name = hello.ServerName
 	}
 	for i := range c.certs {
-		if name != "" && certMatches(c.certs[i], name) {
-			chosen := c.certs[i]
-			return &chosen, nil
+		if name == "" || !certMatches(c.certs[i], name) {
+			continue
 		}
+		// R-04：同名多证书（RSA + ECDSA）按客户端能力选择。
+		// hello.SupportsCertificate 会校验证书与客户端通告的签名算法/曲线，
+		// 不支持就继续找下一张同域名证书。
+		// SignatureSchemes 为空说明不是真实握手（测试里手工构造的
+		// ClientHelloInfo 没有这项），此时没有可匹配的客户端能力信息，
+		// 直接采用第一张同域名证书。
+		if hello != nil && len(hello.SignatureSchemes) > 0 {
+			if err := hello.SupportsCertificate(&c.certs[i]); err != nil {
+				continue
+			}
+		}
+		chosen := c.certs[i]
+		return &chosen, nil
+	}
+	// R-03：未知 SNI 的兜底顺序是「显式默认证书 → 第一张证书」。
+	if c.defaultCert != nil {
+		chosen := *c.defaultCert
+		return &chosen, nil
+	}
+	if name != "" {
+		logUnknownSNI(name)
 	}
 	chosen := c.certs[0]
 	return &chosen, nil
+}
+
+// logUnknownSNI 记一条可检索的回落日志（R-03 / R-10）。
+// 未配置 tls.default_certificate 时才会走到这里。
+func logUnknownSNI(name string) {
+	logging.Safe().Info().
+		Str("reject_reason", "unknown_sni").
+		Str("reason", "unknown_sni").
+		Str("rule", "tls.default_certificate").
+		Str("sni", name).
+		Msg("no certificate matched SNI, falling back to the first certificate")
 }
 
 func (c *certSet) replace(cfgs []ListenCfg) error {
@@ -54,10 +91,30 @@ func (c *certSet) replace(cfgs []ListenCfg) error {
 	if err != nil {
 		return err
 	}
+	def := loadDefaultCertificate()
 	c.mu.Lock()
 	c.certs = loaded
+	c.defaultCert = def
 	c.mu.Unlock()
 	return nil
+}
+
+// loadDefaultCertificate 读取 tls.default_certificate。
+// 校验阶段已保证证书与私钥成对出现；读失败只告警并保持"回落第一张"。
+func loadDefaultCertificate() *tls.Certificate {
+	cfg := config.Current()
+	if cfg == nil || cfg.TLS == nil {
+		return nil
+	}
+	if cfg.TLS.DefaultCertificate == "" || cfg.TLS.DefaultCertificateKey == "" {
+		return nil
+	}
+	cert, err := tls.LoadX509KeyPair(cfg.TLS.DefaultCertificate, cfg.TLS.DefaultCertificateKey)
+	if err != nil {
+		logging.ConsoleLog.Warn().Msgf("tls.default_certificate ignored: %v", err)
+		return nil
+	}
+	return &cert
 }
 
 func loadCerts(cfgs []ListenCfg) ([]tls.Certificate, error) {

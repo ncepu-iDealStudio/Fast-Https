@@ -103,6 +103,36 @@ type Try struct {
 	Next  string   `json:"next"`
 }
 
+// 静态根符号链接策略。默认 check-at-load：运行时零开销，配置者必须显式清理。
+const (
+	SymlinkPolicyAllow       = "allow"
+	SymlinkPolicyReject      = "reject"
+	SymlinkPolicyCheckAtLoad = "check-at-load"
+)
+
+// ForwardedFor 控制代理追加 X-Forwarded-For 的策略。
+// TrustedProxies 为空时一律不信任客户端自带的链路。
+type ForwardedFor struct {
+	MaxHops        int
+	TrustedProxies []string
+}
+
+// Compress 是压缩协商的附加约束。
+type Compress struct {
+	// MinLength 大于 0 时，小于该字节数的响应不压缩。
+	MinLength int
+	// SkipTypes 是需要跳过压缩的扩展名列表（含点，比较时忽略大小写）。
+	SkipTypes []string
+}
+
+// DefaultCompressSkipTypes 是默认跳过的已压缩类型。
+// 这些格式本身已压缩，再压一次只会浪费 CPU 并可能略微变大。
+var DefaultCompressSkipTypes = []string{
+	".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif",
+	".zip", ".gz", ".br", ".7z", ".rar", ".zst",
+	".woff", ".woff2", ".mp4", ".webm", ".mov",
+}
+
 type Path struct {
 	PathName       string
 	PathType       uint16
@@ -120,6 +150,10 @@ type Path struct {
 	ErrorNotFound  string
 	ErrorProxy     string
 	AllowMethods   []string
+	SymlinkPolicy  string
+	PreserveHost   bool
+	ForwardedFor   ForwardedFor
+	Compress       Compress
 }
 
 type Server struct {
@@ -181,6 +215,7 @@ type Fast_Https struct {
 	Waf          *WAFConfig
 	Acme         *AcmeConfig
 	Security     *SecurityConfig
+	TLS          *TLSConfig
 }
 
 // 运行时配置快照。reload 校验通过后整体替换快照，读取端要么看到完整的

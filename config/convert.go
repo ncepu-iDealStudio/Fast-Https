@@ -34,6 +34,7 @@ func processRoot(configPath string) (Fast_Https, error) {
 	cfg.Waf = jc.WAF
 	cfg.Acme = jc.Acme
 	cfg.Security = jc.Security
+	cfg.TLS = jc.TLS
 	if err := processHttp(&cfg, jc.HTTP); err != nil {
 		return cfg, err
 	}
@@ -110,7 +111,7 @@ func convertServers(js jsonServer) []Server {
 }
 
 func convertPath(jl jsonPath) Path {
-	return Path{
+	p := Path{
 		PathName:       jl.URL,
 		PathType:       parsePathType(jl.Type, jl.ProxyPass),
 		Root:           jl.Root,
@@ -127,7 +128,46 @@ func convertPath(jl jsonPath) Path {
 		ErrorProxy:     jl.ErrorPage.Proxy,
 		Zip:            parseZip(jl.Zip),
 		AllowMethods:   normalizeMethods(jl.AllowMethods),
+		SymlinkPolicy:  normalizeSymlinkPolicy(jl.SymlinkPolicy),
+		// 默认透传 Host，保持既有行为
+		PreserveHost: jl.PreserveHost == nil || *jl.PreserveHost,
+		Compress:     convertCompress(jl.Compress),
 	}
+	if jl.ForwardedFor != nil {
+		p.ForwardedFor = ForwardedFor{
+			MaxHops:        jl.ForwardedFor.MaxHops,
+			TrustedProxies: jl.ForwardedFor.TrustedProxies,
+		}
+	}
+	return p
+}
+
+// normalizeSymlinkPolicy 统一成小写；未配置时用 check-at-load。
+// 非法值由 validate 拒绝，这里只做加载期兜底。
+func normalizeSymlinkPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case SymlinkPolicyAllow:
+		return SymlinkPolicyAllow
+	case SymlinkPolicyReject:
+		return SymlinkPolicyReject
+	default:
+		return SymlinkPolicyCheckAtLoad
+	}
+}
+
+// convertCompress 补齐压缩约束的默认值：未写 compress 段时跳过默认的
+// 已压缩类型；显式写 "skip_types": [] 表示不跳过任何类型。
+func convertCompress(jc *jsonCompress) Compress {
+	if jc == nil {
+		return Compress{SkipTypes: append([]string(nil), DefaultCompressSkipTypes...)}
+	}
+	c := Compress{MinLength: jc.MinLength}
+	if jc.SkipTypes == nil {
+		c.SkipTypes = append([]string(nil), DefaultCompressSkipTypes...)
+	} else {
+		c.SkipTypes = append([]string(nil), jc.SkipTypes...)
+	}
+	return c
 }
 
 // normalizeMethods 统一成大写并去掉空白，让配置写成 get 也能工作；
