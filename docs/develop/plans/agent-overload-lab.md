@@ -43,9 +43,26 @@
 - 验证重复采样去重、Agent 重启后不重发、429 限流重试、满 60 秒持续升级、配对恢复通知与孤立恢复抑制。
 - 验证告警投递失败不改变过载分类或卡死恢复判断。
 
-### 4. 真实进程卡死回归验证
+### 4. 真实进程卡死与 Ubuntu 实机压测演练
+
+#### Windows 隔离回归
 
 Windows 隔离环境运行 `TestWindowsAgentHangE2E`（2026-12-25 实测通过），挂起真实 Server 进程后在过载门禁开启状态下仍正常识别真实卡死：PID 由 `24896` 切换至 `17980`，约 `6.71` 秒恢复 HTTP 响应，审计仅提交 1 次 `requested` 并进入 `verified`，冷却期内再次挂起返回 `cooldown`。
+
+#### Ubuntu 26.04 LTS 实机压测与防误重启演练
+
+2026-12-25 在 VMware Ubuntu 26.04 LTS（Linux `7.0.0-38-generic` x86_64，systemd `259.5-0ubuntu3.4`，2 vCPU）临时目录 `/tmp/fh-overload-*` 中，基于提交 `e44ddaf` 构建的 `loadlab` 回环 Server、Monitor、Agent 与本地告警接收器（`127.0.0.1:19091`）在用户级 systemd（`Restart=no`、`auto_restart_hang=true`、`manager_scope=user`、`interval=1s`）下连续演练 6 个场景，初始主 PID 为 `5574`：
+
+| 演练场景 | 实测结果 | 误重启次数 |
+|---|---|---:|
+| 1. 健康高吞吐（120 req/s 静态 8s，960 次 200） | `triage=normal`，`high_load` 告警 0 次，PID 保持 `5574` | 0 |
+| 2. 短时流量突发（2.5s 慢/503 + 2 核 CPU 打满） | 5 窗口过滤生效，`high_load` 告警 0 次，PID 保持 `5574` | 0 |
+| 3. 持续过载但仍有进展（30 req/s 慢/503 + 2 核打满） | `5.333s` 检出 `overload_sustained`（`recovery=overload_no_restart`）；本地接收器收到 1 条 `首次告警`（`窗口=5s QPS=30.0 P95<=250ms 5xx=20.0% 进程CPU=0.02核 系统CPU=100.0% 系统内存=41.3% 业务进展=仍有完成响应`）与 1 条配对 `恢复通知`，PID 保持 `5574` | 0 |
+| 4. 过载导致双通道超时（2 核打满 + `SIGSTOP`） | `auto_restart_hang=true` 下命中 `overload_suspected` → `wait / overload_defer_restart`，审计记录 `deferred_overload`，PID 保持 `5574` | 0 |
+| 5. 纯上游异常（7s 慢/503，无本机 CPU 饱和） | 本机新增 `high_load` 告警 0 次，PID 保持 `5574` | 0 |
+| 6. 真实进程卡死（低 CPU + 无过载 + `SIGSTOP`） | 过载门禁放行真卡死，仅请求 systemd 重启 1 次，PID `5574 → 6299`，`4.669s` 恢复 HTTP，审计依次为 `deferred_overload`、`claimed`、`requested`、`verified`；冷却期再次 `SIGSTOP` 返回 `cooldown`，PID 保持 `6299` | 0（仅重启 1 次） |
+
+清理核验：临时用户级 systemd 单元已移除，`9088`、`9089`、`18989`、`19091` 端口均已释放，`/tmp/fh-overload-*` 已删除，SSH 退出码为 `0`。
 
 ## 复现命令
 
