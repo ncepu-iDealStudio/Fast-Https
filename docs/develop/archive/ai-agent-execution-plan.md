@@ -3,7 +3,7 @@
 修订日期：2026-11-14。状态：**A1–A6 已实施**。其后又落地了人工批准的 `upstream drain` / `upstream undrain`、执行后名单核对、心跳和 schema 版本。Agent 仍不能批准 `cert renew`。下面各节里的「本阶段」描述的是当时的交付，和后面的可靠性改造不是同一批。
 
 设计规范：[fast-https AI agent功能设计与开发规范.md](../../fast-https%20AI%20agent功能设计与开发规范.md)。  
-能力以扫描为准：[fast-https-AI-Agent源码扫描报告.md](../../fast-https-AI-Agent源码扫描报告.md)。  
+能力以扫描为准：[fast-https-AI-Agent源码扫描报告.md](../../feature/fast-https-AI-Agent源码扫描报告.md)。  
 Server / Monitor 上要补的观测和写接口另见 [ai-agent-server-gap-plan.md](ai-agent-server-gap-plan.md)，不并进下面的 A1–A6。
 
 本计划不假设这些能力已经存在：Upstream 多节点与摘除、502/504 的 Monitor 事件、证书续期命令、Management HTTP API、审批后的执行、本地模型。`/runtime` 已有 502/504 累计和按地址的失败次数，诊断可以引用。规范 12.1 的自动摘除不在本阶段。规范 15.3 里「执行一种低风险修复」在 C6 或 C7 之前标为做不到。

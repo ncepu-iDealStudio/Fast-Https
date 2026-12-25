@@ -1,6 +1,6 @@
 # Agent 异常判断与恢复确认实验
 
-2026-12-20，在 `11601f4` 基线上的工作区验证[阶段实施计划](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md)任务 4。使用 Windows 临时目录和独立 Server、Monitor、Agent。业务站点为本地静态文件，采样间隔 500 毫秒，超时 360 毫秒，关闭 TCP 端口和卡死提示规则，单独启用 HTTP 静态探针。测试主动控制服务启停，Agent 没有执行重启或新增审批。
+2026-12-20，在 `11601f4` 基线上的工作区验证[阶段实施计划](../../develop/plans/agent-monitoring-recovery-plan.md)任务 4。使用 Windows 临时目录和独立 Server、Monitor、Agent。业务站点为本地静态文件，采样间隔 500 毫秒，超时 360 毫秒，关闭 TCP 端口和卡死提示规则，单独启用 HTTP 静态探针。测试主动控制服务启停，Agent 没有执行重启或新增审批。
 
 ## 六组隔离实验
 

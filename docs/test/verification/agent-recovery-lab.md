@@ -1,6 +1,6 @@
 # Agent 受控重启决策与隔离演练
 
-2026-12-21，基于 `fast-https-ai-agent` 的 `66df25c` 工作区，验证[任务 5](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md)。目标是确认什么时候应等待 systemd、拒绝、转人工或给出模拟建议。Agent 没有执行重启的接口，也不创建真实审批单。
+2026-12-21，基于 `fast-https-ai-agent` 的 `66df25c` 工作区，验证[任务 5](../../develop/plans/agent-monitoring-recovery-plan.md)。目标是确认什么时候应等待 systemd、拒绝、转人工或给出模拟建议。Agent 没有执行重启的接口，也不创建真实审批单。
 
 ## 复现条件
 

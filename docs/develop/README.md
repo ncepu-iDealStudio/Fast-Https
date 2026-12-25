@@ -27,8 +27,7 @@
 | [upstream-failover-plan.md](plans/upstream-failover-plan.md) | 代理上游故障转移：多地址轮询与拨号故障转移已支持，后续范围见计划 |
 | [config-autoreload-plan.md](plans/config-autoreload-plan.md) | 配置文件自动重载：watch + 防抖 + 复用 reload 链路（R7，暂缓） |
 | [cli-monitor-followup.md](plans/cli-monitor-followup.md) | CLI 与 Monitor 改造计划落地后的遗留：未跑的验收、文档过时、可选的 `cert renew` |
-| [ai-agent-execution-plan.md](plans/ai-agent-execution-plan.md) | AI Agent 第一阶段执行计划（Go、SQLite）。依据 [源码扫描报告](../fast-https-AI-Agent源码扫描报告.md)，不假设上游摘除或 Management API 已存在 |
-| [ai-agent-server-gap-plan.md](plans/ai-agent-server-gap-plan.md) | 为 Agent 补齐 Server / Monitor / 管理核心：先只读字段，再热路径计数，最后才是摘除与证书写通道 |
+| [agent-monitoring-recovery-plan.md](plans/agent-monitoring-recovery-plan.md) | AI Agent 实时监控、崩溃/卡死恢复、负载告警与资源管理阶段计划（任务 1–8 已完成；剩余任务 0 Linux 系统级装包验收与任务 9） |
 
 ### 已实施的方案（archive/）
 
@@ -36,6 +35,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [ai-agent-execution-plan.md](archive/ai-agent-execution-plan.md) | AI Agent 第一阶段执行计划 A1–A6（已实施；依据 [源码扫描报告](../feature/fast-https-AI-Agent源码扫描报告.md)，现行功能见 [22-ai-agent.md](../feature/22-ai-agent.md)） |
+| [ai-agent-server-gap-plan.md](archive/ai-agent-server-gap-plan.md) | 为 Agent 补齐 Server / Monitor / 管理核心 C1–C7（已实施：只读字段、热路径计数、上游摘除与 CLI 证书续期通道） |
 | [security-and-bugfix-plan.md](archive/security-and-bugfix-plan.md) | 全量安全漏洞与程序缺陷修复计划 S-01 ~ S-30（主体随 `1635e72`、`ce14248` 落地；2026-12-23 复核后的未闭环子项见 [plans/security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md)） |
 | [performance-slimming-plan.md](archive/performance-slimming-plan.md) | 精简与性能优化计划（依赖/死代码精简、P0 稳定性、上游连接池已落地；brotli 改为保留并接入协商；遗留项见 [plans/performance-followup.md](plans/performance-followup.md)） |
 | [edge-case-hardening-plan.md](archive/edge-case-hardening-plan.md) | 边界加固的**功能需求**：符号链接策略、未知 SNI 兜底、XFF 与 hop-by-hop、压缩协商、Windows 保留名、reload 原子性与在途请求、拒绝日志字段、431/413、空 body 连接复用（R-01 ~ R-13 全部实现） |

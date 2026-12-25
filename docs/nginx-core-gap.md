@@ -81,7 +81,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 ## 5. 2026-10-13 之后改变差距判断的项
 
 - **运行快照。** `runtime/metrics` 在 `127.0.0.1:9088` 提供 `GET /runtime`。字段含生命周期、连接、请求、状态码、耗时直方图、reload 生成号和上游失败计数。`fast-https runtime status` / `runtime stats` 读这份快照。独立 Monitor 周期采集并写事件，不进请求路径。端口写死，无认证，只在本机回环可达。
-- **代理连接池与 WebSocket。** 普通 HTTP 代理按上游地址复用连接。`Upgrade: websocket` 的请求握手后整条双向转发，会话不进池。这两项缩小的是单上游代理的可用性，不改变“一个 `proxy_pass`”的边界。
+- **代理连接池、WebSocket 与多上游。** 普通 HTTP 代理按上游地址复用连接；`Upgrade: websocket` 握手后整条双向转发，会话不进池；`proxy_pass` 已扩展支持同协议、同路径的多地址轮询、拨号故障转移与手动摘除（权重调度暂缓）。
 - **静态条件请求与 Range。** 304、单段 206 / 416、目录补斜杠 301 已在静态路径上。没有 ETag，没有目录列表。
 
 ## 6. 建议暂缓
@@ -104,6 +104,6 @@ FastCGI、uWSGI、SCGI 和 gRPC 是另一类后端协议。应用可以自己听
 
 ## 8. 和现有计划的关系
 
-[iteration-plan.md](develop/archive/iteration-plan.md) 里 R1 到 R6 已落地，R7 暂缓，R8 未做。第 4 节的六项已落地，不改那张状态表。R8 的实施草案在 [upstream-failover-plan.md](develop/plans/upstream-failover-plan.md)，状态仍是未实施。
+[iteration-plan.md](develop/archive/iteration-plan.md) 里 R1 到 R6 已落地，R7 暂缓；R8 多上游轮询、拨号故障转移与手动摘除已随 Agent 核心补齐计划落地，[upstream-failover-plan.md](develop/plans/upstream-failover-plan.md) 保留后续权重与扩展项规划。第 4 节的六项已落地，不改那张状态表。
 
 启动和请求路径以 [about.md](about.md) 为准。产品边界以 [product-design-latest.md](product-design-latest.md) 为准；该文第 2 节仍写着没有连接数和状态码的对外接口，这部分以本文和 [20-runtime.md](feature/20-runtime.md) 为准。各能力的用法和限制以 [feature/](feature/README.md) 为准。

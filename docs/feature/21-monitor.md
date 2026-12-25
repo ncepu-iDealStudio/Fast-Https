@@ -17,6 +17,9 @@
 | `stuck_suspected`（可关） | `requests.active` 长时间不降且 `requests.total` 不再增长 | info（只提示） |
 | `certificate_expiring` | `cert_files` 里某张证书剩余天数低于 `cert_warn_days`（默认 30） | warning |
 | `certificate_read_error` | `cert_files` 里的文件打不开或不是证书 PEM | warning |
+| `high_load` / `high_load_recovered` | 资源压力（CPU/内存/GC/活跃请求）与业务质量恶化（P95/5xx/零完成响应）联合持续达标，连续 2 窗口低于回滞阈值后恢复 | warning / info |
+| `memory_growth` | 同一实例跨多轮 GC 堆在用内存持续增长（仅观察提示） | warning |
+| `disk_low` / `disk_low_recovered` | 观测卷（日志/状态目录）空间使用率超限或可用空间不足，恢复后配对写回 | warning / info |
 
 同一条规则触发后进入冷却（默认 5 分钟），冷却期内不重复写。`recovered` 与 `restarted` 是状态跳变，每次跳变都记一条，不受冷却影响。
 
@@ -92,7 +95,7 @@ go run ./monitor -config .\config\monitor.json
 - **业务端口探测**（可关）：对快照 `listeners` 里的端口做本机 TCP 探测，`0.0.0.0` / 空主机按 `127.0.0.1` 处理，解析不出的端口跳过。只在端口从通变不通时写一条，端口表里不再存在的地址清掉状态。并发探测，单次超时 300ms。
 - **疑似卡死**（可关）：`requests.active > 0` 且 `requests.total` 连续 1 分钟不增长时写一条提示，只提示不下结论。`active` 归零或 `total` 增长即复位。
 
-事件字段：`time`、`type`、`rule`、`severity`、`message`，加一个 `snapshot` 摘要（状态、PID、`started_at`、累计请求、累计 5xx；窗口规则额外带 `requests_delta` 与 `responses_5xx_delta`）。不含请求 URI、上游地址、证书路径、黑名单。
+事件字段：`time`、`type`、`rule`、`severity`、`message`，以及可选的 `event_id`、`incident_id`、`not_after`、`evidence` 与 `snapshot` 摘要（状态、PID、`started_at`、累计请求、累计 5xx；窗口规则额外带 `requests_delta` 与 `responses_5xx_delta`）。不含请求 URI、上游地址、证书路径、黑名单。
 
 ## 产物
 
@@ -101,6 +104,7 @@ go run ./monitor -config .\config\monitor.json
 | 文件 | 内容 |
 | --- | --- |
 | `snapshots.jsonl` | 每次成功采集的原始快照，一行一条 |
+| `latest.json` | 最新一轮采集快照、速率、本机/进程资源与过载证据（原子写，供 Agent 读取） |
 | `events.jsonl` | 事件，一行一条；单文件超过 `event_max_bytes` 就轮转成 `.1`、`.2`…，保留 `event_keep` 份 |
 | `status.json` | Monitor 自身的状态，供 `fast-https monitor status` 只读 |
 
@@ -159,7 +163,7 @@ Windows 与容器下由使用者自行托管；容器里 Monitor 与 Server 必�
 
 ## 已知限制
 
-- 资源读数只用于观察，尚未参与过载判断和自动重启决策。暂不采集打开文件数。
+- 暂不采集打开文件数（FD）；本机资源读数仅在目标为回环地址时采集，虚拟机中反映来宾系统读数，不推算容器配额。资源读数已参与持续过载/低磁盘/内存增长判断及 Agent 卡死防误重启门禁（见 [22-ai-agent.md](22-ai-agent.md)）。
 - 不发邮件、不调 Webhook、不自动重试、不自动修复，只写本地文件。
 - 端口探测只拨本机回环，不覆盖「跨机器访问不通」这类故障；被防火墙丢弃的连接会等到 300ms 超时才判失败。
 - 不区分「reload 后新增端口被占用导致进程退出」这种重启原因，一律按 `restarted` 记录。

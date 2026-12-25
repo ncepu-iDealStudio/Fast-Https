@@ -8,7 +8,7 @@
 
 **技术栈**　Go（遵循根目录 `go.mod`）、本机只读 HTTP、JSONL、SQLite、现有 CLI。以 Windows 归档版验证采集，在一次性 Linux 虚机验证 systemd 行为。
 
-**依据**　[Agent 设计规范](../../fast-https%20AI%20agent功能设计与开发规范.md) §3、§6、§9、§12、§15，[当前功能](../../feature/22-ai-agent.md)，[原执行计划](../../develop/plans/ai-agent-execution-plan.md)，[工程约束](../../../AGENT.md)。本阶段按会议要求优先验证指标与重启条件。
+**依据**　[Agent 设计规范](../../fast-https%20AI%20agent功能设计与开发规范.md) §3、§6、§9、§12、§15，[当前功能](../../feature/22-ai-agent.md)，[原执行计划](../archive/ai-agent-execution-plan.md)，[工程约束](../../../AGENT.md)。本阶段按会议要求优先验证指标与重启条件。
 
 ## 一、进度与实测证据
 
@@ -16,9 +16,9 @@
 
 | 能力 | 已验证的范围 | 尚待完成 |
 |---|---|---|
-| 实时监控 | [流量、进程内存与样本时效](../../develop/plans/agent-metrics-m1-result.md)、[Ubuntu 进程读数](../../develop/plans/agent-linux-smoke.md)、[异常分类](../../develop/plans/agent-triage-lab.md)及[双平台资源和历史指标](../../develop/plans/agent-resource-lab.md)均已有实测记录 | 任务 7 双平台验证已完成；数小时以上长稳内存基线留待后续补充 |
-| 崩溃与卡死恢复 | [Windows 守护进程](../../develop/plans/windows-watchdog-lab.md)与 Linux systemd 负责崩溃恢复。[卡死自动重启](../../develop/plans/agent-hang-lab.md)已补齐[过载保护门禁与冲突审计](../../develop/plans/agent-overload-lab.md)，默认关闭 | Linux 系统级安装包、升级和专用账号权限仍按任务 0 验收 |
-| 负载、告警与 AI | 任务 6A–6C 与[任务 8 过载识别、防误重启及高负载/磁盘告警](../../develop/plans/agent-overload-lab.md)已完成验证 | 任务 9 增加受控调节、历史趋势分析和桌面展示 |
+| 实时监控 | [流量、进程内存与样本时效](../../test/verification/agent-metrics-m1-result.md)、[Ubuntu 进程读数](../../test/verification/agent-linux-smoke.md)、[异常分类](../../test/verification/agent-triage-lab.md)及[双平台资源和历史指标](../../test/verification/agent-resource-lab.md)均已有实测记录 | 任务 7 双平台验证已完成；数小时以上长稳内存基线留待后续补充 |
+| 崩溃与卡死恢复 | [Windows 守护进程](../../test/verification/windows-watchdog-lab.md)与 Linux systemd 负责崩溃恢复。[卡死自动重启](../../test/verification/agent-hang-lab.md)已补齐[过载保护门禁与冲突审计](../../test/verification/agent-overload-lab.md)，默认关闭 | Linux 系统级安装包、升级和专用账号权限仍按任务 0 验收 |
+| 负载、告警与 AI | 任务 6A–6C 与[任务 8 过载识别、防误重启及高负载/磁盘告警](../../test/verification/agent-overload-lab.md)已完成验证 | 任务 9 增加受控调节、历史趋势分析和桌面展示 |
 
 [任务 8](#任务-8-过载识别重启保护与告警)已完成阈值校准、多场景对照、卡死重启过载保护与高负载/磁盘告警验证，下一步进入[任务 9](#任务-9-资源调节趋势分析与桌面管理)。当前可用功能和开启方式见 [Agent 使用说明](../../feature/22-ai-agent.md)。
 
@@ -68,7 +68,7 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 
 - [x] 获取 master 和 Agent 远端引用，检查祖先关系、缺失提交、删除项、关键 CLI 入口和上一轮回归结果。
 - [x] 使用临时目录启动 Server、Monitor、Agent，发请求，人工停止和恢复测试服务，查看事件、任务和进程状态。
-- [ ] 在一次性 Linux 虚机安装实际包，验证专用用户可读事件和 PID、可写 Agent 状态目录、无权修改站点。验证停 Agent 不影响 Server。将结果写入 `docs/develop/plans/agent-linux-smoke.md`，独立提交验收记录。
+- [ ] 在一次性 Linux 虚机安装实际包，验证专用用户可读事件和 PID、可写 Agent 状态目录、无权修改站点。验证停 Agent 不影响 Server。将结果写入 `docs/test/verification/agent-linux-smoke.md`，独立提交验收记录。
 - [ ] 后续每轮开始执行 `git fetch origin master fast-https-ai-agent` 和 `git log HEAD..origin/master --oneline`。有新增提交时按功能核对、迁入并回归，不重复合并本轮基线。
 
 ### 任务 1　流量口径与连续采样（约 2 天）
@@ -122,7 +122,7 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 
 ### 任务 5　验证重启责任与安全条件（约 2 至 4 天）
 
-**文件**　只读核对 [服务状态](../../../cmd/internal/servicecmd/service_status.go)、[PID 操作](../../../cmd/internal/procctl/pid.go)、[允许的命令](../../../agent/cli.go)、[动作计划](../../../agent/plan.go) 和 [审批入口](../../../cmd/agent_approve.go)。新增 `agent/recovery_test.go`、`agent/recovery.go`、`docs/develop/plans/agent-recovery-lab.md`。本期仅做模拟执行与隔离实验。
+**文件**　只读核对 [服务状态](../../../cmd/internal/servicecmd/service_status.go)、[PID 操作](../../../cmd/internal/procctl/pid.go)、[允许的命令](../../../agent/cli.go)、[动作计划](../../../agent/plan.go) 和 [审批入口](../../../cmd/agent_approve.go)。新增 `agent/recovery_test.go`、`agent/recovery.go`、`docs/test/verification/agent-recovery-lab.md`。本期仅做模拟执行与隔离实验。
 
 - [x] 先用假托管器编写 `TestNoRestartOnManualStop`、`TestManagerAlreadyRecovering`、`TestStaleApproval`、`TestRecoveryCooldownAcrossAgentRestart`。运行 `go test ./agent` 验证缺失的保护条件。
 - [x] 在一次性 Linux 虚机分别验证正常停止、异常退出、服务卡死、启动失败。记录 systemd 状态、退出原因、重启次数、进程身份、业务响应与 Monitor 事件。特别检查 2 秒重启间隔短于 5 秒采样周期的情况。Windows 归档模式若无托管器，仅给人工处理建议。
@@ -130,15 +130,15 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 - [x] 模拟持久化去重、并发竞争和 Agent 重启。实验暂定同一事故最多 1 次，服务冷却 10 分钟。超限、启动失败或复查失败立即锁定并转人工。要求新实例身份、管理面和业务探针连续正常才记为恢复，不能只看 PID 改变。若变更导致异常，保留上一份可用配置供人工回退。
 - [x] 重跑 `go test -race ./agent ./monitor`。提交实验记录、拒绝原因和模拟结果。在独立评审通过前保持重启禁用。后续若授权执行，限定唯一服务单元和固定操作，禁止 Agent 取得通用提权、任意 Shell、直接杀进程或模型执行权限。
 
-2026-12-21 完成用户级 systemd 隔离演练和模拟保护。详见[任务 5 实验记录](../../develop/plans/agent-recovery-lab.md)。当时仅模拟。2026-12-23 已完成[真实卡死恢复演练](../../develop/plans/agent-hang-lab.md)，自动恢复需显式启用，系统级安装包验收另行进行。
+2026-12-21 完成用户级 systemd 隔离演练和模拟保护。详见[任务 5 实验记录](../../test/verification/agent-recovery-lab.md)。当时仅模拟。2026-12-23 已完成[真实卡死恢复演练](../../test/verification/agent-hang-lab.md)，自动恢复需显式启用，系统级安装包验收另行进行。
 
 ### 任务 6　指标验收后的优化方向（另行排期）
 
-2026-12-21，6A 已完成[隔离负载实验与候选阈值回放](../../develop/plans/agent-load-lab.md)。两站各取得 64 个健康稳态窗口。连续 5 个窗口的方案进入后续验证，生产规则保持原状。长期运行和共享进程下的分站点归因仍需独立验证。
+2026-12-21，6A 已完成[隔离负载实验与候选阈值回放](../../test/verification/agent-load-lab.md)。两站各取得 64 个健康稳态窗口。连续 5 个窗口的方案进入后续验证，生产规则保持原状。长期运行和共享进程下的分站点归因仍需独立验证。
 
-2026-12-22，6B 已通过[本地模拟和授权飞书测试群验收](../../develop/plans/agent-alert-lab.md)。首次、升级、恢复均收到成功回执，群内确认顺序正确、无重复。生产通知仍默认关闭。
+2026-12-22，6B 已通过[本地模拟和授权飞书测试群验收](../../test/verification/agent-alert-lab.md)。首次、升级、恢复均收到成功回执，群内确认顺序正确、无重复。生产通知仍默认关闭。
 
-2026-12-23，6C 已完成[辅助分析与标注案例回放](../../develop/plans/agent-analysis-lab.md)。12 个规则分类符合预期，10 个模型结果结构有效，其中 8 个首选原因与标注一致。意图未知和上游网络异常两例保留分歧。辅助分析默认关闭，阈值、告警和审批继续由规则控制。
+2026-12-23，6C 已完成[辅助分析与标注案例回放](../../test/verification/agent-analysis-lab.md)。12 个规则分类符合预期，10 个模型结果结构有效，其中 8 个首选原因与标注一致。意图未知和上游网络异常两例保留分歧。辅助分析默认关闭，阈值、告警和审批继续由规则控制。
 
 | 顺序 | 研究与交付 | 进入下一步的条件 |
 |---|---|---|
@@ -164,7 +164,7 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 - [x] Agent 保留最新样本查询，另按实例和时间窗口保存历史摘要，支持按时间范围查询。记录有效样本数和缺口，重启前后分段，禁止跨缺口插值。给历史数据设置保留期限与容量预算，验证清理、磁盘不足和 Agent 重启后的行为。
 - [x] 联调覆盖 Monitor 中断、Server 无响应和 PID 复用。管理面失联时，Go 指标标明最后成功时间，操作系统指标单独判断新鲜度。历史写入失败不得阻塞事故处理。
 
-[实测记录](../../develop/plans/agent-resource-lab.md)已覆盖 Windows 与 Ubuntu 26.04 LTS 双平台负载、外部 CPU 争用、默认 5 秒周期、Monitor 中断、服务无响应/卡死恢复、重启实例分段以及 SQLite 容量和锁冲突。PID 复用使用模拟身份验证。
+[实测记录](../../test/verification/agent-resource-lab.md)已覆盖 Windows 与 Ubuntu 26.04 LTS 双平台负载、外部 CPU 争用、默认 5 秒周期、Monitor 中断、服务无响应/卡死恢复、重启实例分段以及 SQLite 容量和锁冲突。PID 复用使用模拟身份验证。
 
 ### 任务 8 过载识别、重启保护与告警
 
@@ -179,12 +179,12 @@ Server ◀── 事件发生后复查 /runtime、service status 等 ── Agen
 | 双通道持续无响应 | 同一进程仍存活，管理和静态业务探针重复失败，结合失联前的请求进展和失联期间的系统读数 | 有过载证据时延迟复查。证据不足或相互矛盾时转人工。排除过载后才进入已有的卡死恢复流程 |
 | 磁盘空间不足 | 日志卷、状态卷可用空间及下降速度 | 告警并提供清理建议，不自动删除日志或数据库 |
 
-- [x] 用任务 7 的数据联合校准流量、资源压力和业务质量阈值。区分静态与代理负载，单进程汇总数据不推断单站点根因。定义最小样本量、连续确认时长、恢复条件和冷却时间。[6A 的连续 5 个窗口](../../develop/plans/agent-load-lab.md)仅作候选，分别用 1 秒与默认 5 秒采样复测。
+- [x] 用任务 7 的数据联合校准流量、资源压力和业务质量阈值。区分静态与代理负载，单进程汇总数据不推断单站点根因。定义最小样本量、连续确认时长、恢复条件和冷却时间。[6A 的连续 5 个窗口](../../test/verification/agent-load-lab.md)仅作候选，分别用 1 秒与默认 5 秒采样复测。
 - [x] 用不同于校准数据的场景对照健康高吞吐、持续过载但仍有进展、过载导致双通道超时、上游延迟、真实进程暂停和监控数据中断。先只记录决策，再在隔离环境开启真实重启。对比误报、漏报、误重启次数、识别和恢复耗时。
 - [x] 验收要求为过载、上游异常、维护和证据不足的用例均不误重启。真实卡死用例应只请求一次，确认新实例连续两次健康，重复故障仍受冷却保护。若保护规则使真实卡死漏判，记录冲突证据并复核，不能只报告误报下降。
 - [x] 复用飞书事故队列，按事故发送首次高负载告警、持续升级和恢复通知。消息包含影响、窗口、关键读数与建议。验证短突发抑制、重复采样去重、Agent 重启、限流及通知失败。告警失败不得改变恢复判断。
 
-验证记录见[过载保护与告警验证](../../develop/plans/agent-overload-lab.md)。
+验证记录见[过载保护与告警验证](../../test/verification/agent-overload-lab.md)。
 
 ### 任务 9 资源调节、趋势分析与桌面管理
 

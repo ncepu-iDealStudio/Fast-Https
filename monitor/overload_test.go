@@ -281,7 +281,7 @@ func TestMemoryGrowthAcrossMultipleGCAndDiskLowRecovery(t *testing.T) {
 // 用任务 6A 真实录制的 1s 窗口数据（含静态稳态、代理短突发、代理持续故障与恢复），
 // 分别以 1s 原样与 5s 降采样回放，验证静态站点与短突发零误报、持续故障在资源承压下准确检出并恢复。
 func TestOverloadReplayLoadSamples1sAnd5s(t *testing.T) {
-	path := filepath.Join("..", "docs", "develop", "plans", "agent-load-samples.jsonl")
+	path := filepath.Join("testdata", "agent-load-samples.jsonl")
 	f, err := os.Open(path)
 	if err != nil {
 		t.Skipf("load samples fixture unavailable: %v", err)

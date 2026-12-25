@@ -16,7 +16,9 @@ fast-https service version|status|reload [--json]   # 机器可读的版本 / �
 fast-https runtime status|stats [--json]  # 读本机 /runtime 的瞬时状态与累计统计
 fast-https monitor status|events [--json] # 只读 Monitor 状态文件与事件文件（未安装为 not_installed）
 fast-https config path|show|validate|versions|diff|apply|rollback [--json] # 路径 / 脱敏配置 / 校验 / 版本 / 差异 / 应用 / 回滚
-fast-https cert list|check --domain <d> [--json] # 只读的证书状态 / 检查
+fast-https cert list|check --domain <d>|renew --domain <d> --yes [--json] # 证书状态 / 检查 / 本机续期
+fast-https upstream drain|undrain <host:port> --yes [--json] # 手动摘除 / 恢复上游地址
+fast-https agent status|metrics|tasks|task get|approvals|approve|reconcile|reject|audit|escalations|resolve [--json] # AI Agent 只读查询与审批管理
 fast-https acme [setup|show]     # 交互向导 / 参数式配置 / 查看当前生效值
 fast-https site list|show               # 只读：查看站点与生效配置
 fast-https site add|update|delete|enable|disable [--json]  # 受控站点写操作（走配置事务）
@@ -32,7 +34,7 @@ Server 完成监听后异常退出，守护进程等待 2 秒再启动同一个�
 
 请用 `fast-https stop` 或桌面端「停止服务」停机。停止指令也能取消等待中的重启。只在任务管理器里结束 Server 可能触发重启。正常退出、进程卡死、整机重启和守护进程自身退出均不触发这项恢复。Monitor 和 Agent 独立运行。使用外部进程管理器时可设置 `FASTHTTPS_FOREGROUND=1`，由外部管理器负责重启。
 
-具体测试场景及复现命令见 [Windows 崩溃恢复演练](../develop/plans/windows-watchdog-lab.md)。
+具体测试场景及复现命令见 [Windows 崩溃恢复演练](../test/verification/windows-watchdog-lab.md)。
 
 ## 实现方案（cmd/、fast-https.go）
 

@@ -1,6 +1,6 @@
 # Agent 高负载与资源实验
 
-2026-12-21，在 `fast-https-ai-agent` 的 `e273501` 上开发并验证[任务 6A](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md)。本轮只让 Monitor 计算窗口延迟和响应数，Agent 展示结果。实验程序在采样结束后回放候选规则，不能修改生产配置、发通知、创建审批或执行重启。
+2026-12-21，在 `fast-https-ai-agent` 的 `e273501` 上开发并验证[任务 6A](../../develop/plans/agent-monitoring-recovery-plan.md)。本轮只让 Monitor 计算窗口延迟和响应数，Agent 展示结果。实验程序在采样结束后回放候选规则，不能修改生产配置、发通知、创建审批或执行重启。
 
 ## 实验设计
 
@@ -68,11 +68,11 @@
 
 ## 复现
 
-使用 Python 3.11 及以上版本。仓库根目录下直接回放[脱敏的逐窗口记录](agent-load-samples.jsonl)。
+使用 Python 3.11 及以上版本。仓库根目录下直接回放[脱敏的逐窗口记录](../../../monitor/testdata/agent-load-samples.jsonl)。
 
 ```sh
 python3 -B -m unittest discover -s tools/loadlab -v
-python3 -B tools/loadlab/analyze.py docs/develop/plans/agent-load-samples.jsonl
+python3 -B tools/loadlab/analyze.py monitor/testdata/agent-load-samples.jsonl
 ```
 
 在空闲的 Linux 测试机上重新采集。先确认三个固定端口空闲。脚本需要专用实验构建，会自行创建站点配置，输出文件必须不存在。

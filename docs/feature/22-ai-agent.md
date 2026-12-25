@@ -76,7 +76,7 @@ fast-https agent approvals --json
 
 模型收到规则分类、校验过的采集与探针状态、进程状态和维护意图。5xx 事件可附事发窗口的请求数与错误数，另列复查时的上游健康计数。不会发送事故编号、时间戳、地址、证书路径、日志或事件原文。模型只能从对应分类的词表中选择代码，每类 1 至 3 项。额外字段、任意文本、未知或重复代码都会使该次结果无效。
 
-`fast-https agent task get <任务编号>` 显示辅助分析，`--json` 在 `data.analysis` 中提供状态。成功时包含 `possible_causes`、`missing_evidence` 和 `checks`，由本机词表生成中文说明。未入队的任务没有此字段。分析中断、超时或返回无效时可继续查看规则结论。任务已关闭时丢弃迟到的分析。审计只记调用元数据，分析结果不进入审批、阈值或重启决策。详见[标注案例回放](../develop/plans/agent-analysis-lab.md)。
+`fast-https agent task get <任务编号>` 显示辅助分析，`--json` 在 `data.analysis` 中提供状态。成功时包含 `possible_causes`、`missing_evidence` 和 `checks`，由本机词表生成中文说明。未入队的任务没有此字段。分析中断、超时或返回无效时可继续查看规则结论。任务已关闭时丢弃迟到的分析。审计只记调用元数据，分析结果不进入审批、阈值或重启决策。详见[标注案例回放](../test/verification/agent-analysis-lab.md)。
 
 ### 无事件时查看运行指标
 
@@ -162,7 +162,7 @@ Agent 自动在状态目录的 `metrics.db` 异步保存数值摘要，不归档
 
 Windows 通过绑定 PID 和进程创建时间的事件通知守护进程，守护进程只终止自己的子进程，沿用 2 秒等待和崩溃重启上限。Linux 仅调用固定单元 `fast-https.service` 的 `systemctl try-restart`，不交互提权，不替换管理员排队中的作业。运行账号需要已有的对应权限，发行包不会自动授予。若无法读取配置或管理单元，先核查权限和审计记录。
 
-SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前先停止 Agent 或将 `auto_restart_hang` 设为 `false` 后重启 Agent，并将 Monitor 的 `service_intent` 设为 `maintenance` 后重启 Monitor。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../develop/plans/agent-hang-lab.md)。
+SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前先停止 Agent 或将 `auto_restart_hang` 设为 `false` 后重启 Agent，并将 Monitor 的 `service_intent` 设为 `maintenance` 后重启 Monitor。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../test/verification/agent-hang-lab.md)。
 
 ### 受控重启模拟
 
@@ -178,15 +178,15 @@ SQLite 在请求前登记，同一状态库和托管范围内每个事故最多�
 
 仅在 Monitor 显式设置 `service_intent=running`、启用独立静态探针、同一进程连续三次双通道失败时，才可能形成模拟建议。Agent 核对新鲜度、事故编号、systemd 主 PID 与内核启动时间，运行 `fast-https config validate --json` 并复查。仍需人工排除过载、探针配置错误及部署变更。配置校验通过不保证服务能启动。
 
-每次事故只生成一次建议，首次生成起 5 分钟有效，同一托管范围内服务冷却 10 分钟。模拟状态单独保存在 Agent SQLite 库的 `agent_recovery_simulation`，不写入上游审批表。查询 `fast-https agent audit --kind recovery_simulation --json` 可查看状态变更。模拟恢复确认要求新实例连续两次通过管理和业务探测。详见[隔离实验与限制](../develop/plans/agent-recovery-lab.md)。
+每次事故只生成一次建议，首次生成起 5 分钟有效，同一托管范围内服务冷却 10 分钟。模拟状态单独保存在 Agent SQLite 库的 `agent_recovery_simulation`，不写入上游审批表。查询 `fast-https agent audit --kind recovery_simulation --json` 可查看状态变更。模拟恢复确认要求新实例连续两次通过管理和业务探测。详见[隔离实验与限制](../test/verification/agent-recovery-lab.md)。
 
 ### 高负载与资源分析
 
 普通输出中的 `P95 <= 25 ms` 表示本窗口至少 95% 的处理耗时不超过 25 毫秒。JSON 中的 `rates.latency.samples` 是本窗口耗时样本数，可能与已完成响应数不同。`p50_le_ms`、`p95_le_ms`、`p99_le_ms` 为对应上界。若分位数落入最后的无穷桶，省略对应数值，CLI 显示大于 `max_finite_ms`。空闲、跨实例、计数回退或桶不一致时不提供该窗口的延迟判断。
 
-这些观测覆盖整个 Server 进程。多站点共用进程时不能把合计值归到某个站点。[负载实验](../develop/plans/agent-load-lab.md)使用隔离进程分别建立静态与代理站点基线。阈值建议只用于离线回放，不修改线上规则、发送通知或执行重启。
+这些观测覆盖整个 Server 进程。多站点共用进程时不能把合计值归到某个站点。[负载实验](../test/verification/agent-load-lab.md)使用隔离进程分别建立静态与代理站点基线。阈值建议只用于离线回放，不修改线上规则、发送通知或执行重启。
 
-**当前限制**　Monitor 已联合资源压力（系统 CPU/内存、进程 CPU、GC 暂停占比、活跃连接/请求）与业务质量恶化（P95 超阈值/溢出、5xx 比例、零完成响应）判断持续高负载（1 秒采样连续 5 窗口、5 秒采样连续 3 窗口，连续 2 窗口低于回滞阈值恢复），短突发和健康高吞吐不告警；纯上游故障不归为本机过载；另支持跨多轮 GC 内存增长提示（`memory_growth`）与磁盘空间不足告警（`disk_low`，不自动删文件）。双通道持续无响应时，Agent 会核对失联前后的资源与进展证据：有过载证据时归为 `overload_suspected` 暂缓重启（`wait / overload_defer_restart`），证据矛盾或 OS 读数异常缺失时归为 `hang_uncertain` 转人工（`escalate / evidence_conflict`），均记录 `hang_restart` 审计便于复核，排除过载后才进入卡死自动重启流程。详见[过载保护与告警验证](../develop/plans/agent-overload-lab.md)；受控调节、历史趋势分析与桌面展示见[阶段计划的任务 9](../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-9-资源调节趋势分析与桌面管理)。
+**当前限制**　Monitor 已联合资源压力（系统 CPU/内存、进程 CPU、GC 暂停占比、活跃连接/请求）与业务质量恶化（P95 超阈值/溢出、5xx 比例、零完成响应）判断持续高负载（1 秒采样连续 5 窗口、5 秒采样连续 3 窗口，连续 2 窗口低于回滞阈值恢复），短突发和健康高吞吐不告警；纯上游故障不归为本机过载；另支持跨多轮 GC 内存增长提示（`memory_growth`）与磁盘空间不足告警（`disk_low`，不自动删文件）。双通道持续无响应时，Agent 会核对失联前后的资源与进展证据：有过载证据时归为 `overload_suspected` 暂缓重启（`wait / overload_defer_restart`），证据矛盾或 OS 读数异常缺失时归为 `hang_uncertain` 转人工（`escalate / evidence_conflict`），均记录 `hang_restart` 审计便于复核，排除过载后才进入卡死自动重启流程。详见[过载保护与告警验证](../test/verification/agent-overload-lab.md)；受控调节、历史趋势分析与桌面展示见[阶段计划的任务 9](../develop/plans/agent-monitoring-recovery-plan.md#任务-9-资源调节趋势分析与桌面管理)。
 
 ### 事故告警
 
@@ -216,7 +216,7 @@ SQLite 在请求前登记，同一状态库和托管范围内每个事故最多�
 - 持续高负载（`high_load`）支持首次告警、持续 60 秒升级和配对恢复通知，消息附带窗口与受校验的关键数值读数并提示暂缓重启；磁盘空间不足（`disk_low`）支持首次告警与配对恢复，附带卷角色、占用率、可用空间与下降速率，不自动删除日志或数据库。
 - 5xx 比例、端口探测、疑似卡死与证书异常只发首次通知。证书到期通知按文件名和到期时间去重，缺少这两项时退回事件编号。这些规则没有配对的恢复事件，不能把暂时缺少新事件视为已恢复。
 - 消息只含阶段、事故编号、UTC 时间和固定的影响、证据与建议。按目标、事故和阶段在 SQLite 中去重。每个目标最多每两秒发起一次投递，单次超时 3 秒。投递失败不会暂停采集或业务请求。
-- 运行 `fast-https agent audit --kind alert --json` 查询投递记录。已收到成功回执为 `sent`，明确拒绝或重试耗尽为 `failed`。连接未建立或明确限流时，按 5、30、120 秒间隔重试。发出后超时、网关返回 5xx 或进程意外退出时，无法确认送达的记录标记为 `unknown`，不自动重发，请核对群消息。详见[本地演练与验收边界](../develop/plans/agent-alert-lab.md)。
+- 运行 `fast-https agent audit --kind alert --json` 查询投递记录。已收到成功回执为 `sent`，明确拒绝或重试耗尽为 `failed`。连接未建立或明确限流时，按 5、30、120 秒间隔重试。发出后超时、网关返回 5xx 或进程意外退出时，无法确认送达的记录标记为 `unknown`，不自动重发，请核对群消息。详见[本地演练与验收边界](../test/verification/agent-alert-lab.md)。
 
 ### 事件审计与人工处理
 
@@ -284,7 +284,5 @@ Agent 读 Monitor 的事件文件，并用 `/usr/bin/fast-https` 的只读命令
 
 ## 已知限制
 
-- 支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`。批准会重算计划哈希，在同一 SQLite 事务中占用审批并更新任务，再写 operation 和摘除名单。重复批准执行中的计划只返回冲突，不接管或重放操作。验证通过后，审批 `approved` 与任务 `COMPLETED` 一起提交；若执行中断，使用 `agent reconcile` 核对。`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期。
-- 模型可选。通过 `FASTHTTPS_AGENT_MODEL_URL` 和可选的 `FASTHTTPS_AGENT_MODEL_EXTERNAL_URL` 配置地址。默认仅改写说明，结构化辅助分析需单独开启。策略和步骤始终由规则决定。
-- deb / rpm / apk 带上 `fast-https-agent` 和 `fast-https-agent.service`。单元不依赖 Server。配置在 `/etc/fast-https/agent.json`，状态库在 `/var/lib/fast-https/agent`。归档包里也有这个二进制。
-- 待审批可以查看。`agent approve <plan-id> --yes` 只执行计划里唯一的 `upstream drain` 或 `upstream undrain`。哈希对不上，或会摘掉最后一个地址时，名单不变。不能批准证书续期或其他写命令。
+- 审批支持的写动作只有人工批准后的一条 `upstream drain` 或 `upstream undrain`（卡死自动重启另由常驻采样循环按独立开关控制）。`agent approve <plan-id> --yes` 会重算计划哈希并在同一 SQLite 事务中占用审批并更新任务，再写 operation 和摘除名单；哈希不匹配、或会摘掉最后一个可用地址时名单不变。重复批准执行中的计划只返回冲突，不接管或重放操作。验证通过后，审批 `approved` 与任务 `COMPLETED` 一起提交；若执行中断，使用 `agent reconcile` 核对；`undrain` 后快照不是 `healthy` 时停在 `WAITING_HUMAN`。不能批准证书续期或其他写命令。
+- 模型可选。通过 `FASTHTTPS_AGENT_MODEL_URL` 和可选的 `FASTHTTPS_AGENT_MODEL_EXTERNAL_URL` 配置地址。默认仅改写说明，结构化辅助分析需单独开启。策略、阈值、告警与审批始终由规则决定。

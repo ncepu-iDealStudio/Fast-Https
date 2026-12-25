@@ -1,6 +1,6 @@
 # Agent 运行指标联调记录
 
-本轮覆盖[阶段计划](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md)的任务 1 至 3。在 Windows 上从 `58ade7e` 基线构建本轮工作区的三个程序，分别启动 Server、Monitor 和 Agent。测试使用独立目录、本机端口、静态站点和空状态库。没有更改生产配置，没有自动执行恢复动作。
+本轮覆盖[阶段计划](../../develop/plans/agent-monitoring-recovery-plan.md)的任务 1 至 3。在 Windows 上从 `58ade7e` 基线构建本轮工作区的三个程序，分别启动 Server、Monitor 和 Agent。测试使用独立目录、本机端口、静态站点和空状态库。没有更改生产配置，没有自动执行恢复动作。
 
 ## 复现条件
 

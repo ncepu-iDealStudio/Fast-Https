@@ -1,12 +1,14 @@
 # fast-https AI Agent 源码扫描报告
 
+> **执行状态**：本报告为 2026-11-09 开工前的只读现状扫描留档；第一阶段及监控/过载/恢复能力已落地，现行行为请以 [22-ai-agent.md](22-ai-agent.md) 为准。
+
 日期：2026-11-09。分支：`fast-https-ai-agent`。
 
-本文只读核对当前仓库，回答规范第 17.1–17.3 节：现有能力、差距、需要新增的接口。设计目标以 [fast-https AI agent功能设计与开发规范.md](fast-https%20AI%20agent功能设计与开发规范.md) 为准。可执行任务分两份：Agent 进程见 [ai-agent-execution-plan.md](develop/plans/ai-agent-execution-plan.md)；Server、Monitor 与管理核心要补的能力见 [ai-agent-server-gap-plan.md](develop/plans/ai-agent-server-gap-plan.md)。
+本文只读核对当前仓库，回答规范第 17.1–17.3 节：现有能力、差距、需要新增的接口。设计目标以 [fast-https AI agent功能设计与开发规范.md](../fast-https%20AI%20agent功能设计与开发规范.md) 为准。可执行任务分两份：Agent 进程见 [ai-agent-execution-plan.md](../develop/archive/ai-agent-execution-plan.md)；Server、Monitor 与管理核心要补的能力见 [ai-agent-server-gap-plan.md](../develop/archive/ai-agent-server-gap-plan.md)。
 
 扫描方法：沿调用链读源码与已落地的功能文档，不改业务代码，不启动服务。静态阅读确认不了的运行时行为标为「待运行验证」。
 
-已撤回的 [agent-refactor-plan.md](develop/plans/agent-refactor-plan.md) 不是本报告的设计依据。该文保留的 `modules/safe/control.go` 是进程内黑名单与限流入口，下面单独说明。
+已撤回的 [agent-refactor-plan.md](../develop/archive/agent-refactor-plan.md) 不是本报告的设计依据。该文保留的 `modules/safe/control.go` 是进程内黑名单与限流入口，下面单独说明。
 
 ## 1. 结论
 
@@ -16,7 +18,7 @@ fast-https 已经有独立的 Server、只读 `/runtime`、独立 Monitor、以�
 
 | 规范场景 | 源码事实 | 结论 |
 | --- | --- | --- |
-| 12.1 摘除故障 Upstream | `proxy_pass` 仍是单个地址。失败次数已按 `host:port` 拆开，但没有节点列表、健康标记、摘除或恢复命令 | 可以做诊断。自动摘除不能做，前置仍是 [upstream-failover-plan.md](develop/plans/upstream-failover-plan.md) |
+| 12.1 摘除故障 Upstream | `proxy_pass` 仍是单个地址。失败次数已按 `host:port` 拆开，但没有节点列表、健康标记、摘除或恢复命令 | 可以做诊断。自动摘除不能做，前置仍是 [upstream-failover-plan.md](../develop/plans/upstream-failover-plan.md) |
 | 12.2 502/504 升高 | `/runtime` 有 `responses_5xx_total`，以及单独的 `responses_502_total`、`responses_504_total`。Monitor 事件仍是 `5xx_ratio`，不按 502/504 再告警 | 可以在诊断里引用这两个累计值。还没有对应的 Monitor 事件 |
 | 12.3 证书即将过期或续期失败 | `cert list` / `cert check` 能读 PEM。Monitor 在配置了 `cert_files` 时写 `certificate_expiring`。`cert renew` 不存在。ACME 续期在 Server 进程内 | 事件流里能看到即将过期的证书。不能自动续期 |
 

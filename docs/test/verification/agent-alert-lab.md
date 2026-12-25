@@ -1,6 +1,6 @@
 # Agent 事故告警演练
 
-2026-12-22，在 `fast-https-ai-agent` 分支的 `b10a15c` 基础上验证[任务 6B](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md)。先使用回环接收器，再经授权用飞书测试群机器人核对投递结果。渠道配置见 [Agent 使用说明](../../feature/22-ai-agent.md)。
+2026-12-22，在 `fast-https-ai-agent` 分支的 `b10a15c` 基础上验证[任务 6B](../../develop/plans/agent-monitoring-recovery-plan.md)。先使用回环接收器，再经授权用飞书测试群机器人核对投递结果。渠道配置见 [Agent 使用说明](../../feature/22-ai-agent.md)。
 
 ## 本地复现
 

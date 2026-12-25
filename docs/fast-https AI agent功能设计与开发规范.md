@@ -5,6 +5,8 @@
 **适用项目：** fast-https Web Server 智能运维系统  
 **主要用途：** 作为后续源码分析、开发任务拆分、技术方案设计及开发执行计划的依据
 
+> **执行状态**：本规范为总体设计基线；第一阶段（A1–A6）、Server/Monitor 核心补齐（C1–C7）以及监控/过载/恢复阶段计划的任务 1–8 均已落地。**当前已实现行为、CLI 命令与配置字段请以 [docs/feature/22-ai-agent.md](feature/22-ai-agent.md) 为准**，后续任务见 [docs/develop/plans/agent-monitoring-recovery-plan.md](develop/plans/agent-monitoring-recovery-plan.md)。
+
 ---
 
 # 一、项目背景与建设目标

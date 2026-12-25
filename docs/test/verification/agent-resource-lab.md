@@ -1,6 +1,6 @@
 # Agent 资源与历史指标验证
 
-2026-12-24，阶段计划[任务 7](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-7-资源监控与历史指标)。本轮已完成 Windows 与 Ubuntu 26.04 LTS 双平台单机采集、外部 CPU 争用、默认 5 秒采样与故障隔离验证，保持原有卡死恢复策略。更长周期（数小时以上）的内存趋势基线仍待后续长跑补充。
+2026-12-24，阶段计划[任务 7](../../develop/plans/agent-monitoring-recovery-plan.md#任务-7-资源监控与历史指标)。本轮已完成 Windows 与 Ubuntu 26.04 LTS 双平台单机采集、外部 CPU 争用、默认 5 秒采样与故障隔离验证，保持原有卡死恢复策略。更长周期（数小时以上）的内存趋势基线仍待后续长跑补充。
 
 ## Windows 负载对照
 
@@ -68,4 +68,4 @@ go test ./tests/client_test -run '^TestWindowsAgentHangE2E$' -count=1 -v -timeou
 Remove-Item Env:FASTHTTPS_E2E_RUNTIME
 ```
 
-资源读数暂不触发重启、限流或告警，下一步进入[任务 8](../../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-8-过载识别重启保护与告警)验证过载识别与防误重启保护。
+资源读数暂不触发重启、限流或告警，下一步进入[任务 8](../../develop/plans/agent-monitoring-recovery-plan.md#任务-8-过载识别重启保护与告警)验证过载识别与防误重启保护。
