@@ -10,6 +10,7 @@ import (
 
 // Metrics 只暴露本地观测协议的已知字段，不透传地址或任意 JSON。
 type Metrics struct {
+	Resources
 	Recovery      *RecoveryMetrics  `json:"recovery,omitempty"`
 	Triage        *IncidentDecision `json:"triage,omitempty"`
 	AgentStatus   string            `json:"agent_status"`
@@ -54,12 +55,13 @@ type IncidentDecision struct {
 	BlockedReason  string `json:"blocked_reason"`
 }
 type ProcessMetrics struct {
-	State       string  `json:"state"`
-	PID         int     `json:"pid,omitempty"`
-	Identity    string  `json:"identity,omitempty"`
-	SampledAt   string  `json:"sampled_at,omitempty"`
-	MemoryBytes *uint64 `json:"memory_bytes,omitempty"`
-	Source      string  `json:"source,omitempty"`
+	CPUCores    *float64 `json:"cpu_cores,omitempty"`
+	State       string   `json:"state"`
+	PID         int      `json:"pid,omitempty"`
+	Identity    string   `json:"identity,omitempty"`
+	SampledAt   string   `json:"sampled_at,omitempty"`
+	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`
+	Source      string   `json:"source,omitempty"`
 }
 
 type ServiceMetrics struct {
@@ -158,21 +160,32 @@ func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 		Collection  string            `json:"collection"`
 		Process     *ProcessMetrics   `json:"process"`
 		ServiceMetrics
+		Resources
 	}
 	if json.Unmarshal(raw, &s) != nil || s.Version != "1" || s.At.IsZero() || s.Interval < 100 || s.Collection == "" {
 		return out
 	}
 	out.SampledAt = s.At.Format(time.RFC3339Nano)
 	out.LastSuccess = s.LastSuccess
+	out.LastGo = s.LastGo
 	out.IntervalMS = s.Interval
 	age := now.Sub(s.At)
-	if age < 0 || age.Milliseconds()/3 >= s.Interval {
+	fresh := age >= 0 && age.Milliseconds()/3 < s.Interval
+	if s.System != nil && resourceFresh(s.System.SampledAt, now, s.Interval) {
+		out.System = s.System
+	}
+	if s.Process != nil && ((s.Process.SampledAt == "" && fresh) || resourceFresh(s.Process.SampledAt, now, s.Interval)) {
+		out.Process = s.Process
+	}
+	if !fresh {
 		out.MonitorStatus = "stale"
 		return out
 	}
 	out.MonitorStatus = "fresh"
 	out.Collection = s.Collection
-	out.Process = s.Process
+	if s.Overload != nil && (s.Overload.State != "" && s.Overload.State != "normal" || s.Overload.MemoryGrowth || s.Overload.DiskLow) {
+		out.Overload = s.Overload
+	}
 	if s.Collection == "ok" {
 		if s.Server.PID <= 0 || s.Server.StartedAt == "" || s.Server.State == "" || s.Requests == nil || s.Requests.Total == nil {
 			out.Collection = "invalid_sample"
@@ -180,6 +193,10 @@ func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 		}
 		out.ServiceState = s.Server.State
 		out.ServiceMetrics = &s.ServiceMetrics
+		if s.Go != nil && resourceFresh(s.LastGo, now, s.Interval) {
+			out.Go = s.Go
+			out.GC = s.GC
+		}
 	}
 	out.Triage = s.Triage
 	if p := s.Recovery; p != nil && (p.Unit == "fast-https.service" || p.Unit == "fast-https.exe") {

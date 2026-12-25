@@ -22,6 +22,7 @@ type RecoveryState struct {
 	Manager  ManagerStatus
 	ConfigOK bool
 	History  []Observation
+	Overload *OverloadEvidence
 }
 
 func (sample *liveSample) managerSnapshot(ctx context.Context, cfg Config) RecoveryState {
@@ -29,7 +30,7 @@ func (sample *liveSample) managerSnapshot(ctx context.Context, cfg Config) Recov
 	last := e.History[len(e.History)-1]
 	m := currentManager(ctx, cfg, sample.Process.PID)
 	s := RecoveryState{Now: time.Now(), Interval: time.Duration(e.Interval) * time.Millisecond, Intent: e.Intent,
-		Incident: e.IncidentID, History: e.History, Manager: m}
+		Incident: e.IncidentID, History: e.History, Overload: e.Overload, Manager: m}
 	if sample.Process.State == "alive" && sample.Process.PID == m.PID && sample.Process.Identity == last.Instance {
 		s.Instance = last.Instance
 	}
@@ -86,6 +87,12 @@ func planRecovery(d Decision, s RecoveryState) RecoveryPlan {
 		return result("deny", "manager_uncertain")
 	case d.Classification == "recovering" || d.Classification == "observing" || d.Classification == "instance_changed":
 		return result("wait", "confirm_health")
+	case d.Classification == "overload_suspected":
+		return result("wait", "overload_defer_restart")
+	case d.Classification == "hang_uncertain":
+		return result("escalate", "evidence_conflict")
+	case d.Classification == "overload_sustained" || d.Classification == "memory_growth" || d.Classification == "disk_low":
+		return result("deny", "overload_no_restart")
 	case d.Classification == "normal":
 		return result("deny", "no_fault")
 	case d.Classification != "hang_suspected":
@@ -241,8 +248,8 @@ func recordSimulation(tx *sql.Tx, d Decision, s RecoveryState) (RecoveryPlan, er
 
 	res, err := tx.Exec(`INSERT OR IGNORE INTO agent_recovery_simulation(scope,incident_id,created_ms,plan,outcome)
  SELECT ?,?,?,?,? WHERE ? IN ('blocked','managed') OR (?='pending' AND NOT EXISTS(
- SELECT 1 FROM agent_recovery_simulation WHERE scope=? AND created_ms>? AND outcome NOT IN ('blocked','managed')))`,
-		s.Manager.Scope, s.Incident, s.Now.UnixMilli(), string(raw), initial, initial, initial, s.Manager.Scope, s.Now.Add(-recoveryCooldown).UnixMilli())
+ SELECT 1 FROM agent_recovery_simulation WHERE scope=? AND created_ms>? AND created_ms<=? AND outcome NOT IN ('blocked','managed')))`,
+		s.Manager.Scope, s.Incident, s.Now.UnixMilli(), string(raw), initial, initial, initial, s.Manager.Scope, s.Now.Add(-recoveryCooldown).UnixMilli(), s.Now.Add(time.Minute).UnixMilli())
 	if err != nil {
 		return RecoveryPlan{}, err
 	}

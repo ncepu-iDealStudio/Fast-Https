@@ -76,6 +76,7 @@ type RequestsInfo struct {
 
 // Snapshot 是 /runtime 的可序列化结构。只 Load 原子值。
 type Snapshot struct {
+	Go               GoSnapshot        `json:"go_runtime"`
 	Traffic          TrafficInfo       `json:"traffic"`
 	SchemaVersion    string            `json:"schema_version"`
 	ObservedAt       string            `json:"observed_at"`
@@ -141,6 +142,7 @@ func TakeSnapshot() Snapshot {
 	}
 
 	snap := Snapshot{
+		Go:            goSnapshot(),
 		Traffic:       TrafficInfo{InBytes: incomingBytes.Load(), OutBytes: outgoingBytes.Load()},
 		SchemaVersion: SchemaVersion,
 		ObservedAt:    time.Now().Format(logging.TimeFormat),

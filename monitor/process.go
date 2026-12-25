@@ -1,12 +1,12 @@
 package main
 
 import (
-	"net"
-	"net/url"
 	"time"
 )
 
 type ProcessSample struct {
+	cpuSeconds  *float64
+	CPUCores    *float64  `json:"cpu_cores,omitempty"`
 	State       string    `json:"state"`
 	PID         int       `json:"pid,omitempty"`
 	Identity    string    `json:"identity,omitempty"`
@@ -17,8 +17,7 @@ type ProcessSample struct {
 
 func (r *Runner) processSample() ProcessSample {
 	p := ProcessSample{State: "unknown", SampledAt: r.clk.Now()}
-	u, err := url.Parse(r.col.URL)
-	if err != nil || !(net.ParseIP(u.Hostname()).IsLoopback() || u.Hostname() == "localhost") {
+	if !localEndpoint(r.col.URL) {
 		return p
 	}
 	pid, state, err := ReadPidFile(r.cfg.PidFile)

@@ -89,3 +89,37 @@ func TestInvalidExplanationFallsBack(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterCanceledDoesNotCallExternal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	externalCalled := false
+	var outcomes []string
+	r := Router{
+		Local: funcProvider(func(c context.Context, req Request) (*Response, error) {
+			cancel()
+			return nil, context.Canceled
+		}),
+		External: funcProvider(func(c context.Context, req Request) (*Response, error) {
+			externalCalled = true
+			return &Response{Content: []byte(`{"explanation":"should-not-run"}`)}, nil
+		}),
+	}
+	_, err := r.Generate(ctx, Request{
+		Observe: func(a Attempt) { outcomes = append(outcomes, a.Provider+":"+a.Outcome) },
+	})
+	if err != context.Canceled {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if externalCalled {
+		t.Fatal("external provider was called after parent context canceled")
+	}
+	if len(outcomes) != 1 || outcomes[0] != "local:canceled" {
+		t.Fatalf("outcomes = %v, want [local:canceled]", outcomes)
+	}
+}
+
+type funcProvider func(ctx context.Context, req Request) (*Response, error)
+
+func (f funcProvider) Generate(ctx context.Context, req Request) (*Response, error) {
+	return f(ctx, req)
+}

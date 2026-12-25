@@ -103,8 +103,12 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 		}
 		if err == io.EOF {
 			if !hasID {
-				if next, err := prefixOf(f); err == nil && next != "" {
-					prefix = next
+				if next, err := prefixOf(f); err == nil {
+					if next != "" {
+						prefix = next
+					} else if replaced {
+						prefix = ""
+					}
 				}
 			}
 			return offset, prefix, lines, nil

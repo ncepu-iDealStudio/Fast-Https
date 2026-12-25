@@ -77,17 +77,29 @@ func main() {
 			defer func() { stop(); <-sent }()
 		}
 	}
+	eventsStore, err := OpenStore(cfg.StateDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent: %v\n", err)
+		os.Exit(1)
+	}
+	defer eventsStore.Close()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	var nextCertCheck time.Time
+	var nextCertCheck, nextPrune time.Time
 	for {
-		checkCerts := !time.Now().Before(nextCertCheck)
-		err := runEventCycle(ctx, cfg, checkCerts)
+		now := time.Now()
+		checkCerts := !now.Before(nextCertCheck)
+		err := processEventsStore(ctx, eventsStore, cfg, checkCerts, false)
 		if checkCerts && err == nil {
 			nextCertCheck = time.Now().Add(time.Minute)
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
+		}
+		if !now.Before(nextPrune) {
+			if perr := eventsStore.pruneOldRecords(now); perr == nil {
+				nextPrune = now.Add(time.Hour)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -110,27 +122,28 @@ func runCycle(ctx context.Context, cfg Config, checkCerts bool) error {
 	if err != nil {
 		return err
 	}
-	_, err = st.refreshObservation(ctx, cfg)
-	st.Close()
-	if err != nil {
+	defer st.Close()
+	stopHistory := st.startHistory(cfg.StateDir)
+	defer stopHistory()
+	if _, err := st.refreshObservation(ctx, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)
 	}
-	return processEvents(ctx, cfg, checkCerts, true)
+	return processEventsStore(ctx, st, cfg, checkCerts, true)
 }
 func runEventCycle(ctx context.Context, cfg Config, checkCerts bool) error {
-	return processEvents(ctx, cfg, checkCerts, false)
-}
-
-func processEvents(ctx context.Context, cfg Config, checkCerts, waitAnalysis bool) (runErr error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	now := time.Now()
 	st, err := OpenStore(cfg.StateDir)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	return processEventsStore(ctx, st, cfg, checkCerts, false)
+}
+
+func processEventsStore(ctx context.Context, st *Store, cfg Config, checkCerts, waitAnalysis bool) (runErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now()
 	if cfg.alerts != nil {
 		st.alertTarget = cfg.alerts.target
 	}
@@ -139,7 +152,6 @@ func processEvents(ctx context.Context, cfg Config, checkCerts, waitAnalysis boo
  ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
 			os.Getpid(), processStarted.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
 	}
-	pulse()
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -158,9 +170,9 @@ func processEvents(ctx context.Context, cfg Config, checkCerts, waitAnalysis boo
 	defer func() {
 		close(stop)
 		<-done
-		beat(cfg, time.Now(), added.Added > 0, runErr)
+		beatStore(st, time.Now(), added.Added > 0, runErr)
 	}()
-	added, err = ingestStore(st, cfg.MonitorDir, now)
+	added, err := ingestStore(st, cfg.MonitorDir, now)
 	if err != nil {
 		return err
 	}
@@ -175,11 +187,11 @@ func processEvents(ctx context.Context, cfg Config, checkCerts, waitAnalysis boo
 			return err
 		}
 	}
-	if _, err := CollectPending(cfg.StateDir, CollectOptions{MonitorDir: cfg.MonitorDir, Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
+	if _, err := collectPendingStore(st, CollectOptions{MonitorDir: cfg.MonitorDir, Binary: cfg.FastHTTPSBin, RuntimeURL: cfg.RuntimeURL, Now: now, Ctx: ctx}); err != nil {
 		return err
 	}
 	provider := cfg.models()
-	_, err = diagnosePending(ctx, cfg.StateDir, time.Now(), provider, time.Duration(cfg.ApprovalTTLSeconds)*time.Second, cfg.ModelAnalysis)
+	_, err = diagnosePendingStore(ctx, st, time.Now(), provider, time.Duration(cfg.ApprovalTTLSeconds)*time.Second, cfg.ModelAnalysis)
 	if err != nil {
 		return err
 	}
@@ -199,12 +211,7 @@ func processEvents(ctx context.Context, cfg Config, checkCerts, waitAnalysis boo
 	}
 }
 
-func beat(cfg Config, now time.Time, sawEvent bool, runErr error) {
-	st, err := OpenStore(cfg.StateDir)
-	if err != nil {
-		return
-	}
-	defer st.Close()
+func beatStore(st *Store, now time.Time, sawEvent bool, runErr error) {
 	lastEvent := ""
 	if sawEvent {
 		lastEvent = now.UTC().Format(time.RFC3339)

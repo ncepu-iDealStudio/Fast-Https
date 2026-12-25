@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
@@ -22,13 +24,29 @@ func openHangEvent(instance string) (windows.Handle, error) {
 	return windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
 }
 
+func resolveWindowsPidFile(cfg Config) string {
+	if v := strings.TrimSpace(cfg.PidFile); v != "" {
+		return v
+	}
+	if _, err := os.Stat("fast-https.pid"); err == nil {
+		return "fast-https.pid"
+	}
+	if dir := filepath.Dir(strings.TrimSpace(cfg.FastHTTPSBin)); dir != "" && dir != "." {
+		candidate := filepath.Join(dir, "fast-https.pid")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "fast-https.pid"
+}
+
 func currentManager(ctx context.Context, cfg Config, pid int) ManagerStatus {
 	if !cfg.AutoRestartHang {
 		return ManagerStatus{Scope: cfg.ManagerScope}
 	}
 	m := ManagerStatus{Scope: "windows"}
 	var record struct{ PID int }
-	raw, err := os.ReadFile("fast-https.pid")
+	raw, err := os.ReadFile(resolveWindowsPidFile(cfg))
 	if ctx.Err() != nil || err != nil || json.Unmarshal(raw, &record) != nil || record.PID != pid || pid <= 0 || uint64(pid) > 1<<32-1 {
 		return m
 	}

@@ -3,6 +3,8 @@
   "timeout": "1s",
   "snapshot_url": "http://127.0.0.1:9088/runtime",
   "dir": "logs/monitor",
+  "log_dir": "logs",
+  "agent_state_dir": "state/agent",
   "pid_file": "fast-https.pid",
   "cooldown": "5m",
   "five_xx_ratio": 0.05,

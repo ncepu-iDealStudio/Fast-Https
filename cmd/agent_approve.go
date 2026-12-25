@@ -94,9 +94,11 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
+	_, _ = db.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL`)
 	if err := ensureApprovalColumns(db); err != nil {
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
@@ -112,6 +114,9 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 			return &cli.CLIError{Command: "agent.reject", Code: cli.CodeConflict, Message: "plan is not pending or under review"}
 		}
 		if err := transitionApprovalPair(db, planID, plan.status, "rejected", from, "CANCELLED"); err != nil {
+			if errors.Is(err, errApprovalPairChanged) {
+				return &cli.CLIError{Command: "agent.reject", Code: cli.CodeConflict, Message: "plan or task status changed concurrently", Cause: err}
+			}
 			return err
 		}
 		if cli.JSONMode(cmd) {
@@ -137,7 +142,11 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 			return err
 		}
 		defer release()
-		return reconcileApproval(cmd, db, planID, plan, action, host, cfgPath)
+		fresh, err := loadApprovePlan(db, planID)
+		if err != nil {
+			return err
+		}
+		return reconcileApproval(cmd, db, planID, fresh, action, host, cfgPath)
 	}
 	switch plan.status {
 	case "approved", "rejected", "expired":
@@ -580,41 +589,66 @@ func transitionTask(db *sql.DB, taskID, from, to string) (bool, error) {
 }
 
 func ensureApprovalColumns(db *sql.DB) error {
-	for _, col := range []struct{ table, name, decl string }{
+	cols := []struct{ table, name, decl string }{
 		{"agent_plan", "verify_text", "TEXT"},
 		{"agent_plan", "on_failure", "TEXT"},
 		{"agent_approval", "expires_at", "TEXT"},
 		{"agent_approval", "decided_at", "TEXT"},
 		{"agent_approval", "actor", "TEXT"},
-	} {
-		rows, err := db.Query(`PRAGMA table_info(` + col.table + `)`)
+	}
+	hasCol := func(table, colName string) (bool, error) {
+		rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 		if err != nil {
-			return err
+			return false, err
 		}
-		found := false
+		defer rows.Close()
 		for rows.Next() {
 			var cid, notNull, pk int
 			var name, typ string
 			var dflt sql.NullString
 			if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-				rows.Close()
-				return err
+				return false, err
 			}
-			if name == col.name {
-				found = true
+			if name == colName {
+				return true, nil
 			}
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+		return false, rows.Err()
+	}
+	missing := false
+	for _, col := range cols {
+		found, err := hasCol(col.table, col.name)
+		if err != nil {
 			return err
 		}
-		rows.Close()
+		if !found {
+			missing = true
+			break
+		}
+	}
+	if !missing {
+		return nil
+	}
+	if _, err := db.Exec(`BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	for _, col := range cols {
+		found, err := hasCol(col.table, col.name)
+		if err != nil {
+			_, _ = db.Exec(`ROLLBACK`)
+			return err
+		}
 		if found {
 			continue
 		}
 		if _, err := db.Exec(`ALTER TABLE ` + col.table + ` ADD COLUMN ` + col.name + ` ` + col.decl); err != nil {
+			_, _ = db.Exec(`ROLLBACK`)
 			return err
 		}
+	}
+	if _, err := db.Exec(`COMMIT`); err != nil {
+		_, _ = db.Exec(`ROLLBACK`)
+		return err
 	}
 	return nil
 }
@@ -708,6 +742,9 @@ func reconcileApproval(cmd *cobra.Command, db *sql.DB, planID string, plan appro
 		}
 	}
 	if err := transitionWithAudit(db, planID, plan.status, status, task, next, approvalTrace{kind: "reconciliation", operationID: rec.ID, outcome: status}); err != nil {
+		if errors.Is(err, errApprovalPairChanged) {
+			return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "plan or task status changed concurrently", Cause: err}
+		}
 		return err
 	}
 	if cli.JSONMode(cmd) {

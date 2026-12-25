@@ -3,6 +3,8 @@
   "timeout": "1s",
   "snapshot_url": "http://127.0.0.1:9088/runtime",
   "dir": "/var/log/fast-https/monitor",
+  "log_dir": "/var/log/fast-https",
+  "agent_state_dir": "/var/lib/fast-https/agent",
   "pid_file": "/run/fast-https/fast-https.pid",
   "cooldown": "5m",
   "five_xx_ratio": 0.05,

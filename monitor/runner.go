@@ -13,13 +13,17 @@ import (
 // Runner 驱动采集与落盘：采一次、交给规则引擎、写快照/事件/状态。
 // 判定全在 Engine（rules.go），这里不重复任何规则。
 type Runner struct {
-	cfg    Config
-	col    *Collector
-	sink   *Sink
-	clk    Clock
-	logger *log.Logger
-	engine *Engine
-	certs  *certChecker
+	volumes  volumeProbe
+	baseline resourceBaseline
+	overload *overloadTracker
+	lastGo   string
+	cfg      Config
+	col      *Collector
+	sink     *Sink
+	clk      Clock
+	logger   *log.Logger
+	engine   *Engine
+	certs    *certChecker
 
 	history           []Signal
 	lastEventAt       string
@@ -40,13 +44,14 @@ func NewRunner(cfg Config, clk Clock, logger *log.Logger) *Runner {
 		logger = log.New(os.Stderr, "monitor: ", log.LstdFlags)
 	}
 	r := &Runner{
-		cfg:    cfg,
-		clk:    clk,
-		logger: logger,
-		col:    &Collector{URL: cfg.SnapshotURL, Timeout: cfg.Timeout.D()},
-		sink:   &Sink{Dir: cfg.Dir, EventMaxBytes: cfg.EventMaxBytes, EventKeep: cfg.EventKeep},
-		engine: newEngine(cfg, nil),
-		certs:  newCertChecker(cfg),
+		cfg:      cfg,
+		clk:      clk,
+		logger:   logger,
+		col:      &Collector{URL: cfg.SnapshotURL, Timeout: cfg.Timeout.D()},
+		sink:     &Sink{Dir: cfg.Dir, EventMaxBytes: cfg.EventMaxBytes, EventKeep: cfg.EventKeep},
+		engine:   newEngine(cfg, nil),
+		overload: newOverloadTracker(cfg),
+		certs:    newCertChecker(cfg),
 	}
 	// 状态文件只保留端点摘要，切换采集目标时不能接续旧故障。
 	var prev MonitorStatus
@@ -86,14 +91,23 @@ func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
 		obs.Probe = probeHealth(ctx, r.cfg.HealthPort, min(r.cfg.Timeout.D(), portProbeTimeout))
 	}
 	latest := r.latest(obs)
+	r.resources(&latest)
 	events := r.engine.Observe(obs)
+	if r.overload == nil {
+		r.overload = newOverloadTracker(r.cfg)
+	}
+	if ov, ovEvents := r.overload.Observe(obs, latest, r.engine); ov != nil || len(ovEvents) > 0 {
+		latest.Overload = ov
+		events = append(events, ovEvents...)
+	}
 	latest.Evidence = r.evidence(obs, latest)
 	for i := range events {
 		if events[i].Type == EventRecovered {
 			latest.Evidence.IncidentID = events[i].IncidentID
 		}
 		switch events[i].Type {
-		case EventCollectError, EventUnreachable, EventRecovered, EventRestarted:
+		case EventCollectError, EventUnreachable, EventRecovered, EventRestarted,
+			EventHighLoad, EventHighLoadRecovered, EventDiskLow, EventDiskLowRecovered, EventMemoryGrowth:
 			events[i].Evidence = latest.Evidence
 		}
 	}

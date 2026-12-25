@@ -6,13 +6,23 @@ type ServiceIntent string
 
 // Observation 为 Monitor 传输的单次证据。只消费明确声明的字段。
 type Observation struct {
-	At         time.Time `json:"at"`
-	Collection string    `json:"collection"`
-	Instance   string    `json:"instance"`
-	Process    string    `json:"process"`
-	Probe      string    `json:"probe"`
-	Memory     *uint64   `json:"memory_bytes"`
-	Rates      *struct {
+	At             time.Time `json:"at"`
+	Collection     string    `json:"collection"`
+	Instance       string    `json:"instance"`
+	Process        string    `json:"process"`
+	Probe          string    `json:"probe"`
+	Memory         *uint64   `json:"memory_bytes"`
+	CPUCores       *float64  `json:"cpu_cores,omitempty"`
+	HostCPU        *float64  `json:"cpu_busy_ratio,omitempty"`
+	HostMemory     *float64  `json:"memory_used_ratio,omitempty"`
+	ActiveConns    *int64    `json:"active_connections,omitempty"`
+	ActiveReqs     *int64    `json:"active_requests,omitempty"`
+	HeapInUse      *uint64   `json:"heap_inuse_bytes,omitempty"`
+	GCCount        *uint64   `json:"gc_cycles_total,omitempty"`
+	GCPauseRatio   *float64  `json:"gc_pause_ratio,omitempty"`
+	DiskUsed       *float64  `json:"disk_used_ratio,omitempty"`
+	DiskAvailBytes *uint64   `json:"disk_available_bytes,omitempty"`
+	Rates          *struct {
 		QPS        float64  `json:"qps"`
 		ErrorRatio *float64 `json:"http_5xx_ratio"`
 	} `json:"rates"`
@@ -25,12 +35,13 @@ type Observation struct {
 }
 
 type incidentEvidence struct {
-	HealthPort int           `json:"local_health_port,omitempty"`
-	IncidentID string        `json:"incident_id,omitempty"`
-	Intent     ServiceIntent `json:"intent"`
-	Interval   int64         `json:"interval_ms"`
-	History    []Observation `json:"history"`
-	Recovering bool          `json:"recovering"`
+	HealthPort int               `json:"local_health_port,omitempty"`
+	IncidentID string            `json:"incident_id,omitempty"`
+	Intent     ServiceIntent     `json:"intent"`
+	Interval   int64             `json:"interval_ms"`
+	History    []Observation     `json:"history"`
+	Recovering bool              `json:"recovering"`
+	Overload   *OverloadEvidence `json:"overload,omitempty"`
 }
 
 type Decision struct {
@@ -61,7 +72,7 @@ func (e *incidentEvidence) evaluate(at time.Time) *Decision {
 	if last.At.Sub(at).Abs() >= time.Millisecond {
 		return nil
 	}
-	d := evaluateIncident(e.History, e.Intent)
+	d := evaluateIncidentWithOverload(e.History, e.Intent, e.Overload)
 	if e.Recovering && last.Collection == "ok" && (last.Probe == "" || last.Probe == "healthy") && d.Classification != "planned_stop" {
 		d.Classification = "recovering"
 		d.Reason = "等待同一实例连续两次通过采集和已启用的业务探测"
@@ -72,6 +83,10 @@ func (e *incidentEvidence) evaluate(at time.Time) *Decision {
 
 // 输出只读建议。绝不把建议作为命令或审批步骤。
 func evaluateIncident(history []Observation, intent ServiceIntent) Decision {
+	return evaluateIncidentWithOverload(history, intent, nil)
+}
+
+func evaluateIncidentWithOverload(history []Observation, intent ServiceIntent, ov *OverloadEvidence) Decision {
 	var last Observation
 	if len(history) > 0 {
 		last = history[len(history)-1]
@@ -122,7 +137,14 @@ func evaluateIncident(history []Observation, intent ServiceIntent) Decision {
 			return decision("process_missing", "check_manager", "持续缺少 PID 文件，需核实托管器状态与退出原因")
 		}
 		if continuous(func(s Observation) bool { return same(s) && s.Process == "alive" && s.Probe == "failed" }) {
-			return decision("hang_suspected", "manual_review", "同一进程存活，管理和业务探测连续三次失败，需排除过载及探针配置错误")
+			switch state, why := assessOutageOverload(history, ov); state {
+			case "overload":
+				return decision("overload_suspected", "defer_restart", "同一进程存活且双通道超时，但存在过载证据（"+why+"），暂缓重启并延迟复查")
+			case "conflict":
+				return decision("hang_uncertain", "manual_review", "同一进程存活且双通道超时，但系统资源证据不足或相互矛盾（"+why+"），转人工复核")
+			default:
+				return decision("hang_suspected", "manual_review", "同一进程存活，管理和业务探测连续三次失败且未见过载证据，需排除探针配置错误")
+			}
 		}
 		return decision("unavailable_unknown", "check_service", "缺少足够的进程或业务证据，无法判断退出原因")
 	}
@@ -147,6 +169,15 @@ func evaluateIncident(history []Observation, intent ServiceIntent) Decision {
 	}
 	if continuous(func(s Observation) bool { return stable(s) && s.Upstream != nil && s.Upstream.HTTP5xx > 0 }) {
 		return decision("upstream_http_error", "check_upstream", "上游最近一次响应为 5xx，网络连通性与应用状态需分别检查")
+	}
+	if ov != nil && ov.State == "sustained" {
+		return decision("overload_sustained", "check_capacity", "资源压力与服务质量连续多个窗口同时恶化，暂缓重启并建议限流或扩容")
+	}
+	if ov != nil && ov.DiskLow {
+		return decision("disk_low", "check_disk", "日志或状态卷可用空间不足，请人工清理或扩容，不自动删除文件")
+	}
+	if ov != nil && ov.MemoryGrowth {
+		return decision("memory_growth", "check_memory", "跨越多次 GC 后进程驻留内存与堆占用持续增长，建议排查缓存或泄漏，不凭单一曲线重启")
 	}
 	if continuous(func(s Observation) bool {
 		return stable(s) && s.Rates != nil && s.Rates.ErrorRatio != nil && *s.Rates.ErrorRatio > 0

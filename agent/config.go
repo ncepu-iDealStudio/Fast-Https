@@ -22,6 +22,7 @@ type Config struct {
 	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
 	MonitorDir           string `json:"monitor_dir"`
 	StateDir             string `json:"state_dir"`
+	PidFile              string `json:"pid_file"`
 	FastHTTPSBin         string `json:"fast_https_bin"`
 	RuntimeURL           string `json:"runtime_url"`
 	CertWarnDays         int    `json:"cert_warn_days"`
@@ -82,6 +83,9 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_BIN")); v != "" {
 		cfg.FastHTTPSBin = v
 	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_PID_FILE")); v != "" {
+		cfg.PidFile = v
+	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_RUNTIME_URL")); v != "" {
 		cfg.RuntimeURL = v
 	}
@@ -123,6 +127,9 @@ func mergeConfig(cfg *Config, file Config) {
 	}
 	if v := strings.TrimSpace(file.FastHTTPSBin); v != "" {
 		cfg.FastHTTPSBin = v
+	}
+	if v := strings.TrimSpace(file.PidFile); v != "" {
+		cfg.PidFile = v
 	}
 	if v := strings.TrimSpace(file.RuntimeURL); v != "" {
 		cfg.RuntimeURL = v

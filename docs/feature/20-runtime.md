@@ -22,9 +22,11 @@ Invoke-RestMethod http://127.0.0.1:9088/runtime | ConvertTo-Json -Depth 5
 
 `listeners[]` 每项含 `port`、`ssl`、`h2` 与 `in_flight_requests`（该端口正在处理的 HTTP 请求数）。前三个字段来自 reload 时整体替换的端口表副本，`in_flight_requests` 在快照时经注册的实时来源读取，见下。
 
+`go_runtime` 提供当前 goroutine 数 `goroutines`、堆在用字节 `heap_inuse_bytes`、进程启动以来的 GC 次数 `gc_cycles_total` 和累计暂停纳秒 `gc_pause_ns_total`。堆在用量包含已分配给堆对象但尚未使用的空间，与进程驻留内存的统计范围不同。窗口变化见 [Agent 指标](22-ai-agent.md)。
+
 ## 实现方案
 
-- 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。快照不持 `Server.mu`，也不读无锁的 `Server.Listens`。
+- 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。Go 指标来自 `runtime`、`runtime/metrics` 和 `runtime/debug`。快照不持 `Server.mu`，也不读无锁的 `Server.Listens`。
 - `listeners[].in_flight_requests` 由组合根注册的实时来源填充（`metrics.SetListenerInFlightSource`）：来源读取监听器快照与每个端口的原子计数，`metrics` 不反向 import `runtime/listener`。
 - 状态码按最终写出的响应行归入 2xx/3xx/4xx/5xx。502 与 504 在进入 `responses_5xx_total` 的同时分别计入 `responses_502_total`、`responses_504_total`。500、503 和其他 5xx 只进合计。`schema_version` 仍是 `"1"`。
 - HTTP 出口在组合根 `cmd/internal/servicecmd/runtime_endpoint.go`。`StartHandler` 在写 PID 之后、`InitSystem` 之前启动监听；`RegisterServices` 把关闭挂到 `core.Services.AfterStop`，并把 `modules/proxy` 的上游计数挂为 `upstream` 分段。

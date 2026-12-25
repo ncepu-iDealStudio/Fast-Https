@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -272,12 +273,17 @@ func ListApprovals(dir string) ([]Approval, error) {
 }
 
 func openReadOnly(dir string) (*sql.DB, error) {
-	path := filepath.Join(dir, "agent.db")
+	return openReadOnlyFile(dir, "agent.db")
+}
+
+func openReadOnlyFile(dir, name string) (*sql.DB, error) {
+	path := filepath.Join(dir, name)
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
 	// 读取观测可能恰逢 Agent 原子提交模拟记录和审计，允许短暂等待写锁。
-	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=busy_timeout(1000)"
+	escaped := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
+	dsn := "file:" + escaped + "?mode=ro&_pragma=busy_timeout(1000)"
 	return sql.Open("sqlite", dsn)
 }
 

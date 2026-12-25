@@ -74,6 +74,8 @@ func (d *Duration) UnmarshalJSON(raw []byte) error {
 // Config 是 Monitor 自己的配置，独立于站点配置 fast-https.json。
 // 它只决定采什么、多久采一次、往哪里写。
 type Config struct {
+	LogDir        string   `json:"log_dir,omitempty"`
+	AgentStateDir string   `json:"agent_state_dir,omitempty"`
 	ServiceIntent string   `json:"service_intent,omitempty"`
 	HealthPort    int      `json:"health_port,omitempty"`
 	Interval      Duration `json:"interval"`
@@ -97,6 +99,7 @@ type Config struct {
 // DefaultConfig 返回不带文件与环境变量影响的默认值。
 func DefaultConfig() Config {
 	return Config{
+		LogDir: "logs", AgentStateDir: "state/agent",
 		Interval:      Duration(DefaultInterval),
 		Timeout:       Duration(DefaultTimeout),
 		SnapshotURL:   DefaultSnapshotURL,
@@ -148,6 +151,15 @@ func LoadConfig(path string) (Config, error) {
 			cfg.Dir = v
 		}
 	}
+	// RPM 升级保留旧配置，缺少新增的卷目录时沿用原有系统布局。
+	if cfg.Dir == "/var/log/fast-https/monitor" {
+		if file.LogDir == "" {
+			cfg.LogDir = "/var/log/fast-https"
+		}
+		if file.AgentStateDir == "" {
+			cfg.AgentStateDir = "/var/lib/fast-https/agent"
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -156,6 +168,12 @@ func LoadConfig(path string) (Config, error) {
 
 // mergeConfig 用配置文件里的非零字段覆盖默认值。
 func mergeConfig(cfg *Config, file configFile) {
+	if v := strings.TrimSpace(file.LogDir); v != "" {
+		cfg.LogDir = v
+	}
+	if v := strings.TrimSpace(file.AgentStateDir); v != "" {
+		cfg.AgentStateDir = v
+	}
 	cfg.ServiceIntent = file.ServiceIntent
 	cfg.HealthPort = file.HealthPort
 	if file.Interval != 0 {

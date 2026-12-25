@@ -42,7 +42,8 @@ var (
 		return renewStages{Obtained: true, Written: true, Reloaded: true}, nil
 	}
 
-	renewClaims sync.Map
+	renewClaims  sync.Map
+	renewStoreMu sync.Mutex
 )
 
 // renewStages 是响应里允许出现的全部字段。没有私钥，没有 PEM。
@@ -167,12 +168,14 @@ func serveRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store := operation.Store{Dir: cli.StateDir()}
+	renewStoreMu.Lock()
 	rec, err := store.Begin(operation.BeginInput{
 		RequestID: requestID,
 		Command:   renewCommandID,
 		Args:      map[string]string{"domain": domain},
 		Phase:     "started",
 	})
+	renewStoreMu.Unlock()
 	if err != nil {
 		if errors.Is(err, operation.ErrRequestIDConflict) {
 			writeRenew(w, http.StatusConflict, renewStages{})
@@ -198,18 +201,22 @@ func serveRenew(w http.ResponseWriter, r *http.Request) {
 	if callErr != nil {
 		// 不记录 callErr 的文本：续期失败原因可能夹带密钥材料。
 		logging.ConsoleLog.Error().Msgf("cert renew %s failed, existing certificate unchanged", domain)
+		renewStoreMu.Lock()
 		_, _ = store.Finish(rec, operation.StatusFailed, "failed", nil, &operation.ErrorBody{
 			Code:    "RENEW_FAILED",
 			Message: "renew failed",
 		})
+		renewStoreMu.Unlock()
 		writeRenew(w, http.StatusInternalServerError, renewStages{})
 		return
 	}
+	renewStoreMu.Lock()
 	_, _ = store.Finish(rec, operation.StatusSucceeded, "reloaded", map[string]any{
 		"obtained": stages.Obtained,
 		"written":  stages.Written,
 		"reloaded": stages.Reloaded,
 	}, nil)
+	renewStoreMu.Unlock()
 	logging.ConsoleLog.Info().Msgf("cert renew %s obtained=%t written=%t reloaded=%t",
 		domain, stages.Obtained, stages.Written, stages.Reloaded)
 	writeRenew(w, http.StatusOK, stages)

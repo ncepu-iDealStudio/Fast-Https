@@ -52,6 +52,8 @@ go run ./monitor -config .\config\monitor.json
   "snapshot_url": "http://127.0.0.1:9088/runtime",
   "dir": "logs/monitor",
   "pid_file": "fast-https.pid",
+  "log_dir": "logs",
+  "agent_state_dir": "state/agent",
   "event_max_bytes": 10485760,
   "event_keep": 3,
   "cooldown": "5m",
@@ -75,6 +77,12 @@ go run ./monitor -config .\config\monitor.json
 `port_probe` 与 `stuck_hint` **默认开启**：前者发现「接口活着但业务端口不通」，后者是 info 级别的提示。嫌噪声多就在配置里显式写 `false` 关掉——只写 `false` 能覆盖默认值，不会回落成开。
 
 `cert_files` 默认是空列表，空列表不检查证书，也不读 `fast-https.json`。写了路径之后，剩余整天数低于 `cert_warn_days`（默认 30，与 `cert list` 的提醒天数相同）就写 `certificate_expiring`。消息里只有文件名和 `days_left`，没有 PEM 正文，也没有目录。同一文件、同一到期时刻在 `cooldown` 内只写一次。文件打不开或解析失败写 `certificate_read_error`，同样不带路径和文件内容。
+
+### 本机资源
+
+目标为回环地址时，Monitor 在 Windows 和 Linux 上独立采集进程与系统读数。管理接口超时后仍检查此前绑定的进程身份。进程 CPU 使用用户态和内核态的时间增量除以实际间隔，1 表示占满一个逻辑核。首次、身份变化、计数回退或间隔达到三个周期时不提供该增量。系统 CPU 取相邻整机计数的忙碌比例，Linux 将 iowait 计入空闲，Windows 使用 GetSystemTimes 的处理器组口径。内存可用量分别来自 GlobalMemoryStatusEx 和 MemAvailable。虚拟机中看到的是来宾系统读数，不推算容器配额。
+
+`log_dir` 与 `agent_state_dir` 只指定要观测的目录，不会改变日志或数据库位置。自定义部署请与实际目录保持一致。系统包分别使用 `/var/log/fast-https` 和 `/var/lib/fast-https/agent`。两者同卷时合并为 `logs+state`。磁盘与系统内存使用率均为 `(总量 - 可用量) / 总量`，磁盘可用量按运行账号可用空间统计，可能受配额或保留块影响。目录缺失或读取失败时省略该卷。卷探测最多等待 10 毫秒，超时丢弃结果，前一次调用未返回时不重复发起。
 
 ## 规则口径
 
@@ -151,7 +159,7 @@ Windows 与容器下由使用者自行托管；容器里 Monitor 与 Server 必�
 
 ## 已知限制
 
-- 已采集 Server 进程内存（Windows 工作集、Linux VmRSS）并计算窗口延迟。Monitor 尚未持续采集 CPU、系统可用内存、磁盘空间和打开文件数。资源采集的后续安排见[任务 7](../superpowers/plans/2026-12-20-agent-monitoring-recovery.md#任务-7-资源监控与历史指标)。
+- 资源读数只用于观察，尚未参与过载判断和自动重启决策。暂不采集打开文件数。
 - 不发邮件、不调 Webhook、不自动重试、不自动修复，只写本地文件。
 - 端口探测只拨本机回环，不覆盖「跨机器访问不通」这类故障；被防火墙丢弃的连接会等到 300ms 超时才判失败。
 - 不区分「reload 后新增端口被占用导致进程退出」这种重启原因，一律按 `restarted` 记录。
