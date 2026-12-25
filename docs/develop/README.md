@@ -12,6 +12,7 @@
 | 3 | [3-config-development.md](3-config-development.md) | 如何新增一个配置项（schema 到验收） |
 | 4 | [4-debugging.md](4-debugging.md) | 日志五路、性能剖析、常见问题排查 |
 | 5 | [5-release.md](5-release.md) | 发布流程：GoReleaser/RPM/Docker 与发布前清单 |
+| 6 | [6-hardening-impact.md](6-hardening-impact.md) | 边界加固与性能基线的修复清单、对既有部署的影响、升级检查清单 |
 
 ## 过程与规划文档
 
@@ -29,7 +30,7 @@
 | [config-autoreload-plan.md](plans/config-autoreload-plan.md) | 配置文件自动重载：watch + 防抖 + 复用 reload 链路（R7，暂缓） |
 | [cli-monitor-followup.md](plans/cli-monitor-followup.md) | CLI 与 Monitor 改造计划落地后的遗留：未跑的验收、文档过时、可选的 `cert renew` |
 | [desktop-console-wails3-plan.md](plans/desktop-console-wails3-plan.md) | 桌面管理端：Wails v3 单窗口应用，无托盘，含 NSIS 与 Linux desktop deb 打包（实施中） |
-| [edge-case-hardening-plan.md](plans/edge-case-hardening-plan.md) | 边界加固的**功能需求**：符号链接策略、未知 SNI 兜底、XFF 与 hop-by-hop、压缩协商、Windows 保留名、reload 原子性、拒绝日志字段（全部待实现） |
+| [edge-case-hardening-plan.md](plans/edge-case-hardening-plan.md) | 边界加固的**功能需求**：符号链接策略、未知 SNI 兜底、XFF 与 hop-by-hop、压缩协商、Windows 保留名、reload 原子性、拒绝日志字段（代码完成待实测，影响说明见 [6-hardening-impact.md](6-hardening-impact.md)） |
 
 ### 已实施的方案（archive/）
 
