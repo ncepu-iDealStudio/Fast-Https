@@ -38,33 +38,30 @@ const (
 
 // OverloadStatus 是跨窗口的过载、内存增长与磁盘压力摘要，供 Agent 联合判定和卡死重启门禁使用。
 type OverloadStatus struct {
-	State               string   `json:"state,omitempty"`
-	IncidentID          string   `json:"incident_id,omitempty"`
-	ConfirmWindows      int      `json:"confirm_windows,omitempty"`
-	PressureStreak      int      `json:"pressure_streak,omitempty"`
-	WindowSeconds       float64  `json:"window_seconds,omitempty"`
-	MakingProgress      *bool    `json:"making_progress,omitempty"`
-	PreOutageOverload   bool     `json:"pre_outage_overload,omitempty"`
-	PreOutageActiveReqs *int64   `json:"pre_outage_active_requests,omitempty"`
-	OutageProcCPU       *float64 `json:"outage_process_cpu_cores,omitempty"`
-	OutageHostCPU       *float64 `json:"outage_host_cpu_ratio,omitempty"`
-	OutageHostMemory    *float64 `json:"outage_host_memory_ratio,omitempty"`
-	OSReadingsAvailable bool     `json:"os_readings_available,omitempty"`
-	QPS                 *float64 `json:"qps,omitempty"`
-	P95MS               *float64 `json:"p95_le_ms,omitempty"`
-	LatencyOverflow     bool     `json:"latency_overflow,omitempty"`
-	ErrorRatio          *float64 `json:"http_5xx_ratio,omitempty"`
-	ProcessCPU          *float64 `json:"process_cpu_cores,omitempty"`
-	HostCPU             *float64 `json:"host_cpu_ratio,omitempty"`
-	HostMemory          *float64 `json:"host_memory_ratio,omitempty"`
-	MemoryGrowth        bool     `json:"memory_growth,omitempty"`
-	DiskLow             bool     `json:"disk_low,omitempty"`
-	DiskIncidentID      string   `json:"disk_incident_id,omitempty"`
-	DiskRole            string   `json:"disk_role,omitempty"`
-	DiskUsedRatio       *float64 `json:"disk_used_ratio,omitempty"`
-	DiskAvailBytes      *uint64  `json:"disk_available_bytes,omitempty"`
-	DiskDropBPS         *float64 `json:"disk_drop_bytes_per_second,omitempty"`
-	Reason              string   `json:"reason,omitempty"`
+	State             string   `json:"state,omitempty"`
+	IncidentID        string   `json:"incident_id,omitempty"`
+	ConfirmWindows    int      `json:"confirm_windows,omitempty"`
+	PressureStreak    int      `json:"pressure_streak,omitempty"`
+	WindowSeconds     float64  `json:"window_seconds,omitempty"`
+	MakingProgress    *bool    `json:"making_progress,omitempty"`
+	PreOutageOverload bool     `json:"pre_outage_overload,omitempty"`
+	OutageProcCPU     *float64 `json:"outage_process_cpu_cores,omitempty"`
+	OutageHostCPU     *float64 `json:"outage_host_cpu_ratio,omitempty"`
+	OutageHostMemory  *float64 `json:"outage_host_memory_ratio,omitempty"`
+	QPS               *float64 `json:"qps,omitempty"`
+	P95MS             *float64 `json:"p95_le_ms,omitempty"`
+	LatencyOverflow   bool     `json:"latency_overflow,omitempty"`
+	ErrorRatio        *float64 `json:"http_5xx_ratio,omitempty"`
+	ProcessCPU        *float64 `json:"process_cpu_cores,omitempty"`
+	HostCPU           *float64 `json:"host_cpu_ratio,omitempty"`
+	HostMemory        *float64 `json:"host_memory_ratio,omitempty"`
+	MemoryGrowth      bool     `json:"memory_growth,omitempty"`
+	DiskLow           bool     `json:"disk_low,omitempty"`
+	DiskRole          string   `json:"disk_role,omitempty"`
+	DiskUsedRatio     *float64 `json:"disk_used_ratio,omitempty"`
+	DiskAvailBytes    *uint64  `json:"disk_available_bytes,omitempty"`
+	DiskDropBPS       *float64 `json:"disk_drop_bytes_per_second,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
 }
 
 type memPoint struct {
@@ -100,7 +97,6 @@ type overloadTracker struct {
 	lastHealthyInstance string
 	lastHadPressure     bool
 	lastPressureWeak    bool
-	lastActiveReqs      *int64
 	everHadOSReadings   bool
 
 	// 跨多轮 GC 的内存增长窗口
@@ -157,7 +153,6 @@ func (t *overloadTracker) resetInstance() {
 	t.memWindow = nil
 	t.lastHadPressure = false
 	t.lastPressureWeak = false
-	t.lastActiveReqs = nil
 	t.everHadOSReadings = false
 }
 
@@ -211,7 +206,6 @@ func (t *overloadTracker) Observe(obs Observation, l Latest, eng *Engine) (*Over
 	if osAvail {
 		t.everHadOSReadings = true
 	}
-	st.OSReadingsAvailable = osAvail
 	st.ProcessCPU = procCPU
 	st.HostCPU = hostCPU
 	st.HostMemory = hostMem
@@ -230,7 +224,6 @@ func (t *overloadTracker) Observe(obs Observation, l Latest, eng *Engine) (*Over
 		recentPre := samePreInst && !t.lastHealthyAt.IsZero() && obs.At.Sub(t.lastHealthyAt) >= 0 && obs.At.Sub(t.lastHealthyAt) <= 6*t.interval
 		if recentPre {
 			st.PreOutageOverload = t.lastHadPressure
-			st.PreOutageActiveReqs = t.lastActiveReqs
 		}
 
 		outageSaturated := (hostCPU != nil && *hostCPU >= overloadHostCPUHigh) ||
@@ -312,7 +305,6 @@ func (t *overloadTracker) Observe(obs Observation, l Latest, eng *Engine) (*Over
 	// 缓存最近健康态证据供后续失联瞬间判断
 	t.lastHealthyAt = obs.At
 	t.lastHealthyInstance = curInst
-	t.lastActiveReqs = ptr(activeReqs)
 
 	overloadedNow := resourcePressure && qualityDegraded && !upstreamOnly && !eng.configuredStop
 	if overloadedNow {
@@ -481,7 +473,6 @@ func (t *overloadTracker) observeDisk(obs Observation, l Latest, eng *Engine, st
 			Message: eng.endpoint + " " + worst.Role + " " + obs.At.UTC().Format(time.RFC3339Nano),
 		})
 		st.DiskLow = true
-		st.DiskIncidentID = t.diskID
 		st.DiskRole = worst.Role
 		st.DiskUsedRatio = ptr(worst.UsedRatio)
 		st.DiskAvailBytes = ptr(worst.Available)
@@ -504,7 +495,6 @@ func (t *overloadTracker) observeDisk(obs Observation, l Latest, eng *Engine, st
 	}
 	if t.diskLowActive {
 		st.DiskLow = true
-		st.DiskIncidentID = t.diskID
 		st.DiskRole = worst.Role
 		st.DiskUsedRatio = ptr(worst.UsedRatio)
 		st.DiskAvailBytes = ptr(worst.Available)

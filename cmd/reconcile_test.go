@@ -100,8 +100,10 @@ func TestReconcileVerifiedAndReject(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantApproval, wantStatus = "approved", "COMPLETED"
+				args[1] = command
+			} else {
+				args = []string{"agent", "reject", "p_tx", "--yes", "--json"}
 			}
-			args[1] = command
 			if out, _, code := runCLI(t, args...); code != 0 {
 				t.Fatalf("%s: %s", command, out)
 			}

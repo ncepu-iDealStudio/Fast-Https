@@ -302,17 +302,6 @@ WHERE status = 'pending'
 	return err
 }
 
-func (s *Store) Offset() (int64, error) {
-	var n int64
-	err := s.db.QueryRow(`SELECT monitor_offset FROM agent_offset WHERE id = 1`).Scan(&n)
-	return n, err
-}
-
-func (s *Store) SetOffset(n int64) error {
-	_, err := s.db.Exec(`UPDATE agent_offset SET monitor_offset = ? WHERE id = 1`, n)
-	return err
-}
-
 func (s *Store) Cursor() (int64, string, error) {
 	var n int64
 	var prefix sql.NullString

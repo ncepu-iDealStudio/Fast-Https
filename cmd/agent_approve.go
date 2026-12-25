@@ -61,11 +61,17 @@ type approvePlan struct {
 }
 
 func newAgentRejectCmd() *cobra.Command {
-	c := newAgentApproveCmd()
-	c.Use = "reject <plan-id>"
-	c.Short = cli.T("拒绝待批计划或人工关闭待复核计划", "reject a pending plan or close a reviewed plan")
-	c.Long = cli.T("仅更新审批记录和任务，不执行或撤销已有名单修改。", "Only updates the approval and task. Existing drain list changes are left in place.")
-	c.Flags().Lookup("yes").Usage = cli.T("确认关闭该计划", "confirm closing this plan")
+	c := &cobra.Command{
+		Use:          "reject <plan-id>",
+		Short:        cli.T("拒绝待批计划或人工关闭待复核计划", "reject a pending plan or close a reviewed plan"),
+		Long:         cli.T("仅更新审批记录和任务，不执行或撤销已有名单修改。", "Only updates the approval and task. Existing drain list changes are left in place."),
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runAgentApprove(cmd, args[0])
+		},
+	}
+	c.Flags().Bool("yes", false, cli.T("确认关闭该计划", "confirm closing this plan"))
 	return c
 }
 
@@ -79,6 +85,7 @@ func newAgentReconcileCmd() *cobra.Command {
 }
 
 func runAgentApprove(cmd *cobra.Command, planID string) error {
+	command := "agent." + cmd.Name()
 	yes, _ := cmd.Flags().GetBool("yes")
 	if !yes {
 		return cli.UsageError(fmt.Errorf("--yes is required"))
@@ -87,22 +94,22 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 	dir = agentview.ResolveDir(dir)
 	dbPath := filepath.Join(dir, "agent.db")
 	if _, err := os.Stat(dbPath); err != nil {
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeNotFound, Message: "agent state not found", Cause: err}
+		return &cli.CLIError{Command: command, Code: cli.CodeNotFound, Message: "agent state not found", Cause: err}
 	}
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+		return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+		return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
 	_, _ = db.Exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL`)
 	if err := ensureApprovalColumns(db); err != nil {
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+		return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 	}
-	plan, err := loadApprovePlan(db, planID)
+	plan, err := loadApprovePlan(db, planID, command)
 	if err != nil {
 		return err
 	}
@@ -126,11 +133,11 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 		return nil
 	}
 	if planHash(plan.eventID, plan.risk, plan.verify, plan.failure, plan.steps) != plan.hash {
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "plan hash does not match the stored steps"}
+		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "plan hash does not match the stored steps"}
 	}
 	action, host, ok := parseDrainStep(plan.steps)
 	if !ok {
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeNotSupported, Message: "only one upstream drain or undrain step can be approved"}
+		return &cli.CLIError{Command: command, Code: cli.CodeNotSupported, Message: "only one upstream drain or undrain step can be approved"}
 	}
 	cfgPath, _ := cmd.Flags().GetString("config")
 	if cfgPath == "" {
@@ -142,15 +149,13 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 			return err
 		}
 		defer release()
-		fresh, err := loadApprovePlan(db, planID)
+		fresh, err := loadApprovePlan(db, planID, "agent.reconcile")
 		if err != nil {
 			return err
 		}
 		return reconcileApproval(cmd, db, planID, fresh, action, host, cfgPath)
 	}
 	switch plan.status {
-	case "approved", "rejected", "expired":
-		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "plan is not pending"}
 	case "executing":
 		return &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "plan is already being approved"}
 	case "pending":
@@ -166,7 +171,7 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 	if err := expireIfDue(db, planID); err != nil {
 		return err
 	}
-	if err := checkPlanSource(db, plan.taskID); err != nil {
+	if err := checkPlanSource(db, plan.taskID, "agent.approve"); err != nil {
 		return err
 	}
 	if _, err := proxy.ReadDrained(); err != nil {
@@ -188,7 +193,7 @@ func runAgentApprove(cmd *cobra.Command, planID string) error {
 	return executeClaimedApproval(cmd, db, planID, plan.taskID, action, host, cfgPath)
 }
 
-func loadApprovePlan(db *sql.DB, planID string) (approvePlan, error) {
+func loadApprovePlan(db *sql.DB, planID, command string) (approvePlan, error) {
 	var plan approvePlan
 	var stepsRaw string
 	err := db.QueryRow(`
@@ -198,10 +203,10 @@ FROM agent_plan p JOIN agent_approval a ON a.plan_id = p.plan_id
 WHERE p.plan_id = ?`, planID).Scan(
 		&plan.eventID, &plan.hash, &stepsRaw, &plan.status, &plan.taskID, &plan.risk, &plan.verify, &plan.failure)
 	if err != nil {
-		return approvePlan{}, &cli.CLIError{Command: "agent.approve", Code: cli.CodeNotFound, Message: "plan not found: " + err.Error(), Cause: err}
+		return approvePlan{}, &cli.CLIError{Command: command, Code: cli.CodeNotFound, Message: "plan not found: " + err.Error(), Cause: err}
 	}
 	if json.Unmarshal([]byte(stepsRaw), &plan.steps) != nil {
-		return approvePlan{}, &cli.CLIError{Command: "agent.approve", Code: cli.CodeOperationFailed, Message: "plan steps are not a string list"}
+		return approvePlan{}, &cli.CLIError{Command: command, Code: cli.CodeOperationFailed, Message: "plan steps are not a string list"}
 	}
 	return plan, nil
 }
@@ -728,7 +733,7 @@ func reconcileApproval(cmd *cobra.Command, db *sql.DB, planID string, plan appro
 	status, next, reason := "review", "WAITING_HUMAN", "missing or inconsistent operation record"
 	if found && rec.RequestID == input.RequestID && rec.Command == input.Command && rec.ArgsHash == operation.HashArgs(input.Command, input.Args) &&
 		(rec.Status == operation.StatusRunning || rec.Status == operation.StatusSucceeded || rec.Status == operation.StatusUnknown || rec.Status == operation.StatusRecoveryRequired) {
-		if err := checkPlanSource(db, plan.taskID); err != nil {
+		if err := checkPlanSource(db, plan.taskID, command); err != nil {
 			reason = err.Error()
 		} else if _, err := confirmedEffect(action, host, cfgPath); err != nil {
 			reason = err.Error()
@@ -755,7 +760,7 @@ func reconcileApproval(cmd *cobra.Command, db *sql.DB, planID string, plan appro
 }
 
 // 新任务携带采集端点和实例。老库缺少这些字段，仍然要通过名单与实时健康复查。
-func checkPlanSource(db *sql.DB, taskID string) error {
+func checkPlanSource(db *sql.DB, taskID, command string) error {
 	var raw string
 	if err := db.QueryRow("SELECT IFNULL(context_json,'') FROM agent_task WHERE task_id=?", taskID).Scan(&raw); err != nil {
 		return err
@@ -770,7 +775,7 @@ func checkPlanSource(db *sql.DB, taskID string) error {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return err
 	}
-	conflict := &cli.CLIError{Command: "agent.approve", Code: cli.CodeConflict, Message: "runtime endpoint, server instance or configuration differs from plan evidence"}
+	conflict := &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "runtime endpoint, server instance or configuration differs from plan evidence"}
 	if doc.URL != "" && doc.URL != rtclient.DefaultURL() {
 		return conflict
 	}

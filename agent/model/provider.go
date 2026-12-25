@@ -13,12 +13,11 @@ var ErrUnavailable = errors.New("model unavailable")
 
 // Request 是一次模型调用。模型只返回结构化文本，不得到工具。
 type Request struct {
-	Purpose    string
-	System     string
-	User       string
-	JSONSchema json.RawMessage
-	Observe    func(Attempt)              `json:"-"`
-	Validate   func(json.RawMessage) bool `json:"-"`
+	Purpose  string
+	System   string
+	User     string
+	Observe  func(Attempt)              `json:"-"`
+	Validate func(json.RawMessage) bool `json:"-"`
 }
 
 // Response 是模型返回的 JSON 正文。不能反序列化时视为调用失败。

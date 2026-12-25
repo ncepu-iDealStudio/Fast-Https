@@ -14,33 +14,28 @@ const (
 
 // OverloadEvidence 是 Monitor 传入的跨窗口过载、内存增长和磁盘压力摘要。
 type OverloadEvidence struct {
-	State               string   `json:"state,omitempty"`
-	IncidentID          string   `json:"incident_id,omitempty"`
-	ConfirmWindows      int      `json:"confirm_windows,omitempty"`
-	PressureStreak      int      `json:"pressure_streak,omitempty"`
-	WindowSeconds       float64  `json:"window_seconds,omitempty"`
-	MakingProgress      *bool    `json:"making_progress,omitempty"`
-	PreOutageOverload   bool     `json:"pre_outage_overload,omitempty"`
-	PreOutageActiveReqs *int64   `json:"pre_outage_active_requests,omitempty"`
-	OutageProcCPU       *float64 `json:"outage_process_cpu_cores,omitempty"`
-	OutageHostCPU       *float64 `json:"outage_host_cpu_ratio,omitempty"`
-	OutageHostMemory    *float64 `json:"outage_host_memory_ratio,omitempty"`
-	OSReadingsAvailable bool     `json:"os_readings_available,omitempty"`
-	QPS                 *float64 `json:"qps,omitempty"`
-	P95MS               *float64 `json:"p95_le_ms,omitempty"`
-	LatencyOverflow     bool     `json:"latency_overflow,omitempty"`
-	ErrorRatio          *float64 `json:"http_5xx_ratio,omitempty"`
-	ProcessCPU          *float64 `json:"process_cpu_cores,omitempty"`
-	HostCPU             *float64 `json:"host_cpu_ratio,omitempty"`
-	HostMemory          *float64 `json:"host_memory_ratio,omitempty"`
-	MemoryGrowth        bool     `json:"memory_growth,omitempty"`
-	DiskLow             bool     `json:"disk_low,omitempty"`
-	DiskIncidentID      string   `json:"disk_incident_id,omitempty"`
-	DiskRole            string   `json:"disk_role,omitempty"`
-	DiskUsedRatio       *float64 `json:"disk_used_ratio,omitempty"`
-	DiskAvailBytes      *uint64  `json:"disk_available_bytes,omitempty"`
-	DiskDropBPS         *float64 `json:"disk_drop_bytes_per_second,omitempty"`
-	Reason              string   `json:"reason,omitempty"`
+	State             string   `json:"state,omitempty"`
+	IncidentID        string   `json:"incident_id,omitempty"`
+	WindowSeconds     float64  `json:"window_seconds,omitempty"`
+	MakingProgress    *bool    `json:"making_progress,omitempty"`
+	PreOutageOverload bool     `json:"pre_outage_overload,omitempty"`
+	OutageProcCPU     *float64 `json:"outage_process_cpu_cores,omitempty"`
+	OutageHostCPU     *float64 `json:"outage_host_cpu_ratio,omitempty"`
+	OutageHostMemory  *float64 `json:"outage_host_memory_ratio,omitempty"`
+	QPS               *float64 `json:"qps,omitempty"`
+	P95MS             *float64 `json:"p95_le_ms,omitempty"`
+	LatencyOverflow   bool     `json:"latency_overflow,omitempty"`
+	ErrorRatio        *float64 `json:"http_5xx_ratio,omitempty"`
+	ProcessCPU        *float64 `json:"process_cpu_cores,omitempty"`
+	HostCPU           *float64 `json:"host_cpu_ratio,omitempty"`
+	HostMemory        *float64 `json:"host_memory_ratio,omitempty"`
+	MemoryGrowth      bool     `json:"memory_growth,omitempty"`
+	DiskLow           bool     `json:"disk_low,omitempty"`
+	DiskRole          string   `json:"disk_role,omitempty"`
+	DiskUsedRatio     *float64 `json:"disk_used_ratio,omitempty"`
+	DiskAvailBytes    *uint64  `json:"disk_available_bytes,omitempty"`
+	DiskDropBPS       *float64 `json:"disk_drop_bytes_per_second,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
 }
 
 // assessOutageOverload 核对双通道失联前后的系统资源与进程 CPU 证据。

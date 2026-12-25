@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -82,7 +83,7 @@ func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnD
 			Time:     now.UTC().Format(time.RFC3339Nano),
 			Type:     "certificate_expiring",
 			Severity: "warning",
-			Message:  "certificate expiring: " + name + " days_left=" + itoa(*item.DaysLeft),
+			Message:  "certificate expiring: " + name + " days_left=" + strconv.Itoa(*item.DaysLeft),
 			EventID:  id,
 		}
 		nameForAlert := name
@@ -157,13 +158,4 @@ func certAlreadyReported(monitorDir string, item certItem) bool {
 		}
 	}
 	return false
-}
-
-func itoa(n int) string {
-	return strings.TrimPrefix(strings.ReplaceAll(jsonNumberText(n), " ", ""), "")
-}
-
-func jsonNumberText(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
 }

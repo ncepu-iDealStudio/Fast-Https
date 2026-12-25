@@ -125,7 +125,7 @@ func TestTask8ContrastMatrix(t *testing.T) {
 			name:         "real_process_hang_low_cpu_no_overload",
 			intent:       "running",
 			history:      makeHistory("unreachable", "alive", "failed", f64ptr(0.0), f64ptr(0.05), f64ptr(0.40)),
-			ov:           &OverloadEvidence{State: "normal", OSReadingsAvailable: true},
+			ov:           &OverloadEvidence{State: "normal"},
 			wantClass:    "hang_suspected",
 			wantDecision: "request_approval",
 			wantReason:   "manual_review_required",
@@ -356,7 +356,7 @@ func TestHighLoadAndDiskLowAlertLifecycleAndFailureIsolation(t *testing.T) {
 	diskEv, _ := json.Marshal(incidentEvidence{
 		Intent: "running", Interval: 1000,
 		Overload: &OverloadEvidence{
-			DiskLow: true, DiskIncidentID: incidentB, DiskRole: "logs+state",
+			DiskLow: true, DiskRole: "logs+state",
 			DiskUsedRatio: f64ptr(0.935), DiskAvailBytes: u64ptr(128 << 20), DiskDropBPS: f64ptr(2 << 20),
 		},
 		History: []Observation{{At: diskAt, Collection: "ok", Instance: "100:1", Process: "alive"}},

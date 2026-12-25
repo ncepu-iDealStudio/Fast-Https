@@ -34,24 +34,17 @@ func probeHealth(ctx context.Context, port int, timeout time.Duration) string {
 
 // Signal 只保留分类所需的本机读数，避免把请求内容或上游地址写到事件。
 type Signal struct {
-	At             time.Time        `json:"at"`
-	Collection     string           `json:"collection"`
-	Instance       string           `json:"instance,omitempty"`
-	Process        string           `json:"process"`
-	Probe          string           `json:"probe,omitempty"`
-	Memory         *uint64          `json:"memory_bytes,omitempty"`
-	CPUCores       *float64         `json:"cpu_cores,omitempty"`
-	HostCPU        *float64         `json:"cpu_busy_ratio,omitempty"`
-	HostMemory     *float64         `json:"memory_used_ratio,omitempty"`
-	ActiveConns    *int64           `json:"active_connections,omitempty"`
-	ActiveReqs     *int64           `json:"active_requests,omitempty"`
-	HeapInUse      *uint64          `json:"heap_inuse_bytes,omitempty"`
-	GCCount        *uint64          `json:"gc_cycles_total,omitempty"`
-	GCPauseRatio   *float64         `json:"gc_pause_ratio,omitempty"`
-	DiskUsed       *float64         `json:"disk_used_ratio,omitempty"`
-	DiskAvailBytes *uint64          `json:"disk_available_bytes,omitempty"`
-	Rates          *Rates           `json:"rates,omitempty"`
-	Upstream       *UpstreamSummary `json:"upstream,omitempty"`
+	At         time.Time        `json:"at"`
+	Collection string           `json:"collection"`
+	Instance   string           `json:"instance,omitempty"`
+	Process    string           `json:"process"`
+	Probe      string           `json:"probe,omitempty"`
+	Memory     *uint64          `json:"memory_bytes,omitempty"`
+	CPUCores   *float64         `json:"cpu_cores,omitempty"`
+	HostCPU    *float64         `json:"cpu_busy_ratio,omitempty"`
+	HostMemory *float64         `json:"memory_used_ratio,omitempty"`
+	Rates      *Rates           `json:"rates,omitempty"`
+	Upstream   *UpstreamSummary `json:"upstream,omitempty"`
 }
 type Evidence struct {
 	HealthPort int             `json:"local_health_port,omitempty"`
@@ -80,29 +73,6 @@ func (r *Runner) evidence(obs Observation, l Latest) *Evidence {
 		if l.System.Memory != nil {
 			s.HostMemory = ptr(l.System.Memory.UsedRatio)
 		}
-		if len(l.System.Disks) > 0 {
-			worst := l.System.Disks[0]
-			for _, d := range l.System.Disks[1:] {
-				if d.UsedRatio > worst.UsedRatio {
-					worst = d
-				}
-			}
-			s.DiskUsed = ptr(worst.UsedRatio)
-			s.DiskAvailBytes = ptr(worst.Available)
-		}
-	}
-	if l.Connections != nil {
-		s.ActiveConns = ptr(l.Connections.Active)
-	}
-	if l.Requests != nil {
-		s.ActiveReqs = ptr(l.Requests.Active)
-	}
-	if l.Go != nil {
-		s.HeapInUse = l.Go.HeapInUseBytes
-		s.GCCount = l.Go.GCCount
-	}
-	if l.GC != nil {
-		s.GCPauseRatio = ptr(l.GC.PauseRatio)
 	}
 	if s.Collection == "ok" && s.Instance == "" {
 		s.Instance = fmt.Sprintf("%d/%s", l.Server.PID, l.Server.StartedAt)

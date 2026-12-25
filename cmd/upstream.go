@@ -42,7 +42,6 @@ func newUpstreamDrainCmd(drain bool) *cobra.Command {
 	}
 	cli.AddConfigFlag(c)
 	c.Flags().Bool("yes", false, cli.T("确认修改摘除名单", "confirm the drain list change"))
-	c.Flags().String("request-id", "", cli.T("幂等请求标识", "idempotency request id"))
 	return c
 }
 

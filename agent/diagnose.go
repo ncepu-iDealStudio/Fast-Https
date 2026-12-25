@@ -78,8 +78,6 @@ func ruleSummary(class string) string {
 		"certificate_expiring":   "证书剩余天数低于阈值。",
 		"certificate_read_error": "证书文件无法读取。",
 		"overload_sustained":     "资源压力与业务质量连续多个窗口同时恶化。",
-		"overload_suspected":     "双通道超时但存在过载证据，已暂缓重启。",
-		"hang_uncertain":         "双通道超时但系统资源证据冲突或不足，需人工核查。",
 		"disk_low":               "日志或状态目录所在磁盘可用空间不足。",
 		"memory_growth":          "跨越多次 GC 后进程驻留内存与堆占用持续增长。",
 		"recovered":              "采集已恢复。",

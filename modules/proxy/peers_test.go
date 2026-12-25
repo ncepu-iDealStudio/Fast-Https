@@ -44,7 +44,7 @@ func TestFailoverUsesNextPeer(t *testing.T) {
 	if ev.RR.Res == nil || ev.RR.Res.FirstLine == "" {
 		t.Fatal("no response after failover")
 	}
-	if ev.RR.Res.FirstLine[:12] != "HTTP/1.1 200" && len(ev.RR.Res.FirstLine) >= 12 {
+	if !strings.HasPrefix(ev.RR.Res.FirstLine, "HTTP/1.1 200") {
 		t.Fatalf("status line = %q", ev.RR.Res.FirstLine)
 	}
 }

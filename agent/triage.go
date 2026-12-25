@@ -6,23 +6,16 @@ type ServiceIntent string
 
 // Observation 为 Monitor 传输的单次证据。只消费明确声明的字段。
 type Observation struct {
-	At             time.Time `json:"at"`
-	Collection     string    `json:"collection"`
-	Instance       string    `json:"instance"`
-	Process        string    `json:"process"`
-	Probe          string    `json:"probe"`
-	Memory         *uint64   `json:"memory_bytes"`
-	CPUCores       *float64  `json:"cpu_cores,omitempty"`
-	HostCPU        *float64  `json:"cpu_busy_ratio,omitempty"`
-	HostMemory     *float64  `json:"memory_used_ratio,omitempty"`
-	ActiveConns    *int64    `json:"active_connections,omitempty"`
-	ActiveReqs     *int64    `json:"active_requests,omitempty"`
-	HeapInUse      *uint64   `json:"heap_inuse_bytes,omitempty"`
-	GCCount        *uint64   `json:"gc_cycles_total,omitempty"`
-	GCPauseRatio   *float64  `json:"gc_pause_ratio,omitempty"`
-	DiskUsed       *float64  `json:"disk_used_ratio,omitempty"`
-	DiskAvailBytes *uint64   `json:"disk_available_bytes,omitempty"`
-	Rates          *struct {
+	At         time.Time `json:"at"`
+	Collection string    `json:"collection"`
+	Instance   string    `json:"instance"`
+	Process    string    `json:"process"`
+	Probe      string    `json:"probe"`
+	Memory     *uint64   `json:"memory_bytes"`
+	CPUCores   *float64  `json:"cpu_cores,omitempty"`
+	HostCPU    *float64  `json:"cpu_busy_ratio,omitempty"`
+	HostMemory *float64  `json:"memory_used_ratio,omitempty"`
+	Rates      *struct {
 		QPS        float64  `json:"qps"`
 		ErrorRatio *float64 `json:"http_5xx_ratio"`
 	} `json:"rates"`
