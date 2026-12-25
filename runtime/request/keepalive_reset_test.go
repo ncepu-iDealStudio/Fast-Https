@@ -1,6 +1,7 @@
 package request
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,16 @@ func readHTTP(t *testing.T, name string) []byte {
 	raw, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatalf("read testdata/%s: %v", name, err)
+	}
+	// HTTP/1.1 头部行尾必须是 CRLF；若 git 在不同平台检出时将 testdata 转为 LF，
+	// 仅将头部段规范化为 CRLF（正文保持原样）。
+	if !bytes.Contains(raw, []byte("\r\n")) {
+		if head, body, ok := bytes.Cut(raw, []byte("\n\n")); ok {
+			head = bytes.ReplaceAll(head, []byte("\n"), []byte("\r\n"))
+			raw = append(append(head, "\r\n\r\n"...), body...)
+		} else {
+			raw = bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n"))
+		}
 	}
 	return raw
 }

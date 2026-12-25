@@ -277,3 +277,28 @@ func TestBuildCandidateRewritesAbsoluteInclude(t *testing.T) {
 		t.Fatalf("绝对 include 应改写成 conf.d：%#v", got.HTTP.Include)
 	}
 }
+
+// TestConfigSpecsCoverWAF 桌面设置页必须暴露 WAF 的模式、阈值与检测器字段，
+// 否则桌面端与 CLI（config waf）能力不对等。
+func TestConfigSpecsCoverWAF(t *testing.T) {
+	want := map[string]string{
+		"waf.mode":            "select",
+		"waf.block_threshold": "number",
+		"waf.log_threshold":   "number",
+		"waf.detectors":       "multiselect",
+	}
+	got := map[string]string{}
+	for _, s := range configSpecs {
+		if strings.HasPrefix(s.path, "waf.") {
+			got[s.path] = s.typ
+		}
+	}
+	for path, typ := range want {
+		if got[path] != typ {
+			t.Fatalf("设置页缺少字段 %s（want type=%q, got=%q），当前 waf 字段：%v", path, typ, got[path], got)
+		}
+	}
+	if !configTopLevel["waf"] {
+		t.Fatal("waf 必须由表单接管")
+	}
+}

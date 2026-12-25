@@ -119,22 +119,27 @@ func (cl *CountLimit) Insert(ipstr string) bool {
 	now := int(time.Now().Unix())
 	cl.sweepExpired(now)
 
-	if cl.num > cl.size {
-		return true
-	}
-
 	a, ok := cl.gMap[ipstr]
-	if !ok {
-		// 如果键不存在，初始化 countIP 结构体值；
-		// 当前请求即计数 1，与 Allow 的"先比较后自增"语义一致
-		cl.gMap[ipstr] = countIP{now, now + defaultTimeLength, 1, cl.rate}
-		cl.num++
-		return true
+	if ok {
+		flag := a.Allow(ipstr)
+		cl.gMap[ipstr] = a
+		return flag
 	}
 
-	flag := a.Allow(ipstr)
-	cl.gMap[ipstr] = a
-	return flag
+	// S-12a：容量耗尽时先强制清扫过期条目；若仍达到容量上限，
+	// 采用 fail-closed 拒绝新 IP 并计数，避免高基数洪泛绕过限流或撑爆内存。
+	if cl.size > 0 && cl.num >= cl.size {
+		cl.sweepExpiredForce(now)
+		if cl.num >= cl.size {
+			stats.locationCapacityRejected.Add(1)
+			return false
+		}
+	}
+
+	// 当前请求即计数 1，与 Allow 的"先比较后自增"语义一致
+	cl.gMap[ipstr] = countIP{now, now + defaultTimeLength, 1, cl.rate}
+	cl.num++
+	return true
 }
 
 // sweepExpired 删除不活跃 IP 的条目，防止 map 无界增长：
@@ -143,6 +148,10 @@ func (cl *CountLimit) sweepExpired(now int) {
 	if now == cl.lastSweep {
 		return
 	}
+	cl.sweepExpiredForce(now)
+}
+
+func (cl *CountLimit) sweepExpiredForce(now int) {
 	cl.lastSweep = now
 	for key, c := range cl.gMap {
 		if now >= c.expire {

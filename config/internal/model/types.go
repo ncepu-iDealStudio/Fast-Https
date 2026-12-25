@@ -194,12 +194,30 @@ type Engine struct {
 	SlavePort    int    // slave uses
 }
 
-// WAFConfig 是全局应用防火墙（GuardianWAF）的最小配置。
+// WAFExclusion 定义单条有作用域的误报排除规则：
+// 仅对指定路径前缀跳过指定检测器，禁止隐式全局免检。
+type WAFExclusion struct {
+	Path      string   `json:"path"`
+	Detectors []string `json:"detectors"`
+	Reason    string   `json:"reason,omitempty"`
+}
+
+// WAFConfig 是全局应用防火墙（GuardianWAF）的配置。
 // 不配置 waf 块且无任何 location 配置 appfirewall 时不构建引擎（零开销）。
 type WAFConfig struct {
 	// Mode 引擎模式：enforce（默认，命中阻断）、monitor（只记录不阻断）、
 	// disabled（等价于不启用）。
-	Mode string `json:"mode"`
+	Mode string `json:"mode,omitempty"`
+	// BlockThreshold 阻断评分阈值；0 表示使用默认值 50。
+	BlockThreshold int `json:"block_threshold,omitempty"`
+	// LogThreshold 记录评分阈值；0 表示使用默认值 25，需小于 BlockThreshold。
+	LogThreshold int `json:"log_threshold,omitempty"`
+	// Detectors 全局默认启用的检测器列表；留空时由 location 决定或启用全部检测器。
+	Detectors []string `json:"detectors,omitempty"`
+	// Multipliers 按检测器调整灵敏度倍率，范围 (0, 5.0]。
+	Multipliers map[string]float64 `json:"multipliers,omitempty"`
+	// Exclusions 有明确路径前缀与检测器作用域的误报排除规则。
+	Exclusions []WAFExclusion `json:"exclusions,omitempty"`
 }
 
 // Fast_Https 是运行期配置快照。schema 里的预留字段（pid、engine）保留以

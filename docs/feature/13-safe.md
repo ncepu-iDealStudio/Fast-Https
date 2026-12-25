@@ -21,9 +21,10 @@
 
 ## 实现方案（modules/safe/）
 
-- **黑名单**（blacklist.go）：IP 段展开为单 IP 列表（上限 65536 个，防 OOM；起止反序报错防死循环）；`net.SplitHostPort` 取主机部分，IPv6 正确；拒绝路径回 403 + 安全日志。
-- **全局限流**（limit.go）：**per-IP 令牌桶**（`golang.org/x/time/rate`），客户端之间互不抢占 burst；空闲 5 分钟的桶周期清扫，map 不无界增长。拒绝回 429 + 安全日志。
-- **location 计数限流**（counts.go）：按 location `ID` 定位 `CountLimit`（atomic 快照整体替换，reload 安全），每 IP 秒窗计数，"先比较后自增"（rate 次就是 rate 次）；条目每秒清扫过期回收。拒绝回 429 + 安全日志。
+- **黑名单**（blacklist.go）：IP 段展开为单 IP 列表（上限 65536 个，防 OOM；起止反序报错防死循环）；`RemoteIP` 与 `Contains` 基于 `net/netip` 归一化 IPv4、IPv6 及 IPv4-mapped IPv6；拒绝路径回 403 + 安全日志。
+- **全局限流**（limit.go）：**per-IP 令牌桶**（`golang.org/x/time/rate`），客户端之间互不抢占 burst；30 秒节流清扫（空闲 5 分钟回收）并设最大桶数上限（100,000），防高基数客户端 OOM。拒绝回 429 + 安全日志。
+- **请求级复检**（`runtime/events/events.go`、`events_h2.go`）：keep-alive 与 HTTP/2 复用连接上的后续请求/流均会复检黑名单与全局限流（S-12b），避免已建连接在封禁后继续放行。
+- **location 计数限流**（counts.go）：按 location `ID` 定位 `CountLimit`（atomic 快照整体替换，reload 安全），每 IP 秒窗计数，"先比较后自增"（rate 次就是 rate 次）；容量耗尽时强制清扫后采用 fail-closed 拒绝新 IP 并计数（S-12a）。拒绝回 429 + 安全日志。
 - 拒绝语义统一：安全日志（SafeLog）带 `reason`（blacklist/rate_limit/location_limit）。
 
 ## 测试

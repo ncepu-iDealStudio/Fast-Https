@@ -29,7 +29,7 @@ type RuntimePaths struct {
 func NewConfigCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "config",
-		Short:        cli.T("查看路径、显示与校验配置，管理 tls/proxy、版本、差异、应用与回滚", "inspect paths, show and validate config, manage tls/proxy, versions, diffs, applies and rollbacks"),
+		Short:        cli.T("查看路径、显示与校验配置，管理 tls/proxy/waf、版本、差异、应用与回滚", "inspect paths, show and validate config, manage tls/proxy/waf, versions, diffs, applies and rollbacks"),
 		SilenceUsage: true,
 		RunE:         func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
@@ -67,7 +67,7 @@ func NewConfigCmd() *cobra.Command {
 			return nil
 		},
 	}
-	root.AddCommand(pathCmd, newConfigShowCmd(), newConfigTLSCmd(), newConfigProxyCmd(), newConfigValidateCmd(), newConfigVersionsCmd(), newConfigDiffCmd(), newConfigApplyCmd(), newConfigRollbackCmd())
+	root.AddCommand(pathCmd, newConfigShowCmd(), newConfigTLSCmd(), newConfigProxyCmd(), newConfigWAFCmd(), newConfigValidateCmd(), newConfigVersionsCmd(), newConfigDiffCmd(), newConfigApplyCmd(), newConfigRollbackCmd())
 	return root
 }
 

@@ -4,6 +4,7 @@ package safe
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 
@@ -21,39 +22,42 @@ const (
 
 // 数据面状态计数：控制面（agent/管理端）经 Snapshot 查询。
 var stats struct {
-	totalChecked      atomic.Int64
-	blacklistRejected atomic.Int64
-	rateLimitRejected atomic.Int64
-	locationRejected  atomic.Int64
+	totalChecked             atomic.Int64
+	blacklistRejected        atomic.Int64
+	rateLimitRejected        atomic.Int64
+	locationRejected         atomic.Int64
+	locationCapacityRejected atomic.Int64
 }
 
 // StatsSnapshot 是数据面状态的一次采样，字段可 JSON 序列化，
 // 供控制面直接回传。
 type StatsSnapshot struct {
-	TotalChecked      int64            `json:"total_checked"`
-	BlacklistRejected int64            `json:"blacklist_rejected"`
-	RateLimitRejected int64            `json:"rate_limit_rejected"`
-	LocationRejected  int64            `json:"location_rejected"`
-	BlacklistSize     int              `json:"blacklist_size"`
-	ActiveIPBuckets   int              `json:"active_ip_buckets"`
-	GlobalRate        int              `json:"global_rate"`
-	GlobalBurst       int              `json:"global_burst"`
-	Blacklist         []BlacklistEntry `json:"blacklist"`
+	TotalChecked             int64            `json:"total_checked"`
+	BlacklistRejected        int64            `json:"blacklist_rejected"`
+	RateLimitRejected        int64            `json:"rate_limit_rejected"`
+	LocationRejected         int64            `json:"location_rejected"`
+	LocationCapacityRejected int64            `json:"location_capacity_rejected,omitempty"`
+	BlacklistSize            int              `json:"blacklist_size"`
+	ActiveIPBuckets          int              `json:"active_ip_buckets"`
+	GlobalRate               int              `json:"global_rate"`
+	GlobalBurst              int              `json:"global_burst"`
+	Blacklist                []BlacklistEntry `json:"blacklist"`
 }
 
 // Snapshot 采样当前数据面状态。
 func Snapshot() StatsSnapshot {
 	rl := GetGlobalRateLimit()
 	return StatsSnapshot{
-		TotalChecked:      stats.totalChecked.Load(),
-		BlacklistRejected: stats.blacklistRejected.Load(),
-		RateLimitRejected: stats.rateLimitRejected.Load(),
-		LocationRejected:  stats.locationRejected.Load(),
-		BlacklistSize:     g_list.Size(),
-		ActiveIPBuckets:   rl.Buckets,
-		GlobalRate:        rl.Rate,
-		GlobalBurst:       rl.Burst,
-		Blacklist:         ListBlacklist(),
+		TotalChecked:             stats.totalChecked.Load(),
+		BlacklistRejected:        stats.blacklistRejected.Load(),
+		RateLimitRejected:        stats.rateLimitRejected.Load(),
+		LocationRejected:         stats.locationRejected.Load(),
+		LocationCapacityRejected: stats.locationCapacityRejected.Load(),
+		BlacklistSize:            g_list.Size(),
+		ActiveIPBuckets:          rl.Buckets,
+		GlobalRate:               rl.Rate,
+		GlobalBurst:              rl.Burst,
+		Blacklist:                ListBlacklist(),
 	}
 }
 
@@ -65,16 +69,27 @@ func Init() {
 	blacklistInit()
 }
 
-// RemoteIP 去掉端口，只保留客户端 IP（兼容 IPv6 "[::1]:8080"）。
+// RemoteIP 去掉端口并归一化客户端 IP（统一 IPv4-mapped IPv6 与 IPv6 缩写形式）。
+// 严格仅基于直连 RemoteAddr，不无条件信任 X-Forwarded-For 等客户端可控首部。
 func RemoteIP(ev *core.Event) string {
 	if ev == nil || ev.Conn == nil || ev.Conn.RemoteAddr() == nil {
 		return ""
 	}
-	addr := ev.Conn.RemoteAddr().String()
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		return host
+	return normalizeIP(ev.Conn.RemoteAddr().String())
+}
+
+// normalizeIP 去掉端口并将 IPv4-mapped IPv6（如 ::ffff:10.0.0.1）统一还原为规范字符串。
+func normalizeIP(raw string) string {
+	host := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(raw, "[]")
 	}
-	return strings.Trim(addr, "[]")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
+	}
+	return host
 }
 
 // logReject 向安全日志写一条拒绝事件，字段与访问日志、统一拒绝日志

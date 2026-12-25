@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fast-https/runtime/listener"
 	"fmt"
+	"mime"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -370,14 +371,76 @@ func (r *Request) parseHeaderLine(line []byte) error {
 		return InvalidHeaders
 	}
 	if ks == "Content-Length" {
-		if n, err := strconv.Atoi(string(value)); err != nil || n < 0 {
+		val := string(value)
+		if _, ok := parseContentLengthValue(val); !ok {
 			return InvalidHeaders
 		}
-		if prev, exists := r.Headers["Content-Length"]; exists && prev != string(value) {
+		if prev, exists := r.Headers["Content-Length"]; exists && prev != val {
+			return InvalidHeaders
+		}
+		r.Headers[ks] = val
+		return nil
+	}
+	if ks == "Transfer-Encoding" {
+		val := string(value)
+		if prev, exists := r.Headers["Transfer-Encoding"]; exists {
+			r.Headers["Transfer-Encoding"] = prev + ", " + val
+		} else {
+			r.Headers["Transfer-Encoding"] = val
+		}
+		return nil
+	}
+	r.Headers[ks] = string(value)
+	return nil
+}
+
+// parseContentLengthValue 按 RFC 9112 §6.3 校验 Content-Length（1*DIGIT，无符号且不溢出）。
+func parseContentLengthValue(v string) (int, bool) {
+	if len(v) == 0 {
+		return 0, false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// validateTransferEncoding 按 RFC 9112 §6.1/§6.3 校验合并后的 Transfer-Encoding：
+// 仅接受单一无参数的 chunked 编码，拒绝空项、参数混淆、重复 chunked 或未知/非 chunked 结尾。
+func validateTransferEncoding(te string) bool {
+	parts := strings.Split(te, ",")
+	if len(parts) != 1 {
+		return false
+	}
+	tok := strings.TrimSpace(parts[0])
+	if tok == "" || strings.ContainsRune(tok, ';') {
+		return false
+	}
+	return strings.EqualFold(tok, "chunked")
+}
+
+// validateHeaders 在头部读取完毕后统一校验跨头约束（RFC 9112 §6.1/§6.3 与 multipart 边界）。
+func (r *Request) validateHeaders() error {
+	te, hasTE := r.Headers["Transfer-Encoding"]
+	_, hasCL := r.Headers["Content-Length"]
+	if hasTE && hasCL {
+		return InvalidHeaders
+	}
+	if hasTE && !validateTransferEncoding(te) {
+		return InvalidHeaders
+	}
+	if !hasCL && !hasTE {
+		ct := r.GetContentType()
+		if strings.Contains(strings.ToLower(ct), "multipart/form-data") && extractMultipartBoundary(ct) == "" {
 			return InvalidHeaders
 		}
 	}
-	r.Headers[ks] = string(value)
 	return nil
 }
 
@@ -475,6 +538,9 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 	if !ok {
 		return PathInvalid
 	}
+	if normalized == "*" && r.Method != "OPTIONS" {
+		return PathInvalid
+	}
 	r.Path = normalized
 
 	if p, ok := protocolSet[string(protocol)]; ok {
@@ -507,6 +573,9 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 		pos += nl + 2
 		if len(line) == 0 {
 			// 终止空行：后面是 body
+			if err := r.validateHeaders(); err != nil {
+				return err
+			}
 			return RequestOk
 		}
 		if err := r.parseHeaderLine(line); err != nil {
@@ -552,7 +621,7 @@ func (r *Request) RequestBodyValid() bool {
 	if strings.Contains(strings.ToLower(contentType), "multipart/form-data") {
 		boundaryStr := extractMultipartBoundary(contentType)
 		if boundaryStr == "" {
-			return true
+			return false
 		}
 		// 从上次扫到的位置继续找终止边界：分块到达的大 body
 		// 不能每轮都全量重扫。保留 needle 长度的重叠区，
@@ -576,17 +645,13 @@ func (r *Request) RequestBodyValid() bool {
 }
 
 // extractMultipartBoundary 从 Content-Type 中提取 boundary 参数值，
-// 兼容无 boundary=、带双引号的 boundary="..." 以及后续带 "; charset=..." 的写法。
+// 使用 mime.ParseMediaType 兼容带双引号与附加参数的写法，非法或缺失时返回空串。
 func extractMultipartBoundary(contentType string) string {
-	for _, part := range strings.Split(contentType, ";") {
-		part = strings.TrimSpace(part)
-		if len(part) >= len("boundary=") && strings.EqualFold(part[:len("boundary=")], "boundary=") {
-			val := strings.TrimSpace(part[len("boundary="):])
-			val = strings.Trim(val, `"`)
-			return val
-		}
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
 	}
-	return ""
+	return strings.TrimSpace(params["boundary"])
 }
 
 func (r *Request) TryFixBody(other []byte) {

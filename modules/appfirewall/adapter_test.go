@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"fast-https/config"
 	"fast-https/core"
 	"fast-https/runtime/request"
 )
@@ -81,16 +82,31 @@ func TestToHTTPRequestH2Proto(t *testing.T) {
 	}
 }
 
-// wafConfigured 对未知规则名只告警忽略，不构建未知检测器
-func TestIsKnownDetector(t *testing.T) {
-	for _, name := range wafDetectorNames {
-		if !isKnownDetector(name) {
-			t.Errorf("detector %q must be known", name)
+// 全部 13 类检测器及旧名映射可被正确归一化，未知名称被拒绝。
+func TestNormalizeDetectorNames(t *testing.T) {
+	for _, name := range config.WAFDetectorNames() {
+		got, ok := config.NormalizeWAFDetector(name)
+		if !ok || got != name {
+			t.Errorf("detector %q must be known, got (%q, %v)", name, got, ok)
 		}
 	}
-	for _, name := range []string{"", "sql", "exec", "not-a-detector"} {
-		if isKnownDetector(name) {
+	if got, ok := config.NormalizeWAFDetector("sql"); !ok || got != "sqli" {
+		t.Errorf("legacy alias sql must map to sqli, got (%q, %v)", got, ok)
+	}
+	for _, name := range []string{"", "exec", "not-a-detector"} {
+		if _, ok := config.NormalizeWAFDetector(name); ok {
 			t.Errorf("%q must not be a known detector", name)
 		}
+	}
+}
+
+func TestSanitizeLogPathStripsQueryAndControlChars(t *testing.T) {
+	got := sanitizeLogPath("/api/login?password=SuperSecret123&token=abc\r\nEvil: 1")
+	if got != "/api/login" {
+		t.Fatalf("sanitizeLogPath = %q, want /api/login", got)
+	}
+	got2 := sanitizeLogPath("/a\r\nb")
+	if got2 != "/a  b" {
+		t.Fatalf("control chars not sanitized: %q", got2)
 	}
 }

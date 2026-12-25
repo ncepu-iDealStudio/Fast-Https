@@ -33,7 +33,7 @@ func TestNormalizePath(t *testing.T) {
 		{name: "too long", target: "/" + strings.Repeat("a", MaxPathLength), ok: false},
 
 		{name: "asterisk form", target: "*", want: "*", ok: true},
-		{name: "absolute form", target: "http://a/b", want: "http://a/b", ok: true},
+		{name: "absolute form", target: "http://a/b", want: "/b", ok: true},
 		{name: "collapse internal dotdot", target: "/public/../admin/panel", want: "/admin/panel", ok: true},
 		{name: "collapse single dot", target: "/a/./b/.", want: "/a/b/", ok: true},
 		{name: "preserve leading dotdot for static reject log", target: "/../etc/passwd", want: "/../etc/passwd", ok: true},
