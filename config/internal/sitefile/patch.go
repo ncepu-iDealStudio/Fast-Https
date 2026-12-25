@@ -21,6 +21,11 @@ func PatchSiteFile(raw []byte, old, want SiteInput) ([]byte, error) {
 			len(old.Locations), len(want.Locations))
 	}
 
+	for _, loc := range want.Locations {
+		if _, err := siteProxyValue(loc.ProxyPass); err != nil {
+			return nil, err
+		}
+	}
 	edits := siteDiffEdits(old, want)
 	if len(edits) == 0 {
 		return raw, nil
@@ -64,7 +69,13 @@ func siteDiffEdits(old, want SiteInput) []jsonc.Edit {
 			edits = append(edits, setEditAt(base, "type", mustJSON(after.Type)))
 		}
 		edits = append(edits, stringFieldEditsAt(base, "root", before.Root, after.Root)...)
-		edits = append(edits, stringFieldEditsAt(base, "proxy_pass", before.ProxyPass, after.ProxyPass)...)
+		if !sameText(before.ProxyPass, after.ProxyPass) {
+			if value, _ := siteProxyValue(after.ProxyPass); len(value) != 0 {
+				edits = append(edits, setEditAt(base, "proxy_pass", value))
+			} else {
+				edits = append(edits, delEditAt(base, "proxy_pass"))
+			}
+		}
 		if !sameStrings(before.Index, after.Index) {
 			if len(after.Index) == 0 {
 				edits = append(edits, delEditAt(base, "index"))

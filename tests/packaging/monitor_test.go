@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// goreleaserMonitors 是 nfpms 段里都该出现的行数。
-// 桌面端只发布 Windows（NSIS），Linux 桌面包 deb/rpm/apk 已移除，
-// 所以这里只剩主程序的服务端包一个 nfpm 段。
-const nfpmEntries = 1
-
 func readPkgFile(t *testing.T, rel string) string {
 	t.Helper()
 	path := filepath.Join("..", "..", filepath.FromSlash(rel))
@@ -61,38 +56,8 @@ func TestServerUnitDoesNotDependOnMonitor(t *testing.T) {
 	}
 }
 
-// 打包条目最容易漏：加了二进制却没进包，或者进了主程序包却忘了三个桌面包。
 func TestGoreleaserShipsMonitor(t *testing.T) {
-	yaml := readPkgFile(t, "build/goreleaser.yaml")
-
-	if n := strings.Count(yaml, "main: ./monitor"); n < 3 {
-		t.Errorf("goreleaser 的 builds 里只有 %d 处 main: ./monitor，期望 3 处（unix/windows/发行版包）", n)
-	}
-	if n := strings.Count(yaml, "binary: fast-https-monitor"); n != strings.Count(yaml, "main: ./monitor") {
-		t.Errorf("binary 与 main 数量不一致：有构建没指定二进制名")
-	}
-	// 四个 nfpm 段都要带上发行版包专用的 monitor 构建
-	if n := strings.Count(yaml, "- monitor-linux-pkg"); n != nfpmEntries {
-		t.Errorf("nfpms 里有 %d 处 monitor-linux-pkg，期望 %d", n, nfpmEntries)
-	}
-	// 单元与配置各自要装 4 次（主程序包 + 三个桌面包）
-	if n := strings.Count(yaml, "dst: /usr/lib/systemd/system/fast-https-monitor.service"); n != nfpmEntries {
-		t.Errorf("goreleaser 里有 %d 处安装 Monitor 单元，期望 %d", n, nfpmEntries)
-	}
-	if n := strings.Count(yaml, "dst: /etc/fast-https/monitor.json"); n != nfpmEntries {
-		t.Errorf("goreleaser 里有 %d 处安装 Monitor 配置，期望 %d", n, nfpmEntries)
-	}
-	// 配置必须是 conffile：升级不能覆盖运维调过的阈值
-	conffile := "dst: /etc/fast-https/monitor.json\n        type: config|noreplace"
-	if n := strings.Count(yaml, conffile); n != nfpmEntries {
-		t.Errorf("Monitor 配置只有 %d 处登记为 config|noreplace，期望 %d", n, nfpmEntries)
-	}
-	// 归档（tar.gz / Windows zip）也要带二进制，否则解压用户拿不到 Monitor
-	for _, want := range []string{"- monitor-unix", "- monitor-windows"} {
-		if !strings.Contains(yaml, want) {
-			t.Errorf("archives 里缺少 %q：归档里没有 Monitor 二进制", want)
-		}
-	}
+	checkPackagedService(t, "monitor")
 }
 
 // 包内配置写的是 FHS 绝对路径：Monitor 自己的默认值是相对工作目录的，

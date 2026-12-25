@@ -35,6 +35,17 @@ docs/test/
 | 实测 | [verification/desktop-proxy-config.md](verification/desktop-proxy-config.md) | 桌面端代理来源配置：写入、恢复默认、非法网段与负链长拦截 | 2026-11-17 四项全部符合预期 |
 | 实测 | [verification/desktop-default-config.md](verification/desktop-default-config.md) | 桌面端读取与保存随包主配置：预设值、改四项、非法枚举与负链长 | 2026-11-17 五项全部符合预期 |
 | 实测 | [verification/desktop-site-compression.md](verification/desktop-site-compression.md) | 桌面端新增站点压缩默认值：默认、自定义、关闭、代理、非法类型 | 2026-11-17 五项全部符合预期 |
+| 实测 | [verification/agent-metrics-m1-result.md](verification/agent-metrics-m1-result.md) | AI Agent 阶段 M1（任务 1–3）Windows 流量、进程内存与样本时效实测 | 2026-12-20 通过 |
+| 实测 | [verification/agent-linux-smoke.md](verification/agent-linux-smoke.md) | AI Agent Ubuntu 隔离联调：归档版运行、VmRSS 与用户级 systemd 恢复 | 2026-12-20 通过 |
+| 实测 | [verification/agent-triage-lab.md](verification/agent-triage-lab.md) | AI Agent 任务 4 异常分类与主动启停对照实验 | 2026-12-20 通过 |
+| 实测 | [verification/agent-recovery-lab.md](verification/agent-recovery-lab.md) | AI Agent 任务 5 恢复模拟保护与 systemd 隔离演练 | 2026-12-21 通过 |
+| 实测 | [verification/agent-load-lab.md](verification/agent-load-lab.md) | AI Agent 任务 6A 静态/代理负载基线与候选阈值离线回放 | 2026-12-21 通过 |
+| 实测 | [verification/agent-alert-lab.md](verification/agent-alert-lab.md) | AI Agent 任务 6B 本地回环与授权飞书测试群告警投递验收 | 2026-12-22 通过 |
+| 实测 | [verification/agent-analysis-lab.md](verification/agent-analysis-lab.md) | AI Agent 任务 6C 辅助分析与 12 例标注案例回放 | 2026-12-23 通过 |
+| 实测 | [verification/agent-hang-lab.md](verification/agent-hang-lab.md) | AI Agent 卡死自动重启与防重放冷却实机演练 | 2026-12-23 通过 |
+| 实测 | [verification/windows-watchdog-lab.md](verification/windows-watchdog-lab.md) | Windows 后台守护进程崩溃拉起与停服控制演练 | 2026-12-23 通过 |
+| 实测 | [verification/agent-resource-lab.md](verification/agent-resource-lab.md) | AI Agent 任务 7 Windows 与 Ubuntu 26.04 LTS 双平台资源采集与历史指标实测 | 2026-12-24 通过 |
+| 实测 | [verification/agent-overload-lab.md](verification/agent-overload-lab.md) | AI Agent 任务 8 持续过载识别、防误重启门禁与高负载/低磁盘告警双平台演练 | 2026-12-25 通过 |
 
 ## 测试类型与入口
 

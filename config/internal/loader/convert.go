@@ -40,7 +40,7 @@ func LoadFile(path string) error {
 // loadFileLocked 是 LoadFile 的加锁内层，供已经在持锁的 ReloadFile 调用，
 // 避免同一把锁重入死锁。
 func loadFileLocked(path string) error {
-	cfg, err := processRoot(path)
+	cfg, err := ProcessRoot(path)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,8 @@ func ReloadFile(path string) error {
 	return loadFileLocked(path)
 }
 
-func processRoot(configPath string) (model.Fast_Https, error) {
+// ProcessRoot 解析主配置及其引用的站点，不替换正在使用的快照。
+func ProcessRoot(configPath string) (model.Fast_Https, error) {
 	var cfg model.Fast_Https
 	content, err := os.ReadFile(configPath)
 	if err != nil {
@@ -259,16 +260,26 @@ func convertServers(js schema.Server) []model.Server {
 }
 
 func convertPath(jl schema.Path) model.Path {
-	proxyAddr, proxyPath := splitProxyPass(jl.ProxyPass)
+	first := jl.ProxyPass.First()
+	proxyAddr, proxyPath := splitProxyPass(first)
+	var peers []string
+	if len(jl.ProxyPass) > 0 {
+		peers = append(peers, proxyAddr)
+		for _, pass := range jl.ProxyPass[1:] {
+			addr, _ := splitProxyPass(pass)
+			peers = append(peers, addr)
+		}
+	}
 	return model.Path{
 		PathName:       jl.URL,
-		PathType:       parsePathType(jl.Type, jl.ProxyPass),
+		PathType:       parsePathType(jl.Type, first),
 		Root:           jl.Root,
 		SymlinkPolicy:  model.NormalizeSymlinkPolicy(jl.SymlinkPolicy),
 		Index:          jl.Index,
 		Rewrite:        jl.Rewrite,
 		Trys:           jl.Try,
 		ProxyData:      proxyAddr,
+		ProxyPeers:     peers,
 		ProxyPassPath:  proxyPath,
 		ProxySetHeader: jl.ProxySetHeader,
 		ProxySSL: model.ProxySSL{
@@ -276,16 +287,16 @@ func convertPath(jl schema.Path) model.Path {
 			ServerName:         strings.TrimSpace(jl.ProxySSL.ServerName),
 			InsecureSkipVerify: jl.ProxySSL.InsecureSkipVerify,
 		},
-		AppFireWall:    jl.AppFireWall,
-		ProxyCache:     string(jl.ProxyCache),
-		Limit:          jl.Limit,
-		Auth:           jl.Auth,
-		ErrorNotFound:  jl.ErrorPage.NotFound,
-		ErrorProxy:     jl.ErrorPage.Proxy,
-		Zip:            parseZip(jl.Zip),
-		ZipMinLength:   jl.ZipMinLength,
-		ZipSkipTypes:   normalizeMIMETypes(jl.ZipSkipTypes),
-		AllowMethods:   normalizeMethods(jl.AllowMethods),
+		AppFireWall:   jl.AppFireWall,
+		ProxyCache:    string(jl.ProxyCache),
+		Limit:         jl.Limit,
+		Auth:          jl.Auth,
+		ErrorNotFound: jl.ErrorPage.NotFound,
+		ErrorProxy:    jl.ErrorPage.Proxy,
+		Zip:           parseZip(jl.Zip),
+		ZipMinLength:  jl.ZipMinLength,
+		ZipSkipTypes:  normalizeMIMETypes(jl.ZipSkipTypes),
+		AllowMethods:  normalizeMethods(jl.AllowMethods),
 	}
 }
 

@@ -227,7 +227,9 @@ function buildPayload(): SiteInput {
     listen: listenText(),
     type: form.type,
     root: form.type === 'local' ? form.root : '',
-    proxyPass: form.type === 'proxy' ? form.proxyScheme + form.proxy : '',
+    proxyPass: form.type === 'proxy'
+      ? (/^https?:\/\//i.test(form.proxy.trim()) ? form.proxy.trim() : form.proxyScheme + form.proxy.trim())
+      : '',
     symlinkPolicy: form.type === 'local' ? form.symlinkPolicy : '',
     cert: tls ? form.cert.trim() : '',
     certKey: tls ? form.certKey.trim() : '',

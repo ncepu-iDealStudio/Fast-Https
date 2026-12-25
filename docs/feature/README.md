@@ -29,7 +29,8 @@
 | 18 | [18-cli-service.md](18-cli-service.md) | 服务管理与 CLI | start/stop/reload/status、runtime 与 monitor 只读查询、受控 apply |
 | 19 | [19-desktop-console.md](19-desktop-console.md) | 桌面管理端 | Wails v3 单窗口 + 托盘：状态、站点与配置表单、证书日志，转交 CLI 启停 |
 | 20 | [20-runtime.md](20-runtime.md) | 本机运行快照 | `GET 127.0.0.1:9088/runtime`：生命周期、连接、请求、耗时与上游计数 |
-| 21 | [21-monitor.md](21-monitor.md) | 独立 Monitor 进程 | 周期采集 `/runtime`、写快照与事件文件；规则：不可达/恢复/重启/5xx 比例/端口探测/疑似卡死 |
+| 21 | [21-monitor.md](21-monitor.md) | 独立 Monitor 进程 | 周期采集 `/runtime` 与本机/进程资源，写快照与事件；规则覆盖不可达/重启/5xx/证书/过载/内存增长/低磁盘/疑似卡死 |
+| 22 | [22-ai-agent.md](22-ai-agent.md) | 独立 AI Agent | 尾读 Monitor 事件与历史指标，规则诊断、告警投递、人工审批 `upstream drain/undrain` 及可选卡死自动重启（带过载保护） |
 
 ## 设计与实施记录
 
@@ -43,6 +44,7 @@ CLI 与 Monitor 两轮改造开工前各有一份扫描报告与一份分步计�
 | [fast-https-Monitor代码扫描报告.md](fast-https-Monitor代码扫描报告.md) | 开工前扫描：是否具备开发独立 Monitor 进程的条件 |
 | [fast-https-Monitor开发前置条件与代码扫描清单.md](fast-https-Monitor开发前置条件与代码扫描清单.md) | 开工前的逐项核对清单，已于 2026-11-08 扫完 |
 | [fast-https-Monitor改造开发计划.md](fast-https-Monitor改造开发计划.md) | 第 0–8 步的改动范围、验收测试与回退方式 |
+| [fast-https-AI-Agent源码扫描报告.md](fast-https-AI-Agent源码扫描报告.md) | 开工前扫描：现有能力、差距与需新增的 Server/Monitor 接口 |
 
 命令级的字段、错误码与实测输出见 [docs/cli/](../cli/command-spec.md)；尚未闭环的验收与可选能力见 [cli-monitor-followup.md](../develop/plans/cli-monitor-followup.md)。
 

@@ -83,8 +83,8 @@ type ServerLimit struct {
 	ReadTimeout  int `json:"read_timeout"`
 	WriteTimeout int `json:"write_timeout"`
 	BodyTimeout  int `json:"body_timeout"`
-	Rate          int `json:"limit"`
-	Burst         int `json:"burst"`
+	Rate         int `json:"limit"`
+	Burst        int `json:"burst"`
 }
 
 // ReadTimeoutDuration 返回请求头读取超时；未配置时用默认值。
@@ -140,11 +140,12 @@ type Path struct {
 	ZipSkipTypes []string
 	Root         string
 	// SymlinkPolicy 控制站点根下符号链接的处理方式，取值见 SYMLINK_* 常量。
-	SymlinkPolicy  string
-	Index          []string
-	Rewrite        string
-	Trys           []Try
-	ProxyData      string
+	SymlinkPolicy string
+	Index         []string
+	Rewrite       string
+	Trys          []Try
+	ProxyData     string
+	ProxyPeers    []string
 	// ProxyPassPath 是 proxy_pass 里的 URI 部分（如 http://x/v1/ 的 /v1/）。
 	// 非空时按 nginx 语义用它替换命中的 location 前缀；为空则原样转发请求路径。
 	ProxyPassPath  string
@@ -226,7 +227,7 @@ type Fast_Https struct {
 	Pid     string
 	LogRoot string
 
-	Servers      []Server
+	Servers []Server
 	// Cache 是主配置里的缓存区定义，站点只按名字引用。
 	Cache        []CacheZone
 	ServerEngine Engine

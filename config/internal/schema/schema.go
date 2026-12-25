@@ -72,6 +72,52 @@ func (l *FlexList) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// ProxyPassList 兼容 "proxy_pass": "http://10.0.0.1:8080" 与
+// "proxy_pass": ["http://10.0.0.1:8080", "http://10.0.0.2:8080"]。
+// 单个字符串的配置与以前完全一样。
+type ProxyPassList []string
+
+func (l *ProxyPassList) UnmarshalJSON(b []byte) error {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*l = nil
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var items []string
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return err
+		}
+		*l = ProxyPassList(items)
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(trimmed, &one); err != nil {
+		return err
+	}
+	if strings.TrimSpace(one) == "" {
+		*l = nil
+		return nil
+	}
+	*l = ProxyPassList{one}
+	return nil
+}
+
+func (l ProxyPassList) MarshalJSON() ([]byte, error) {
+	if len(l) == 1 {
+		return json.Marshal(l[0])
+	}
+	return json.Marshal([]string(l))
+}
+
+// First 取首个上游地址。多节点的协议和 URI 在 validate 中统一校验。
+func (l ProxyPassList) First() string {
+	if len(l) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(l[0])
+}
+
 // MarshalJSON 单个监听按标量输出（纯端口写数字），既有配置与 site show 的
 // 写法保持不变；多个监听才写成数组。
 func (l FlexList) MarshalJSON() ([]byte, error) {
@@ -114,7 +160,7 @@ type Path struct {
 	SymlinkPolicy  string          `json:"symlink_policy,omitempty"`
 	Index          []string        `json:"index"`
 	Rewrite        string          `json:"rewrite"`
-	ProxyPass      string          `json:"proxy_pass"`
+	ProxyPass      ProxyPassList   `json:"proxy_pass"`
 	ProxySetHeader []model.Header  `json:"proxy_set_header"`
 	ProxySSL       model.ProxySSL  `json:"proxy_ssl"`
 	AppFireWall    []string        `json:"appfirewall"`

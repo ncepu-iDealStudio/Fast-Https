@@ -275,7 +275,7 @@ export const enUS: Record<string, string> = {
   'dialog.site.proxyHint': 'Address of the backend service; pick the scheme here',
   'dialog.site.proxySchemeAria': 'Proxy scheme',
   'dialog.site.proxyHostAria': 'Proxy host',
-  'dialog.site.proxyNote': 'proxy_pass: you can also paste a full URL (starting with http:// or https://) and the scheme is detected',
+  'dialog.site.proxyNote': 'Paste a full URL. Separate multiple upstream URLs with spaces, e.g. http://a:80 http://b:80',
   'dialog.site.readonly': 'Read-only info',
   'dialog.site.raw': 'Raw server block (JSON)',
   'dialog.site.hint': 'Multiple domains share one set of settings; when accessed via IP, localhost or an alias, the default <span class="mono">security.host_check=off</span> falls back to the site on that port. Certificates, index page and file names are handled by the config transaction (HTTPS sites default to <span class="mono">./cert/&lt;domain&gt;.pem</span>, named after the primary domain).',

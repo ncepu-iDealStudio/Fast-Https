@@ -748,6 +748,27 @@ func mustHash(t *testing.T, live string) string {
 	return h
 }
 
+func TestCloneIncludesLiveMIME(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "fast-https.json")
+	if err := os.WriteFile(main, []byte(`{"http":{"include":["./conf.d"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const content = `{"text/plain":["txt"]}`
+	if err := os.WriteFile(filepath.Join(dir, "mime.json"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clone, err := CloneLiveTree(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(clone)
+	raw, err := os.ReadFile(filepath.Join(clone, "mime.json"))
+	if err != nil || string(raw) != content {
+		t.Fatalf("MIME missing from candidate: %s %v", raw, err)
+	}
+}
+
 // TestSiteAddRestoresMissingHttpInclude 复刻用户手改 fast-https.json 删掉 http.include
 // 后再执行 site add 的场景：事务应自动在主配置补回 ./conf.d，使新增站点端口真正被加载。
 func TestSiteAddRestoresMissingHttpInclude(t *testing.T) {

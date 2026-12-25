@@ -1,0 +1,19 @@
+{
+  "monitor_dir": "logs/monitor",
+  "state_dir": "state/agent",
+  "fast_https_bin": "fast-https",
+  "runtime_url": "http://127.0.0.1:9088/runtime",
+  "cert_warn_days": 30,
+  "approval_ttl_seconds": 1800,
+  "manager_scope": "system",
+  "auto_restart_hang": false,
+  "health_port": 0,
+  "alert_channel": "off",
+  "model_analysis": false,
+  "model_url": "",
+  "model": "local",
+  "model_key": "",
+  "model_external_url": "",
+  "model_external": "external",
+  "model_external_key": ""
+}

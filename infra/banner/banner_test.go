@@ -25,8 +25,10 @@ func capture(t *testing.T, fn func()) string {
 
 // 非 TTY（NoColor）路径：纯文本，无 ANSI 转义，含版本号
 func TestPrintLogoNoColor(t *testing.T) {
-	color.NoColor = true
-	out := capture(t, func() { PrintLogo("V1.4.0") })
+	out := capture(t, func() {
+		color.NoColor = true
+		PrintLogo("V1.4.0")
+	})
 
 	if strings.Contains(out, "\x1b[") {
 		t.Error("NoColor mode must not emit ANSI escape sequences")
@@ -44,8 +46,11 @@ func TestPrintLogoNoColor(t *testing.T) {
 
 // 强制彩色路径：出现 256 色 SGR 序列（38;5;N 渐变）
 func TestPrintLogoColored(t *testing.T) {
-	color.NoColor = false
-	out := capture(t, func() { PrintLogo("V1.4.0") })
+	t.Setenv("NO_COLOR", "")
+	out := capture(t, func() {
+		color.NoColor = false
+		PrintLogo("V1.4.0")
+	})
 
 	if !strings.Contains(out, "\x1b[38;5;51m") {
 		t.Error("gradient start color (256-color 51) missing")

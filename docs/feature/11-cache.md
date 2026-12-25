@@ -41,7 +41,7 @@ CLI：`fast-https cache list / add / update / delete`；`site add|update --cache
 - **索引**：`CacheIndex`——`map[string]*CacheNode`（键 → 过期时间/落盘路径），RWMutex 全程持锁；"读即续期"（命中顺延一个 valid 周期）。
 - **热层**（2026-10）：落盘成功同步进内存副本，命中零 IO；双上限（4096 条/64MB）LRU 淘汰，过期清理/索引失效同步摘除热副本。
 - **过期**：清扫协程每秒全量扫描，过期条目摘索引 + 删盘 + 释放记账。
-- **回放**：剔除逐跳头与 `Set-Cookie`/`Date`/`Content-Length`，回放时重写 Date 与实际长度；仅 GET/HEAD 可缓存，`no-cache/no-store` 尊重。
+- **回放**：剔除逐跳头与 `Set-Cookie`/`Date`/`Content-Length`，回放时重写 Date 与实际长度；仅 GET/HEAD 可读取缓存。客户端要求 `no-cache` 时回源，可缓存的 GET 响应会刷新旧条目。`no-store` 禁止读取和写入缓存。
 - **容量**：缓存区的 `max_size` 为软上限，超限丢弃新条目并告警（空间由过期回收）。
 - **启动恢复**：遍历主配置 `cache` 段里的每个区目录，重建索引，顺手删掉已过期与旧格式条目。
 

@@ -7,7 +7,7 @@ import (
 
 func TestMethodAllowed(t *testing.T) {
 	unrestricted := &listener.ListenCfg{}
-	for _, method := range []string{"GET", "POST", "DELETE"} {
+	for _, method := range []string{"GET", "POST", "PATCH", "DELETE"} {
 		if !MethodAllowed(unrestricted, method) {
 			t.Fatalf("%s should pass without allow_methods", method)
 		}
@@ -26,6 +26,9 @@ func TestMethodAllowed(t *testing.T) {
 	}
 
 	writeOnly := &listener.ListenCfg{AllowMethods: []string{"POST"}}
+	if MethodAllowed(writeOnly, "PATCH") {
+		t.Fatal("PATCH must not follow POST-only rules")
+	}
 	if MethodAllowed(writeOnly, "HEAD") {
 		t.Fatal("HEAD must not follow POST-only rules")
 	}

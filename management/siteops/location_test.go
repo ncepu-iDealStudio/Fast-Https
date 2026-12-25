@@ -228,3 +228,17 @@ func TestSetExtraLocationsInPlaceEdits(t *testing.T) {
 	}
 	t.Fatal("location /static not found")
 }
+
+func TestExtraLocationPeerArray(t *testing.T) {
+	dirs, main, _ := newLocationEnv(t)
+	for _, pair := range []string{"[\"https://a/v1\",\"https://b/v1\"]", "[\"https://b/v1\",\"https://c/v1\"]"} {
+		loc := config.SiteLocation{URL: "/api", Type: "proxy", ProxyPass: pair}
+		if _, err := SetExtraLocations(dirs, main, "web", []config.SiteLocation{loc}, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := readLocations(t, dirs)
+		if len(got) != 2 || got[1].ProxyPass != pair {
+			t.Fatalf("locations = %+v", got)
+		}
+	}
+}

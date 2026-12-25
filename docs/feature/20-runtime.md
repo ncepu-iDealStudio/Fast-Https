@@ -4,7 +4,7 @@
 
 ## 功能
 
-进程内提供一份只读运行快照，供 CLI 与独立 Monitor 采集。只绑定 IPv4 回环 `127.0.0.1:9088`，路径 `GET /runtime`，无认证、无 TLS。响应不含黑名单、证书路径、Cookie、`Authorization`、请求 URI 或上游地址。
+进程内提供一份只读运行快照，供 CLI 与独立 Monitor 采集。只绑定 IPv4 回环 `127.0.0.1:9088`，路径 `GET /runtime`，无认证、无 TLS。响应不含黑名单、证书路径、Cookie、`Authorization` 或请求 URI；`upstream.upstreams` 仅输出去敏的 `host:port`（去掉协议、路径与用户信息）。
 
 回环地址只在同一个网络命名空间内可达。Monitor 与 Server 需同机同命名空间（容器里放在同一容器或共享网络命名空间）。
 
@@ -22,19 +22,24 @@ Invoke-RestMethod http://127.0.0.1:9088/runtime | ConvertTo-Json -Depth 5
 
 `listeners[]` 每项含 `port`、`ssl`、`h2` 与 `in_flight_requests`（该端口正在处理的 HTTP 请求数）。前三个字段来自 reload 时整体替换的端口表副本，`in_flight_requests` 在快照时经注册的实时来源读取，见下。
 
+`traffic` 提供业务 TCP 连接的累计入站/出站字节数（`incoming_bytes_total`、`outgoing_bytes_total`）。
+
+`go_runtime` 提供当前 goroutine 数 `goroutines`、堆在用字节 `heap_inuse_bytes`、进程启动以来的 GC 次数 `gc_cycles_total` 和累计暂停纳秒 `gc_pause_ns_total`。堆在用量包含已分配给堆对象但尚未使用的空间，与进程驻留内存的统计范围不同。窗口变化见 [Agent 指标](22-ai-agent.md)。
+
 ## 实现方案
 
-- 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。快照不持 `Server.mu`，也不读无锁的 `Server.Listens`。
+- 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。Go 指标来自 `runtime`、`runtime/metrics` 和 `runtime/debug`。快照不持 `Server.mu`，也不读无锁的 `Server.Listens`。
 - `listeners[].in_flight_requests` 由组合根注册的实时来源填充（`metrics.SetListenerInFlightSource`）：来源读取监听器快照与每个端口的原子计数，`metrics` 不反向 import `runtime/listener`。
-- HTTP 出口在组合根 `cmd/runtime_endpoint.go`。`StartHandler` 在写 PID 之后、`InitSystem` 之前启动监听；`RegisterServices` 把关闭挂到 `core.Services.AfterStop`，并把 `modules/proxy` 的上游计数挂为 `upstream` 分段。
+- 状态码按最终写出的响应行归入 2xx/3xx/4xx/5xx。502 与 504 在进入 `responses_5xx_total` 的同时分别计入 `responses_502_total`、`responses_504_total`。500、503 和其他 5xx 只进合计。`schema_version` 仍是 `"1"`。
+- HTTP 出口在组合根 `cmd/internal/servicecmd/runtime_endpoint.go`。`StartHandler` 在写 PID 之后、`InitSystem` 之前启动监听；`RegisterServices` 把关闭挂到 `core.Services.AfterStop`，并把 `modules/proxy` 的上游计数挂为 `upstream` 分段。
 - 分段注册：`metrics.RegisterSection` 供组合根挂入功能包数据，`runtime` 不 import `modules`。
 - `request_duration` 口径是进入 `EventHandler` 到返回，不含读请求头；HTTP/2 在 `EventHandler` 返回后才写响应的那部分不在内。桶为累积 `le`（1/5/10/25/50/100/250/500/1000/5000 ms 与 `+Inf`）。
-- 上游失败只在错误产生处计数：`dialUpstream` 的拨号失败、`sendToUpstreamServer` 的写超时、`proxy_read.go` 两处读超时。websocket 的 `CircleData` 类型转换失败不算拨号失败。
+- 上游失败只在错误产生处计数：`dialUpstream` 的拨号失败、`sendToUpstreamServer` 的写超时、`proxy_read.go` 两处读超时。四个总和保留，同时按 `host:port` 写入 `upstreams`（附带被动健康状态 `health`/`healthy`、摘除标记 `drained`、最近状态码 `last_http_status` 与所属 `location_ids`），最多 64 个地址；再多的失败只进总和。地址去掉协议、路径和用户信息。websocket 的 `CircleData` 类型转换失败不算拨号失败。
 - `requests.total` 只含进入 `EventHandler` 的请求；解析失败与被拒绝连接单独计，不进入 `responses_*_total`。TCP / WebSocket 会话计入 `connections.active`，升级握手那一次请求计入 `requests.total`。
 
 ## 测试
 
-`runtime/metrics/snapshot_test.go`、`runtime/events/duration_test.go`、`modules/proxy/metrics_test.go`、`cmd/runtime_endpoint_test.go`（测试绑定 `127.0.0.1:0`，不占用 9088）、`runtime/server/reload_state_test.go`。进程重启与 `stop` 后 `/runtime` 不可达见 `tests/client_test/runtime_e2e_test.go`（`FASTHTTPS_E2E_RUNTIME=1`）。
+`runtime/metrics/snapshot_test.go`、`runtime/metrics/go_test.go`、`runtime/events/duration_test.go`、`modules/proxy/metrics_test.go`、`cmd/cli_s11_test.go`、`runtime/server/reload_state_test.go`。进程重启与 `stop` 后 `/runtime` 不可达见 `tests/client_test/runtime_e2e_test.go`（`FASTHTTPS_E2E_RUNTIME=1`）。
 
 ## 性能
 

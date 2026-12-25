@@ -16,13 +16,25 @@ fast-https service version|status|reload [--json]   # 机器可读的版本 / �
 fast-https runtime status|stats [--json]  # 读本机 /runtime 的瞬时状态与累计统计
 fast-https monitor status|events [--json] # 只读 Monitor 状态文件与事件文件（未安装为 not_installed）
 fast-https config path|show|validate|versions|diff|apply|rollback [--json] # 路径 / 脱敏配置 / 校验 / 版本 / 差异 / 应用 / 回滚
-fast-https cert list|check --domain <d> [--json] # 只读的证书状态 / 检查
+fast-https cert list|check --domain <d>|renew --domain <d> --yes [--json] # 证书状态 / 检查 / 本机续期
+fast-https upstream drain|undrain <host:port> --yes [--json] # 手动摘除 / 恢复上游地址
+fast-https agent status|metrics|tasks|task get|approvals|approve|reconcile|reject|audit|escalations|resolve [--json] # AI Agent 只读查询与审批管理
 fast-https acme [setup|show]     # 交互向导 / 参数式配置 / 查看当前生效值
 fast-https site list|show               # 只读：查看站点与生效配置
 fast-https site add|update|delete|enable|disable [--json]  # 受控站点写操作（走配置事务）
 ```
 
 安装与卸载不通过二进制完成：发行版包（deb / rpm / apk）负责文件落位，systemd 负责常驻，`uninstall` 由包管理器执行。
+
+## Windows 后台服务崩溃恢复
+
+运行 `fast-https start`、不带参数启动主程序或点击桌面端的「启动服务」，默认会启动一个守护进程和一个提供业务服务的 Server。任务管理器里会看到两个同名进程。`fast-https status` 和 `fast-https.pid` 显示 Server 的 PID。无需安装 Windows 服务，也无需运行 Agent。
+
+Server 完成监听后异常退出，守护进程等待 2 秒再启动同一个程序。每次启动都重新校验配置和端口。滚动 60 秒内最多重启 3 次。达到上限或在监听就绪前失败，守护进程就会退出。先查看日志目录的 `daemon.log`，排除问题后手动启动。下一次手动启动会覆盖这份日志。
+
+请用 `fast-https stop` 或桌面端「停止服务」停机。停止指令也能取消等待中的重启。只在任务管理器里结束 Server 可能触发重启。正常退出、进程卡死、整机重启和守护进程自身退出均不触发这项恢复。Monitor 和 Agent 独立运行。使用外部进程管理器时可设置 `FASTHTTPS_FOREGROUND=1`，由外部管理器负责重启。
+
+具体测试场景及复现命令见 [Windows 崩溃恢复演练](../test/verification/windows-watchdog-lab.md)。
 
 ## 实现方案（cmd/、fast-https.go）
 
@@ -37,7 +49,7 @@ fast-https site add|update|delete|enable|disable [--json]  # 受控站点写操�
 - **`service status` 判定**：进程在且至少一个配置端口回环可连是 `running`，进程在但端口都连不上是 `degraded`，没进程也没端口是 `stopped`（pid 文件残留时带 `stale_pid`），证据互相矛盾（没进程却有端口可连、pid 文件读不出）是 `unknown`。端口取自 `config.ListenPortsFromFile`，只读、不替换运行期快照。读得到 `/runtime` 时补 `uptime_seconds`、`started_at`、`version`；`config_version` 来自状态目录里当前 active 的配置快照。
 - **`runtime status` / `runtime stats`**：`management/rtclient` 用标准库 HTTP 读 `127.0.0.1:9088/runtime`（可用 `FASTHTTPS_RUNTIME_URL` 覆盖）。只做客户端，不另写计数。`schema_version` 必须为 `"1"`，否则 `UNMET_DEPENDENCY`。连不上是 `SERVICE_UNREACHABLE`。`runtime stats` 的窗口固定为 `since_process_start`；`--since` / `--domain` 返回 `NOT_SUPPORTED`。
 - **reload 强验证**：`management/svcctl.WaitRuntime` 要求快照可连、`state` 为 `running`、pid 与 `started_at` 不变、`config_generation` 加一。读不到快照时退回 `WaitBasic`。`started_at`/pid 变化视为重启失败（`ErrReloadedAsRestart`）；生成号不加一则 `ErrReloadNotApplied`，apply 走补偿回滚。
-- **`monitor status` / `monitor events`**：`management/monview` 只读 `<日志目录>/monitor/status.json` 与 `events.jsonl`（测试可用 `FASTHTTPS_MONITOR_DIR` 覆盖）。不连接 Monitor 进程。状态文件缺失为 `not_installed`；`schema_version` 不是 `"1"` 时退出码 11。事件只返回 `time`、`type`、`severity`、`message`。
+- **`monitor status` / `monitor events`**：`management/monview` 只读 `<日志目录>/monitor/status.json` 与 `events.jsonl`（测试可用 `FASTHTTPS_MONITOR_DIR` 覆盖）。不连接 Monitor 进程。状态文件缺失为 `not_installed`；`schema_version` 不是 `"1"` 时退出码 11。事件返回 `time`、`type`、`severity`、`message`。文件里若有 `event_id`（32 位十六进制）和 `snapshot` 摘要，一并返回；其它键不返回。
 - **`config validate` 的告警**：`config.ValidateConfigFileWithWarnings` 把非致命告警作为返回值交出来；旧的 `ValidateConfigFile` 仍写同一条控制台日志。
 - **`cert` 命令组**：`cmd/cert.go` 只做参数与输出，`management/view/cert_view.go` 把 `config.SSLServersFromFile`（按运行期规则把 server 块展开成「域名 → 证书文件」：第一个域名用 `ssl_certificate`，其余域名用 `<证书目录>/<域名>.pem`）与 `modules/certmanager.Inspect`（解析 PEM）合成输出。“是否由 ACME 管理”直接复用 `certmanager.Plan`，与运行期判断一致。私钥只在 `CheckKeyPair` 里在内存中参与一次配对计算，返回固定枚举值，不带出底层错误文本。
 
@@ -52,7 +64,7 @@ fast-https site add|update|delete|enable|disable [--json]  # 受控站点写操�
 - `config validate --candidate` 校验整棵候选目录（主文件 + `conf.d`），不再读线上 `conf.d`。
 - `service reload` / `config apply` 在 `/runtime` 可达时是强验证（`verification.level: runtime`，`reload_confirmed` 在生成号加一时为 true）；快照不可达时退回弱验证（`basic`）。`--dry-run` 始终是 basic。
 - Monitor 采集进程在 `monitor/`，作为独立可执行程序随 deb / rpm / apk 与归档发布，有独立的 systemd 单元。CLI 只读它的 `status.json` 与 `events.jsonl`，不启停它；文件不存在时 `monitor status` 是 `not_installed`。
-- `cert renew` 未实现。续期要在 Server 里加写通道，本阶段明确不做；`cert list` 与 `cert check` 覆盖读取。
+- `cert renew` 把请求交给 Server 上单独的 `127.0.0.1:9089`。令牌在状态目录 `renew.token`，权限 0600，每次启动重写。域名不在 ACME 托管名单里拒绝。失败不替换现有证书。响应、日志和 operation 都不含私钥。Agent 策略仍拒绝这条命令。
 - 命令字段、错误码与退出码以 [command-spec.md](../cli/command-spec.md) 为准。操作说明与退出码表的人类可读版本在 [usage.md](../usage.md) 第 10 节，两边不一致时改 `command-spec.md` 并同步 usage。示例只收录实际跑过的命令输出，见 [examples.md](../cli/examples.md)。
 - `config apply --dry-run` 不写正式配置、不 reload、默认不创建 operation。非 dry-run 必须 `--yes`。`site add/update/delete`、`site location add/update/delete/set`、`cache add/update/delete`、`config proxy/tls`、`config versions delete`、`acme setup --non-interactive` 同样要求 `--yes`（除非 `--dry-run`）；`site enable/disable` 可逆，不要求确认。`--yes` 是唯一确认标志，没有 `--confirm` 别名。
 - 旧顶层 `reload` 仍保留原文案；`FindProcess`/发信号失败时仍 `Fatal`。新增端口被占用时改为命令失败，避免 Server 在 reload 时 `Fatal` 退出。

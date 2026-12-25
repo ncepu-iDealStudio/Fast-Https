@@ -1,16 +1,19 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // TimeFormat 与 infra/logging 的时间字段一致，CLI 的 monview 按同一布局解析。
 const TimeFormat = "2006-01-02T15:04:05.000Z07:00"
 
-// 三个落盘文件的名字与 CLI 侧 monview 的约定一致。
+// 落盘文件的名字与 CLI 侧 monview 的约定一致。
 const (
 	SnapshotsFile = "snapshots.jsonl"
 	EventsFile    = "events.jsonl"
@@ -30,6 +33,13 @@ const (
 	EventFiveXXRatio  = "5xx_ratio"
 	EventPortProbe    = "port_probe"
 	EventStuck        = "stuck_suspected"
+	EventCertExpiring      = "certificate_expiring"
+	EventCertRead          = "certificate_read_error"
+	EventHighLoad          = "high_load"
+	EventHighLoadRecovered = "high_load_recovered"
+	EventDiskLow           = "disk_low"
+	EventDiskLowRecovered  = "disk_low_recovered"
+	EventMemoryGrowth      = "memory_growth"
 )
 
 // 状态文件里的 status 取值。stale 由读侧按时间差推导，Monitor 不写。
@@ -38,15 +48,19 @@ const (
 	StatusUnhealthy = "unhealthy"
 )
 
-// Event 是一行事件 JSON。字段与 CLI 的白名单一致：只写这五项，
-// 不写请求 URI、上游地址、证书路径这类内部信息。
+// Event 是一行事件 JSON。字段是白名单：时间、类型、规则、级别、说明、稳定 ID，
+// 以及可选的 snapshot 摘要。不写请求 URI、上游地址、证书路径。
 type Event struct {
-	Time     string        `json:"time"`
-	Type     string        `json:"type"`
-	Rule     string        `json:"rule"`
-	Severity string        `json:"severity"`
-	Message  string        `json:"message"`
-	Summary  *EventSummary `json:"snapshot,omitempty"`
+	Evidence   *Evidence     `json:"evidence,omitempty"`
+	Time       string        `json:"time"`
+	Type       string        `json:"type"`
+	Rule       string        `json:"rule"`
+	Severity   string        `json:"severity"`
+	Message    string        `json:"message"`
+	NotAfter   string        `json:"not_after,omitempty"`
+	IncidentID string        `json:"incident_id,omitempty"`
+	EventID    string        `json:"event_id,omitempty"`
+	Summary    *EventSummary `json:"snapshot,omitempty"`
 }
 
 // EventSummary 是触发时的快照摘要，供事后回溯。窗口规则的增量也放在这里，
@@ -64,6 +78,9 @@ type EventSummary struct {
 // MonitorStatus 与 CLI 读取的状态文件同形。写的是 Monitor 自己的 pid 与最近一次采集结果，
 // 不写被测进程的内部状态。
 type MonitorStatus struct {
+	PlannedStop   bool   `json:"planned_stop,omitempty"`
+	IncidentID    string `json:"incident_id,omitempty"`
+	EndpointID    string `json:"endpoint_id,omitempty"`
 	SchemaVersion string `json:"schema_version"`
 	Status        string `json:"status"`
 	Version       string `json:"version"`
@@ -90,8 +107,10 @@ func (s *Sink) AppendSnapshot(raw json.RawMessage) error {
 	return appendLine(s.path(SnapshotsFile), raw, max, keep)
 }
 
-// AppendEvent 追加一条事件。
+// AppendEvent 追加一条事件。event_id 由类型、级别、说明和快照里的 pid、started_at 决定，
+// 调用方传入的值会被覆盖，避免把任意文本写进 ID。
 func (s *Sink) AppendEvent(ev Event) error {
+	ev.EventID = eventID(ev)
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return fmt.Errorf("marshal event: %w", err)
@@ -102,15 +121,19 @@ func (s *Sink) AppendEvent(ev Event) error {
 
 // WriteStatus 原子写状态文件：先写临时文件再改名，读侧不会读到半个 JSON。
 func (s *Sink) WriteStatus(st MonitorStatus) error {
-	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
-		return fmt.Errorf("create %s: %w", s.Dir, err)
-	}
 	st.SchemaVersion = StatusSchemaVersion
-	raw, err := json.Marshal(st)
-	if err != nil {
-		return fmt.Errorf("marshal status: %w", err)
+	return s.writeJSON(StatusFile, st)
+}
+
+func (s *Sink) writeJSON(name string, value any) error {
+	if err := os.MkdirAll(s.Dir, 0755); err != nil {
+		return err
 	}
-	final := s.path(StatusFile)
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", name, err)
+	}
+	final := s.path(name)
 	tmp := final + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", tmp, err)
@@ -183,4 +206,28 @@ func rotate(path string, keep int) error {
 		return fmt.Errorf("rotate %s: %w", path, err)
 	}
 	return nil
+}
+
+// eventID 是 16 字节摘要的十六进制。同一轮事件重放时保持稳定，不同故障轮次由 incident_id 区分。
+func eventID(ev Event) string {
+	h := sha256.New()
+	writePart := func(s string) {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{0})
+	}
+	writePart(ev.Type)
+	writePart(ev.Severity)
+	writePart(ev.Message)
+	if ev.NotAfter != "" {
+		writePart(ev.NotAfter)
+	}
+	if ev.IncidentID != "" {
+		writePart(ev.IncidentID)
+	}
+	if ev.Summary != nil {
+		writePart(strconv.Itoa(ev.Summary.PID))
+		writePart(ev.Summary.StartedAt)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:16])
 }

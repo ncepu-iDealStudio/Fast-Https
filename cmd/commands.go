@@ -75,7 +75,11 @@ func commandList() []command {
 		{
 			name:        "cert",
 			description: cli.T("查看证书状态与检查证书", "list and check certificates"),
-			register:    inspectcmd.NewCertCmd,
+			register: func() *cobra.Command {
+				root := inspectcmd.NewCertCmd()
+				root.AddCommand(newCertRenewCmd())
+				return root
+			},
 		},
 		{
 			name:        "logs",
@@ -91,6 +95,11 @@ func commandList() []command {
 			name:        "monitor",
 			description: cli.T("查询独立 Monitor 的状态与事件", "query the standalone monitor status and events"),
 			register:    inspectcmd.NewMonitorCmd,
+		},
+		{
+			name:        "agent",
+			description: cli.T("查询 Agent 任务和审计，处理审批与人工升级", "inspect agent history and manage approvals and escalations"),
+			register:    newAgentCmd,
 		},
 		{
 			name:        "operation",
@@ -116,6 +125,11 @@ func commandList() []command {
 			name:        "cache",
 			description: cli.T("管理主配置里的缓存区", "manage cache zones in the main config"),
 			register:    cachecmd.NewCacheCmd,
+		},
+		{
+			name:        "upstream",
+			description: cli.T("临时摘除或恢复一个上游地址", "drain or restore one upstream address"),
+			register:    newUpstreamCmd,
 		},
 	}
 }
@@ -213,8 +227,7 @@ func usage() {
 func runCommand(args []string) error {
 	// 如果没有参数，也能启动服务器
 	if len(args) == 0 {
-		StartHandler()
-		return nil
+		return StartHandler()
 	}
 
 	for _, c := range commandList() {
@@ -253,6 +266,10 @@ func StartHandler() error {
 	// （见 runInForeground）。
 	if !runInForeground() {
 		pid, isParent, err := servicecmd.Daemonize()
+		// Windows 守护进程在此等待整个服务周期，结束后不能再启动一个前台实例。
+		if isParent && pid == 0 {
+			return err
+		}
 		if err != nil {
 			logging.ConsoleLog.Warn().Msgf("run in background failed: %v, staying in foreground", err)
 		} else if isParent {
@@ -264,6 +281,10 @@ func StartHandler() error {
 			// 调用方只看到一句 stale pid，真正的原因无处可查。
 			if err := servicecmd.WaitDaemonStarted(pid, daemonStartTimeout); err != nil {
 				return err
+			}
+			// Windows 上直接子进程是守护进程，PID 文件始终指向业务进程。
+			if serverPID, readErr := procctl.ReadPid(config.PID_FILE); readErr == nil {
+				pid = serverPID
 			}
 			logging.ConsoleLog.Info().Msgf("fast-https started in background, pid %d, logs in %s",
 				pid, config.Current().LogRoot)
@@ -284,6 +305,8 @@ func StartHandler() error {
 	// 本机只读快照：写完 PID 就监听，InitSystem（含首次生成 CA）期间
 	// 返回 state:starting。绑定失败不影响业务端口。
 	_ = servicecmd.StartRuntimeEndpoint()
+	// 续期通道是另一个端口。令牌每次启动重写。绑定失败不影响业务端口。
+	_ = StartRenewEndpoint()
 
 	// output logo, make initialization and start server
 	banner.PrintLogo(config.CURRENT_VERSION)
@@ -293,7 +316,7 @@ func StartHandler() error {
 	banner.PrintInitialEnd()
 
 	servicecmd.RegisterHandlers()
-	servicecmd.RegisterServices()
+	RegisterServices()
 	server := server.ServerInit()
 	// 监听已经建立（端口全部绑定成功）：通知父进程启动成功。
 	// 前台运行（容器 / systemd / FASTHTTPS_FOREGROUND=1）时这里是空操作。
@@ -318,6 +341,13 @@ const daemonStartTimeout = 10 * time.Second
 // 返回值：
 // - error：返回可能发生的错误
 func StopHandler() error {
+	// 即使旧 PID 已失效，也要先取消守护进程等待中的重启。
+	if handled, err := servicecmd.StopSupervised(); handled || err != nil {
+		if err == nil {
+			logging.ConsoleLog.Info().Msg("fast-https stopped")
+		}
+		return err
+	}
 
 	pid, err := procctl.ReadPid(config.PID_FILE)
 	if err != nil {
@@ -543,4 +573,4 @@ func WritePid(path string) error { return procctl.WritePid(path) }
 func RegisterHandlers() { servicecmd.RegisterHandlers() }
 
 // RegisterServices 注册所有自定义服务。
-func RegisterServices() { servicecmd.RegisterServices() }
+func RegisterServices() { servicecmd.RegisterServices(StopRenewEndpoint) }
