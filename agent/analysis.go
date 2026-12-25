@@ -65,7 +65,8 @@ func choicesFor(class string) analysisChoices {
 	case "certificate_expiring", "certificate_read_error":
 		return certChoices
 	case "service_unavailable", "collect_error", "unavailable_unknown", "management_unavailable", "process_missing",
-		"hang_suspected", "probe_invalid", "monitor_fault", "port_unreachable", "stuck_suspected", "observing":
+		"hang_suspected", "hang_uncertain", "overload_sustained", "overload_suspected", "memory_growth", "disk_low",
+		"probe_invalid", "monitor_fault", "port_unreachable", "stuck_suspected", "observing":
 		return serviceChoices
 	}
 	return nil

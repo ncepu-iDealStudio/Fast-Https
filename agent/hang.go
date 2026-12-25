@@ -22,6 +22,7 @@ type hangController struct {
 	baseline          string
 	lastProbe         time.Time
 	lastProbeInstance string
+	lastGuarded       string
 }
 
 func healthURL(port int) string {
@@ -103,8 +104,11 @@ func (c *hangController) eligible(cfg Config, sample *liveSample, s RecoveryStat
 		planRecovery(*sample.decision, s).Decision != "request_approval" {
 		return false
 	}
-	// 不接受仅有分类字符串而没有对应原始证据的输入。
-	return evaluateIncident(s.History, s.Intent).Classification == "hang_suspected"
+	// 不接受仅有分类字符串而没有对应原始证据的输入，且必须排除过载与证据冲突。
+	if state, _ := assessOutageOverload(s.History, s.Overload); state != "clear" {
+		return false
+	}
+	return evaluateIncidentWithOverload(s.History, s.Intent, s.Overload).Classification == "hang_suspected"
 }
 
 // 复查允许跨越 Monitor 的采样边界，但事故、进程和托管状态必须保持一致。
@@ -146,6 +150,24 @@ func (st *Store) handleHang(ctx context.Context, cfg Config, sample *liveSample,
 	}
 	if found, err := st.checkHangAttempt(&p, *sample.decision, s); err != nil || found {
 		return p, err
+	}
+	// 保护规则抑制了可能的卡死重启时记录冲突/过载审计，方便事后复核是否漏判真卡死。
+	if p.Reason == "overload_defer_restart" || p.Reason == "evidence_conflict" {
+		key := s.Manager.Scope + ":" + s.Incident + ":" + p.Reason
+		if c.lastGuarded != key {
+			outcome := "deferred_overload"
+			if p.Reason == "evidence_conflict" {
+				outcome = "escalated_conflict"
+			}
+			if tx, err := st.db.Begin(); err == nil {
+				if auditHang(tx, s.Now, p, outcome) == nil && tx.Commit() == nil {
+					c.lastGuarded = key
+				} else {
+					_ = tx.Rollback()
+				}
+			}
+		}
+		return p, nil
 	}
 	if p.Reason != "config_unverified" {
 		return p, nil

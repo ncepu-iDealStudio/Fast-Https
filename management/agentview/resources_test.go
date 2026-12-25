@@ -33,3 +33,17 @@ func TestIndependentResourceAge(t *testing.T) {
 		t.Fatalf("independent clocks %+v", m)
 	}
 }
+
+func TestOverloadViewFreshAndStale(t *testing.T) {
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339Nano)
+	raw := fmt.Sprintf(`{"schema_version":"1","sampled_at":%q,"interval_ms":1000,"collection":"ok","server":{"pid":1,"state":"running","started_at":"start"},"requests":{"total":10},"overload":{"state":"sustained","reason":"sustained_resource_and_quality_degradation","disk_low":true,"disk_role":"logs+state"}}`, stamp)
+	fresh := decodeMetrics([]byte(raw), Metrics{}, now.Add(500*time.Millisecond))
+	if fresh.Overload == nil || fresh.Overload.State != "sustained" || !fresh.Overload.DiskLow {
+		t.Fatalf("expected overload in fresh metrics: %+v", fresh)
+	}
+	stale := decodeMetrics([]byte(raw), Metrics{}, now.Add(4*time.Second))
+	if stale.MonitorStatus != "stale" || stale.Overload != nil {
+		t.Fatalf("stale metrics should hide overload: %+v", stale)
+	}
+}

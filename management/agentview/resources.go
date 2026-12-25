@@ -3,10 +3,25 @@ package agentview
 import "time"
 
 type Resources struct {
-	System *SystemMetrics `json:"system,omitempty"`
-	LastGo string         `json:"go_last_success_at,omitempty"`
-	Go     *GoMetrics     `json:"go_runtime,omitempty"`
-	GC     *GCWindow      `json:"gc_window,omitempty"`
+	System   *SystemMetrics   `json:"system,omitempty"`
+	LastGo   string           `json:"go_last_success_at,omitempty"`
+	Go       *GoMetrics       `json:"go_runtime,omitempty"`
+	GC       *GCWindow        `json:"gc_window,omitempty"`
+	Overload *OverloadMetrics `json:"overload,omitempty"`
+}
+
+type OverloadMetrics struct {
+	State          string   `json:"state,omitempty"`
+	IncidentID     string   `json:"incident_id,omitempty"`
+	ConfirmWindows int      `json:"confirm_windows,omitempty"`
+	PressureStreak int      `json:"pressure_streak,omitempty"`
+	WindowSeconds  float64  `json:"window_seconds,omitempty"`
+	MakingProgress *bool    `json:"making_progress,omitempty"`
+	MemoryGrowth   bool     `json:"memory_growth,omitempty"`
+	DiskLow        bool     `json:"disk_low,omitempty"`
+	DiskRole       string   `json:"disk_role,omitempty"`
+	DiskDropBPS    *float64 `json:"disk_drop_bytes_per_second,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
 }
 type SystemMetrics struct {
 	SampledAt string    `json:"sampled_at"`

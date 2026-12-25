@@ -63,6 +63,7 @@ type Latest struct {
 	Go            *GoSample        `json:"go_runtime,omitempty"`
 	LastGo        string           `json:"go_last_success_at,omitempty"`
 	GC            *GCWindow        `json:"gc_window,omitempty"`
+	Overload      *OverloadStatus  `json:"overload,omitempty"`
 	Evidence      *Evidence        `json:"evidence,omitempty"`
 	SchemaVersion string           `json:"schema_version"`
 	SampledAt     time.Time        `json:"sampled_at"`

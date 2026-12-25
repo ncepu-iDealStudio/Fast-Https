@@ -54,6 +54,14 @@ func classify(monitorType string) string {
 		return "certificate_expiring"
 	case "certificate_read_error":
 		return "certificate_read_error"
+	case "high_load":
+		return "overload_sustained"
+	case "high_load_recovered", "disk_low_recovered":
+		return "recovered"
+	case "disk_low":
+		return "disk_low"
+	case "memory_growth":
+		return "memory_growth"
 	default:
 		return "unknown"
 	}
@@ -69,6 +77,11 @@ func ruleSummary(class string) string {
 		"collect_error":          "采集失败类别发生变化。",
 		"certificate_expiring":   "证书剩余天数低于阈值。",
 		"certificate_read_error": "证书文件无法读取。",
+		"overload_sustained":     "资源压力与业务质量连续多个窗口同时恶化。",
+		"overload_suspected":     "双通道超时但存在过载证据，已暂缓重启。",
+		"hang_uncertain":         "双通道超时但系统资源证据冲突或不足，需人工核查。",
+		"disk_low":               "日志或状态目录所在磁盘可用空间不足。",
+		"memory_growth":          "跨越多次 GC 后进程驻留内存与堆占用持续增长。",
 		"recovered":              "采集已恢复。",
 		"unknown":                "事件类型没有对应的规则。",
 	}
@@ -97,6 +110,12 @@ func impactText(class string) string {
 		return "部分请求返回 5xx"
 	case "certificate_expiring":
 		return "证书到期后 TLS 握手会失败"
+	case "overload_sustained", "overload_suspected":
+		return "请求延迟或错误率升高，暂缓自动重启并建议限流或扩容"
+	case "disk_low":
+		return "磁盘写满可能导致日志和状态库写入失败，不自动删除文件"
+	case "memory_growth":
+		return "长期增长可能引发内存压力或 OOM，需排查缓存或泄漏"
 	default:
 		return "需要人工查看，本阶段不自动修改配置"
 	}

@@ -349,16 +349,20 @@ func (e *Engine) resetStuck() {
 
 // fire 组装一条事件。useCooldown 为真时，同一条规则在冷却期内不重复写。
 func (e *Engine) fire(obs Observation, rule, severity, message string, summary *EventSummary, useCooldown bool) (Event, bool) {
+	incident := e.incidentID
+	if rule != EventUnreachable && rule != EventRecovered && rule != EventCollectError {
+		incident = eventID(Event{Type: rule, Message: obs.At.UTC().Format(time.RFC3339Nano)})
+	}
+	return e.fireWithIncident(obs, rule, severity, message, summary, incident, useCooldown)
+}
+
+func (e *Engine) fireWithIncident(obs Observation, rule, severity, message string, summary *EventSummary, incident string, useCooldown bool) (Event, bool) {
 	if useCooldown && e.cooldown > 0 {
 		if last, ok := e.lastFired[rule]; ok && obs.At.Sub(last) < e.cooldown {
 			return Event{}, false
 		}
 	}
 	e.lastFired[rule] = obs.At
-	incident := e.incidentID
-	if rule != EventUnreachable && rule != EventRecovered && rule != EventCollectError {
-		incident = eventID(Event{Type: rule, Message: obs.At.UTC().Format(time.RFC3339Nano)})
-	}
 	return Event{
 		IncidentID: incident,
 		Time:       obs.At.Format(TimeFormat),

@@ -26,8 +26,8 @@ func (s *Store) claimAlert(ctx context.Context, target string, now time.Time) (a
    AND NOT EXISTS (SELECT 1 FROM agent_alert b WHERE b.target=?2 AND b.incident=a.incident
      AND b.id<a.id AND b.status IN ('pending','retry'))
    ORDER BY a.id LIMIT 1
- ) RETURNING id,incident,phase,kind,task_id,event_ms,attempts`, now.UnixMilli(), target).
-		Scan(&a.id, &a.incident, &a.phase, &a.kind, &a.task, &a.eventMS, &a.attempts)
+ ) RETURNING id,incident,phase,kind,task_id,event_ms,attempts,IFNULL(detail,'')`, now.UnixMilli(), target).
+		Scan(&a.id, &a.incident, &a.phase, &a.kind, &a.task, &a.eventMS, &a.attempts, &a.detail)
 	return a, err
 }
 
@@ -72,8 +72,8 @@ func (s *Store) finishAlert(a alert, sink *alertSink, now time.Time, status, rea
 
 func (s *Store) deliverAlert(ctx context.Context, sink *alertSink, now time.Time) error {
 	var stale alert
-	err := s.db.QueryRowContext(ctx, `SELECT id,incident,phase,task_id,attempts FROM agent_alert WHERE target=? AND status='sending' AND (started_ms<=? OR started_ms>?) LIMIT 1`,
-		sink.target, now.Add(-30*time.Second).UnixMilli(), now.Add(time.Minute).UnixMilli()).Scan(&stale.id, &stale.incident, &stale.phase, &stale.task, &stale.attempts)
+	err := s.db.QueryRowContext(ctx, `SELECT id,incident,phase,task_id,attempts,IFNULL(detail,'') FROM agent_alert WHERE target=? AND status='sending' AND (started_ms<=? OR started_ms>?) LIMIT 1`,
+		sink.target, now.Add(-30*time.Second).UnixMilli(), now.Add(time.Minute).UnixMilli()).Scan(&stale.id, &stale.incident, &stale.phase, &stale.task, &stale.attempts, &stale.detail)
 	if err == nil {
 		return s.finishAlert(stale, sink, now, "unknown", "interrupted")
 	}

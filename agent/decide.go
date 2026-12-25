@@ -55,7 +55,7 @@ func diagnosePendingStore(ctx context.Context, st *Store, now time.Time, narrato
 		if err := ctx.Err(); err != nil {
 			return n, err
 		}
-		if task.kind == "recovered" {
+		if task.kind == "recovered" || task.kind == "high_load_recovered" || task.kind == "disk_low_recovered" {
 			if err := st.closeRecovered(task, now); err != nil {
 				return n, err
 			}
@@ -117,14 +117,21 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	targetType := "unreachable"
+	switch task.kind {
+	case "high_load_recovered":
+		targetType = "high_load"
+	case "disk_low_recovered":
+		targetType = "disk_low"
+	}
 	rows, err := tx.Query(`
  SELECT t.task_id FROM agent_task t JOIN agent_event e ON e.event_id=t.event_id
- WHERE e.monitor_type='unreachable'
+ WHERE e.monitor_type=?4
  AND ((?1<>'' AND e.incident_id=?1) OR
       (?1='' AND IFNULL(e.incident_id,'')='' AND ?2<>'' AND e.snapshot_started_at=?2
        AND (IFNULL(e.event_time,'')='' OR e.event_time<=?3)))
  AND (t.status IN ('PENDING','ESCALATED','WAITING_HUMAN')
- OR (?1<>'' AND t.status='COMPLETED' AND EXISTS(SELECT 1 FROM agent_diagnosis d WHERE d.task_id=t.task_id AND d.classification='planned_stop'))) LIMIT 2`, task.incidentID, task.startedAt, task.eventTime)
+ OR (?1<>'' AND t.status='COMPLETED' AND EXISTS(SELECT 1 FROM agent_diagnosis d WHERE d.task_id=t.task_id AND d.classification='planned_stop'))) LIMIT 2`, task.incidentID, task.startedAt, task.eventTime, targetType)
 	if err != nil {
 		return err
 	}

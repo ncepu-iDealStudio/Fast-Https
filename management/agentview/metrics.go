@@ -183,6 +183,9 @@ func decodeMetrics(raw []byte, out Metrics, now time.Time) Metrics {
 	}
 	out.MonitorStatus = "fresh"
 	out.Collection = s.Collection
+	if s.Overload != nil && (s.Overload.State != "" && s.Overload.State != "normal" || s.Overload.MemoryGrowth || s.Overload.DiskLow) {
+		out.Overload = s.Overload
+	}
 	if s.Collection == "ok" {
 		if s.Server.PID <= 0 || s.Server.StartedAt == "" || s.Server.State == "" || s.Requests == nil || s.Requests.Total == nil {
 			out.Collection = "invalid_sample"

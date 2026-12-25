@@ -33,8 +33,13 @@ const (
 	EventFiveXXRatio  = "5xx_ratio"
 	EventPortProbe    = "port_probe"
 	EventStuck        = "stuck_suspected"
-	EventCertExpiring = "certificate_expiring"
-	EventCertRead     = "certificate_read_error"
+	EventCertExpiring      = "certificate_expiring"
+	EventCertRead          = "certificate_read_error"
+	EventHighLoad          = "high_load"
+	EventHighLoadRecovered = "high_load_recovered"
+	EventDiskLow           = "disk_low"
+	EventDiskLowRecovered  = "disk_low_recovered"
+	EventMemoryGrowth      = "memory_growth"
 )
 
 // 状态文件里的 status 取值。stale 由读侧按时间差推导，Monitor 不写。

@@ -44,6 +44,19 @@ func printResources(w io.Writer, r agentview.Resources) {
 	} else if r.LastGo != "" {
 		fmt.Fprintf(w, "Go runtime: unknown (last success %s)\n", r.LastGo)
 	}
+	if ov := r.Overload; ov != nil {
+		fmt.Fprintf(w, "overload: %s", ov.State)
+		if ov.Reason != "" {
+			fmt.Fprintf(w, " (%s)", ov.Reason)
+		}
+		if ov.MemoryGrowth {
+			fmt.Fprint(w, "  memory_growth=true")
+		}
+		if ov.DiskLow {
+			fmt.Fprintf(w, "  disk_low=%s", ov.DiskRole)
+		}
+		fmt.Fprintln(w)
+	}
 }
 
 func newMetricsHistoryCmd() *cobra.Command {

@@ -19,7 +19,8 @@ func policyOf(classification string, steps []string) string {
 		}
 	}
 	switch classification {
-	case "http_5xx_spike", "port_unreachable", "stuck_suspected", "certificate_expiring":
+	case "http_5xx_spike", "port_unreachable", "stuck_suspected", "certificate_expiring",
+		"overload_sustained", "overload_suspected", "hang_uncertain", "disk_low", "memory_growth":
 		return policyApproval
 	case "service_restarted", "planned_stop", "collection_warning":
 		return policyAllow

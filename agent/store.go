@@ -70,7 +70,7 @@ func OpenStore(dir string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) migrate() error {
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12}
 	// 已是最新版本时只读快速返回，避免无谓争抢写锁。
 	var current int
 	if err := s.db.QueryRow(`SELECT version FROM agent_schema WHERE id = 1`).Scan(&current); err == nil && current >= len(steps) {
@@ -450,7 +450,7 @@ VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?,?)`,
 	if err := appendAudit(tx, at, "t_"+id, "event", map[string]any{"monitor_type": ev.Type, "severity": ev.Severity, "incident_id": ev.IncidentID, "status": "PENDING"}); err != nil {
 		return false, err
 	}
-	if n > 0 && (s.alertTarget != "" || ev.Type == "recovered") {
+	if n > 0 && (s.alertTarget != "" || ev.Type == "recovered" || ev.Type == "high_load_recovered" || ev.Type == "disk_low_recovered") {
 		if err := queueAlert(tx, s.alertTarget, ev, id, now); err != nil {
 			return false, err
 		}
