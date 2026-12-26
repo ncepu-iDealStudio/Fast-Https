@@ -53,6 +53,38 @@ func TestFormatFieldValueNumbers(t *testing.T) {
 	if got := formatFieldValue([]any{"a", "b"}, "list"); got != "a\nb" {
 		t.Fatalf("list 格式化错误：%q", got)
 	}
+	if got := formatFieldValue([]any{"./conf.d", "./sites"}, "pathlist"); got != "./conf.d\n./sites" {
+		t.Fatalf("pathlist 格式化错误：%q", got)
+	}
+	pl := fieldSpec{typ: "pathlist"}
+	if v, err := parseFieldValue(pl, "./conf.d\n./sites"); err != nil {
+		t.Fatal(err)
+	} else if items := v.([]string); len(items) != 2 || items[1] != "./sites" {
+		t.Fatalf("pathlist 解析错误：%#v", v)
+	}
+}
+
+func TestPruneEmptyWAF(t *testing.T) {
+	root := map[string]any{
+		"waf": map[string]any{
+			"mode":            "",
+			"block_threshold": json.Number("0"),
+			"log_threshold":   json.Number("0"),
+			"detectors":       []string{},
+		},
+	}
+	pruneEmptyWAF(root)
+	if _, ok := root["waf"]; ok {
+		t.Fatalf("全空 waf 段应被裁剪：%v", root)
+	}
+
+	root2 := map[string]any{
+		"waf": map[string]any{"mode": "monitor"},
+	}
+	pruneEmptyWAF(root2)
+	if _, ok := root2["waf"]; !ok {
+		t.Fatal("已配置 mode 的 waf 段不应被裁剪")
+	}
 }
 
 func TestLookupAndSetPath(t *testing.T) {

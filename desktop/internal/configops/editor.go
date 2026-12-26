@@ -159,6 +159,7 @@ func SaveConfigForm(dir string, values map[string]string) (string, error) {
 	changed := 0
 	tlsSubmitted := false
 	proxySubmitted := false
+	wafSubmitted := false
 	for _, s := range configSpecs {
 		text, ok := values[s.path]
 		if !ok {
@@ -176,6 +177,9 @@ func SaveConfigForm(dir string, values map[string]string) (string, error) {
 		if strings.HasPrefix(s.path, "proxy.") {
 			proxySubmitted = true
 		}
+		if strings.HasPrefix(s.path, "waf.") {
+			wafSubmitted = true
+		}
 	}
 	if changed == 0 {
 		return "", fmt.Errorf("没有需要保存的改动")
@@ -185,6 +189,9 @@ func SaveConfigForm(dir string, values map[string]string) (string, error) {
 	}
 	if proxySubmitted {
 		pruneEmptyProxy(root)
+	}
+	if wafSubmitted {
+		pruneEmptyWAF(root)
 	}
 
 	cand, err := buildCandidate(paths, root)
@@ -210,6 +217,41 @@ func SaveConfigForm(dir string, values map[string]string) (string, error) {
 		msg += "（" + strings.Join(extra, "，") + "）"
 	}
 	return msg + view.WriteNote(), nil
+}
+
+// pruneEmptyWAF 在 waf 段全部为默认/空值且不含自定义排除/倍率时删掉 waf 段，
+// 防止写入空的 "waf": {"mode": ""} 意外触发全 13 类检测器 enforce 模式。
+func pruneEmptyWAF(root map[string]any) {
+	wafMap, ok := root["waf"].(map[string]any)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(cli.Str(wafMap, "mode")) != "" {
+		return
+	}
+	if isNonZeroNumber(wafMap["block_threshold"]) || isNonZeroNumber(wafMap["log_threshold"]) {
+		return
+	}
+	if len(cli.AsSlice(wafMap["detectors"])) > 0 || len(cli.AsSlice(wafMap["exclusions"])) > 0 {
+		return
+	}
+	if mult, ok := wafMap["multipliers"].(map[string]any); ok && len(mult) > 0 {
+		return
+	}
+	delete(root, "waf")
+}
+
+func isNonZeroNumber(v any) bool {
+	switch n := v.(type) {
+	case float64:
+		return n != 0
+	case int:
+		return n != 0
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f != 0
+	}
+	return false
 }
 
 // pruneEmptyTLS 在两项都留空时删掉 tls.default_certificate（tls 段空了
@@ -316,10 +358,14 @@ func buildCandidate(paths model.RuntimePaths, root map[string]any) (string, erro
 	if http, ok := root["http"].(map[string]any); ok {
 		for _, x := range cli.AsSlice(http["include"]) {
 			s, _ := x.(string)
-			if strings.TrimSpace(s) == "" {
+			trimmed := strings.TrimSpace(s)
+			if trimmed == "" {
 				continue
 			}
-			if filepath.IsAbs(strings.TrimSpace(s)) {
+			clean := filepath.Clean(trimmed)
+			// 候选树统一把所有 include 站点文件拷入 cand/conf.d/，
+			// 因此绝对路径或非 conf.d 的相对路径（如 sites / ./sites.d）都必须改写为 ["conf.d"]。
+			if filepath.IsAbs(trimmed) || clean != "conf.d" {
 				needRewrite = true
 			}
 			includes = append(includes, s)
@@ -414,7 +460,7 @@ func setPath(root map[string]any, path string, v any) {
 }
 
 func formatFieldValue(v any, typ string) string {
-	if typ == "list" || typ == "multiselect" {
+	if typ == "list" || typ == "multiselect" || typ == "pathlist" {
 		if arr, ok := v.([]any); ok {
 			items := make([]string, 0, len(arr))
 			for _, x := range arr {
@@ -474,6 +520,15 @@ func parseFieldValue(s fieldSpec, raw string) (any, error) {
 			return nil, fmt.Errorf("不是合法数字：%q", raw)
 		}
 		return json.Number(strconv.FormatFloat(n, 'f', -1, 64)), nil
+	case "pathlist":
+		parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\r' })
+		items := make([]string, 0, len(parts))
+		for _, x := range parts {
+			if x = strings.TrimSpace(x); x != "" {
+				items = append(items, x)
+			}
+		}
+		return items, nil
 	case "list", "multiselect":
 		parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\r' || r == ',' })
 		items := make([]string, 0, len(parts))
