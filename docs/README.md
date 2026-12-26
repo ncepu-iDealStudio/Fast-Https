@@ -3,8 +3,8 @@
 ```
 docs/
   README.md          ← 本文件
-  feature/           产品功能（按编号排列，只放已实现的能力）+ CLI / Monitor 的扫描报告、开发规范与改造计划
-  cli/               管理命令契约：command-spec.md（命令、字段、错误码、退出码）、cli-json-shapes.md（逐命令 data 形状）、examples.md（只收实际跑过的输出）、S14-delivery-summary.md
+  feature/           产品功能（按编号排列，只放已实现的能力）+ CLI / Monitor 的开发规范与改造计划
+  cli/               管理命令契约：command-spec.md（命令、字段、错误码、退出码）、cli-json-shapes.md（逐命令 data 形状）、examples.md（只收实际跑过的输出）
   develop/           开发文档（环境/测试/规范/配置/调试/发布 + plans 未实施方案 + archive 已归档方案）
   help/              帮助文档（构建与安装/目录布局/常见问题/开发问题日志）
   test/              测试专项（覆盖率评估/边界用例集/压测计划/发行版实机验证）

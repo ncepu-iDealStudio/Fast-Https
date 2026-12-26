@@ -36,13 +36,12 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [ai-agent-execution-plan.md](archive/ai-agent-execution-plan.md) | AI Agent 第一阶段执行计划 A1–A6（已实施；依据 [源码扫描报告](../feature/fast-https-AI-Agent源码扫描报告.md)，现行功能见 [22-ai-agent.md](../feature/22-ai-agent.md)） |
+| [ai-agent-execution-plan.md](archive/ai-agent-execution-plan.md) | AI Agent 第一阶段执行计划 A1–A6（已实施；现行功能见 [22-ai-agent.md](../feature/22-ai-agent.md)） |
 | [ai-agent-server-gap-plan.md](archive/ai-agent-server-gap-plan.md) | 为 Agent 补齐 Server / Monitor / 管理核心 C1–C7（已实施：只读字段、热路径计数、上游摘除与 CLI 证书续期通道） |
 | [security-and-bugfix-plan.md](archive/security-and-bugfix-plan.md) | 全量安全漏洞与程序缺陷修复计划 S-01 ~ S-30（主体随 `1635e72`、`ce14248` 落地；2026-12-23 复核后的未闭环子项见 [plans/security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md)） |
 | [performance-slimming-plan.md](archive/performance-slimming-plan.md) | 精简与性能优化计划（依赖/死代码精简、P0 稳定性、上游连接池已落地；brotli 改为保留并接入协商；遗留项见 [plans/performance-followup.md](plans/performance-followup.md)） |
 | [edge-case-hardening-plan.md](archive/edge-case-hardening-plan.md) | 边界加固的**功能需求**：符号链接策略、未知 SNI 兜底、XFF 与 hop-by-hop、压缩协商、Windows 保留名、reload 原子性与在途请求、拒绝日志字段、431/413、空 body 连接复用（R-01 ~ R-13 全部实现） |
 | [desktop-console-wails3-plan.md](archive/desktop-console-wails3-plan.md) | 桌面管理端：Wails v3 单窗口 + 后台托盘，NSIS 与 Linux desktop deb 打包（功能已发布；剩余 Linux/托盘实机验证） |
-| [agent-refactor-plan.md](archive/agent-refactor-plan.md) | 原常驻智能体方案（已撤回，不再作为现行方案；已实现的控制面见 [product-design-latest.md](../product-design-latest.md) 第 8 节） |
 | [v1.5.0-plan.md](archive/v1.5.0-plan.md) | 1.5.0 数据面功能收口：ACME、`site` 命令组、安全加固、测试与性能（1.5.0 已发布，全阶段随版本落地） |
 | [fhs-layout-plan.md](archive/fhs-layout-plan.md) | 运行期目录改成 FHS 分离布局（阶段 0、1 已实施并随包发布；升级迁移实测与专用用户/sandbox 阶段未启动） |
 | [architecture-convergence-plan.md](archive/architecture-convergence-plan.md) | 架构收敛计划（阶段 0-4 已完成，4b 快照化已做，阶段 5 按需） |
@@ -57,7 +56,7 @@
 - [about.md](../about.md) — 启动与运行逻辑（含流程图）
 - [nginx-core-gap.md](../nginx-core-gap.md) — 与 Nginx 核心功能对比
 - [product-design-latest.md](../product-design-latest.md) — 当前产品设计（只记录已经实现的行为）
-- [fast-https AI agent功能设计与开发规范.md](../fast-https%20AI%20agent功能设计与开发规范.md) — AI Agent 总体设计；落地前先看扫描报告与执行计划
+- [fast-https AI agent功能设计与开发规范.md](../fast-https%20AI%20agent功能设计与开发规范.md) — AI Agent 总体设计与技术规范
 
 ## 约定速览
 
