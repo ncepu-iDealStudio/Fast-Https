@@ -31,7 +31,6 @@ type Options struct {
 	LocationType   string
 	TLS            bool
 	Force          bool
-	Yes            bool
 	Merged         bool
 	NonInteractive bool
 	// Changed 报告某个 flag 是否被显式传入。同名站点按"更新"处理时，
@@ -51,7 +50,7 @@ func NewSiteCmd() *cobra.Command {
 		Use:   "site",
 		Short: cli.T("管理 http.include 目录下的站点文件", "manage site files under http.include"),
 		Long: cli.T(
-			"新增、更新、删除、启用、停用用 site add/update/delete/enable/disable，它们走配置事务（校验、恢复点、reload、可回滚）。site add 不带 --domain 且标准输入是终端时进向导。",
+			"新增、更新、删除、启用、停用用 site add/update/delete/enable/disable，它们走配置事务（校验、临时备份、reload、可回滚）。site add 不带 --domain 且标准输入是终端时进向导。",
 			"Use site add/update/delete/enable/disable for adding, updating, deleting, enabling and disabling; they go through the config transaction (validation, restore point, reload, rollback). site add enters a wizard when --domain is omitted on a terminal."),
 		SilenceUsage: true,
 		RunE:         func(cmd *cobra.Command, args []string) error { return cmd.Help() },
@@ -85,7 +84,7 @@ func NewSiteCmd() *cobra.Command {
 	}
 	showCmd.Flags().Bool("merged", false, cli.T("打印合并后每个字段都生效的 server 块", "print the merged server block with every effective field"))
 
-	root.AddCommand(listCmd, showCmd)
+	root.AddCommand(listCmd, showCmd, newLocationCmd())
 	addSiteWriteCommands(root)
 	return root
 }
@@ -125,9 +124,6 @@ func OptionsFrom(cmd *cobra.Command, args []string) Options {
 	if v, err := flags.GetBool("force"); err == nil {
 		opts.Force = v
 	}
-	if v, err := flags.GetBool("yes"); err == nil {
-		opts.Yes = v
-	}
 	if v, err := flags.GetBool("merged"); err == nil {
 		opts.Merged = v
 	}
@@ -152,78 +148,16 @@ func Dirs(opts Options) ([]string, error) {
 	return dirs, nil
 }
 
-// applySiteLocation 只改 URL 为 "/" 的那个 location（没有就补一个），
-// 用户手写的其它 location 原样保留。
-func applySiteLocation(in *config.SiteInput, opts Options, changed func(string) bool) error {
-	typeChanged := changed("type")
-	rootChanged := changed("root")
-	proxyChanged := changed("proxy-pass")
-	if !typeChanged && !rootChanged && !proxyChanged {
-		return nil
-	}
-
-	kind := strings.TrimSpace(opts.LocationType)
-	if typeChanged && kind != "local" && kind != "proxy" {
-		return fmt.Errorf("location 类型只支持 local 或 proxy：%q", kind)
-	}
-
-	loc := primaryLocation(in)
-	if loc == nil {
-		in.Locations = append(in.Locations, config.SiteLocation{URL: "/"})
-		loc = &in.Locations[len(in.Locations)-1]
-	}
-	if !typeChanged {
-		kind = strings.TrimSpace(loc.Type)
-		if kind == "" {
-			kind = "local"
-		}
-	}
-
-	switch kind {
-	case "proxy":
-		upstream := strings.TrimSpace(opts.ProxyPass)
-		if !proxyChanged {
-			upstream = loc.ProxyPass
-		}
-		if upstream == "" {
-			return errors.New("反代站点需要 --proxy-pass，例如 http://127.0.0.1:8080")
-		}
-		loc.Type = "proxy"
-		loc.ProxyPass = upstream
-		loc.Root = ""
-		loc.Index = nil
-	default:
-		loc.Type = "local"
-		loc.ProxyPass = ""
-		if rootChanged || strings.TrimSpace(loc.Root) == "" {
-			root := strings.TrimSpace(opts.Root)
-			if root == "" {
-				root = "./httpdoc/root"
-			}
-			loc.Root = root
-		}
-		if len(loc.Index) == 0 {
-			loc.Index = []string{"index.html", "index.htm"}
-		}
-	}
-	return nil
-}
-
-func primaryLocation(in *config.SiteInput) *config.SiteLocation {
-	for i := range in.Locations {
-		if url := strings.TrimSpace(in.Locations[i].URL); url == "/" || url == "" {
-			return &in.Locations[i]
-		}
-	}
-	return nil
-}
-
 // fillSiteCerts 在监听带 ssl 时补默认证书路径，与 init 的规则保持一致。
 func fillSiteCerts(in *config.SiteInput) {
 	if !listensHaveSSL(in.Listens) {
 		return
 	}
-	name := strings.TrimSpace(in.ServerName)
+	fields := strings.Fields(in.ServerName)
+	if len(fields) == 0 {
+		return
+	}
+	name := fields[0]
 	if in.SSLCertificate == "" {
 		in.SSLCertificate = filepath.Join(config.CERT_DIR, name+".pem")
 	}
@@ -370,11 +304,15 @@ func buildSiteInput(opts Options, in config.SiteInput) (config.SiteInput, error)
 	}
 
 	if tls {
+		primary := in.ServerName
+		if fields := strings.Fields(in.ServerName); len(fields) > 0 {
+			primary = fields[0]
+		}
 		if in.SSLCertificate == "" {
-			in.SSLCertificate = filepath.Join(config.CERT_DIR, in.ServerName+".pem")
+			in.SSLCertificate = filepath.Join(config.CERT_DIR, primary+".pem")
 		}
 		if in.SSLCertificateKey == "" {
-			in.SSLCertificateKey = filepath.Join(config.CERT_DIR, in.ServerName+"-key.pem")
+			in.SSLCertificateKey = filepath.Join(config.CERT_DIR, primary+"-key.pem")
 		}
 	}
 

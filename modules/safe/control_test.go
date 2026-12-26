@@ -146,6 +146,25 @@ func TestControlSetGlobalRateLimitRejectsInvalid(t *testing.T) {
 	if err := SetGlobalRateLimit(1, -1); err == nil {
 		t.Error("negative burst should fail")
 	}
+	if err := SetGlobalRateLimit(1, 0); err == nil {
+		t.Error("burst=0 should fail to avoid total traffic lockout")
+	}
+}
+
+func TestControlRemoveRuntimeRangeDoesNotResurrectOnReload(t *testing.T) {
+	resetOverlay(t)
+	blacklistInit()
+
+	if err := AddBlacklist("203.0.113.1-203.0.113.5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveBlacklist("203.0.113.3"); err != nil {
+		t.Fatal(err)
+	}
+	blacklistInit()
+	if g_list.Contains("203.0.113.1") || g_list.Contains("203.0.113.3") {
+		t.Fatal("removed runtime IP range resurrected after reload")
+	}
 }
 
 // 拒绝连接的 nop 实现：只提供地址
@@ -218,5 +237,27 @@ func TestSnapshotReflectsState(t *testing.T) {
 	}
 	if Snapshot().BlacklistRejected-beforeBanned != 1 {
 		t.Error("blacklist rejected counter should increment")
+	}
+}
+
+func TestHighRateLimitAndIPv6RemoteIP(t *testing.T) {
+	resetOverlay(t)
+	limitInit()
+
+	if st := GetGlobalRateLimit(); st.Rate != 0 {
+		t.Fatalf("unlimited rate state = %d, want 0", st.Rate)
+	}
+	if err := SetGlobalRateLimit(2500, 10); err != nil {
+		t.Fatal(err)
+	}
+	if st := GetGlobalRateLimit(); st.Rate != 2500 {
+		t.Fatalf("high rps state = %d, want 2500", st.Rate)
+	}
+
+	ev := &core.Event{Conn: &controlNopConn{
+		remote: &net.TCPAddr{IP: net.ParseIP("::1"), Port: 8080},
+	}}
+	if got := RemoteIP(ev); got != "::1" {
+		t.Fatalf("RemoteIP(IPv6) = %q, want \"::1\"", got)
 	}
 }

@@ -31,14 +31,14 @@
 }
 ```
 
-全局标志：`--json`（机器输出）、`--timeout`、修改类命令的 `--request-id`；破坏性写操作需 `--yes`（`--confirm` 同义），`--dry-run` 不写生产状态。
+全局标志：`--json`（机器输出）、`--timeout`、修改类命令的 `--request-id`；破坏性写操作在脚本/非终端中需 `--yes`，在终端里会先提示并读取 `y/N`，`--dry-run` 不写生产状态、也不要求确认。`--yes` 是唯一确认标志；终端里选择取消时返回 `CANCELLED`（退出码 1）。
 
 ## 退出码（管理类命令）
 
 | 码 | 典型 `error.code` | 含义 |
 |---:|---|---|
 | 0 | — | 成功 |
-| 1 | `INTERNAL` 等 | 未分类内部错误 |
+| 1 | `INTERNAL`、`CANCELLED` 等 | 未分类内部错误 / 用户在确认提示中取消 |
 | 2 | `USAGE` | 参数或用法错误 |
 | 3 | `PERMISSION_DENIED` | 权限不足 |
 | 4 | `SERVICE_UNREACHABLE` | 服务未运行或端点不可达 |
@@ -61,6 +61,8 @@
 | `runtime status` | `runtime.status` | 已实现（需本机 `/runtime`） |
 | `runtime stats` | `runtime.stats` | 已实现；`--since`/`--domain` → `NOT_SUPPORTED` |
 | `config show` | `config.show` | 已实现 |
+| `config tls` / `config tls show` | `config.tls` | 已实现（只重写 tls 段） |
+| `config proxy` / `config proxy show` | `config.proxy` | 已实现（只重写 proxy 段） |
 | `config validate` | `config.validate` | 已实现 |
 | `config diff` | `config.diff` | 已实现 |
 | `config apply` | `config.apply` | 已实现（事务 + operation） |
@@ -77,10 +79,15 @@
 |---|---|---|
 | `site list` … `site disable` | `site.*` | 已实现（写操作走事务） |
 | `cert list` / `cert check` | `cert.list` / `cert.check` | 已实现 |
-| `cert renew` | — | **未实现** |
+| `cert renew` | `cert.renew` | 已实现。本机 `127.0.0.1:9089`，令牌文件 `renew.token`，必须 `--yes` |
 | `logs access` / `logs query` | `logs.*` | 按规范范围实现情况见 usage §10 |
 | `monitor status` | `monitor.status` | 已实现（只读文件；无 Monitor 时为 `not_installed`） |
 | `monitor events` | `monitor.events` | 已实现 |
+| `upstream drain` / `upstream undrain` | `upstream.drain` / `upstream.undrain` | 已实现（需 `--yes`，写摘除名单与 operation） |
+| `agent status` / `agent metrics` / `agent metrics history` | `agent.status` / `agent.metrics` / `agent.metrics.history` | 已实现（只读 `agent.db` 与 `metrics.db`） |
+| `agent tasks` / `agent task get` / `agent approvals` | `agent.tasks` / `agent.task.get` / `agent.approvals` | 已实现（只读任务与待审批计划） |
+| `agent approve` / `agent reconcile` / `agent reject` | `agent.approve` / `agent.reconcile` / `agent.reject` | 已实现（需 `--yes`，审批执行/核对/拒绝上游摘除或恢复） |
+| `agent audit` / `agent escalations` / `agent resolve` | `agent.audit` / `agent.escalations` / `agent.resolve` | 已实现（审计查询、待人工处理清单与人工结案） |
 
 ## 环境与路径
 
@@ -88,14 +95,16 @@
 |---|---|
 | `FASTHTTPS_STATE_DIR` | 状态目录（锁、配置版本、operation） |
 | `FASTHTTPS_RUNTIME_URL` | 覆盖默认 `http://127.0.0.1:9088/runtime` |
+| `FASTHTTPS_RENEW_URL` | 覆盖默认 `http://127.0.0.1:9089/renew` |
 | `FASTHTTPS_MONITOR_DIR` | 覆盖 Monitor 状态目录（默认 `<log_root>/monitor`） |
+| `FASTHTTPS_AGENT_DIR` | 覆盖 AI Agent 状态目录（默认 `./state/agent`，包布局为 `/var/lib/fast-https/agent`） |
 | `FAST_HTTPS_LANG` / `--lang` | `en` / `zh` 帮助与部分文案 |
 
 包布局下状态目录为 `config.STATE_DIR`（`/var/lib/fast-https`）；归档布局为 `./state`。
 
 ## operation 与 `--request-id`
 
-适用：`service reload`、`config apply`、`config rollback`、`site add/update/delete/enable/disable`。
+适用：`service reload`、`config apply`、`config rollback`、`site add/update/delete/enable/disable`、`site location add/update/delete/set`、`upstream drain`、`upstream undrain`、`cert renew`。`cert renew` 的幂等记录写在 Server 进程里：同一个 `request_id` 不会向 CA 发第二次。
 
 - 相同 `request_id` + 相同参数：返回已有记录，不重复副作用。
 - 相同 `request_id` + 不同参数：退出码 10，`REQUEST_ID_CONFLICT`。

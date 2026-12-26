@@ -110,17 +110,6 @@ var normalTests = []requestTest{
 	// 	Body: "foobar",
 	// },
 	{
-		Row: "CONNECT www.google.com:443 HTTP/1.1\r\n\r\n",
-		Req: request.Request{
-			Method:   "CONNECT",
-			Path:     "www.google.com:443",
-			Protocol: "HTTP/1.1",
-			Headers:  map[string]string{},
-		},
-		Err:  RequestOk.Error(),
-		Body: "",
-	},
-	{
 		Row: "OPTIONS * HTTP/1.1\r\nServer: foo\r\n\r\n",
 		Req: request.Request{
 			Method:   "OPTIONS",
@@ -208,6 +197,11 @@ var errorTests = []requestTest{
 		Req: request.Request{},
 		Err: PathInvalid.Error(),
 	},
+	{
+		Row: "CONNECT www.google.com:443 HTTP/1.1\r\n\r\n",
+		Req: request.Request{},
+		Err: PathInvalid.Error(),
+	},
 }
 
 func TestParseHeaderError(t *testing.T) {
@@ -262,7 +256,7 @@ func TestParseHeaderCanonicalizesKeys(t *testing.T) {
 	err := req.ParseHeader([]byte("POST / HTTP/1.1\r\n" +
 		"host: example.com\r\n" +
 		"content-length: 5\r\n" +
-		"transfer-encoding: identity\r\n" +
+		"content-type: text/plain\r\n" +
 		"\r\nhello"))
 	if err != request.RequestOk {
 		t.Fatalf("ParseHeader() got %s, want RequestOk", err.Error())
@@ -273,8 +267,20 @@ func TestParseHeaderCanonicalizesKeys(t *testing.T) {
 	if req.GetContentLength() != "5" {
 		t.Errorf("GetContentLength() = %q, want %q", req.GetContentLength(), "5")
 	}
-	if req.GetTransferEncoding() != "identity" {
-		t.Errorf("GetTransferEncoding() = %q, want %q", req.GetTransferEncoding(), "identity")
+	if req.GetContentType() != "text/plain" {
+		t.Errorf("GetContentType() = %q, want %q", req.GetContentType(), "text/plain")
+	}
+
+	reqTE := request.RequestInit(false)
+	err = reqTE.ParseHeader([]byte("POST / HTTP/1.1\r\n" +
+		"host: example.com\r\n" +
+		"transfer-encoding: chunked\r\n" +
+		"\r\n0\r\n\r\n"))
+	if err != request.RequestOk {
+		t.Fatalf("ParseHeader(chunked) got %s, want RequestOk", err.Error())
+	}
+	if reqTE.GetTransferEncoding() != "chunked" {
+		t.Errorf("GetTransferEncoding() = %q, want %q", reqTE.GetTransferEncoding(), "chunked")
 	}
 }
 

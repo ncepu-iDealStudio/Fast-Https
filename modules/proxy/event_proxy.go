@@ -2,18 +2,22 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fast-https/config"
 	"fast-https/core"
+	"io"
 	"strconv"
 	"time"
 
 	"fast-https/infra/logging"
 	"fast-https/runtime/dynlog"
 	"fast-https/runtime/listener"
+	"fast-https/runtime/request"
 	"fast-https/runtime/response"
 	"net"
+	"net/textproto"
 	"strings"
 )
 
@@ -22,17 +26,26 @@ type Proxy struct {
 	ProxyConn      net.Conn
 	ProxyTlsConn   *tls.Conn
 	ProxyType      int
+	ProxySSL       config.ProxySSL
 	ProxyNeedCache bool
 	ProxyNeedClose bool
 	Write          func([]byte) (int, error)
 	Read           func([]byte) (int, error)
 	Close          func() error
 	ev             *core.Event
+	poolKey        string
 	// reused 标记连接来自空闲池：上游可能早已悄悄关闭，首次发送
 	// 失败时换新连接重试一次
 	reused bool
 	// closed 在 Close 后置位，防止已关闭连接被归还进池
 	closed bool
+	// respEmptyBody 标记刚读完的响应在协议上必然没有 body（HEAD / 204 / 304）。
+	// 只有这类响应可以在没读到连接关闭时就把连接归还进池。
+	respEmptyBody bool
+	// respReadEOF 标记上游响应无显式帧长度、靠关闭连接终止，连接不可复用。
+	respReadEOF bool
+	// readGotBytes 标记本次读上游是否已收到至少 1 字节响应数据，用于区分复用死连接可安全重试。
+	readGotBytes bool
 }
 
 // Register installs the reverse-proxy handlers for HTTP and HTTPS upstreams.
@@ -53,6 +66,9 @@ var (
 	ProxyErrorDialUpstream            = &ProxyError{msg: "proxy dial upstream server"}
 	ProxyErrorSendToUpstreamTimeout   = &ProxyError{msg: "proxy send to upstream server time out"}
 	ProxyErrorReadFromUpstreamTimeout = &ProxyError{msg: "proxy read from upstream server time out"}
+	// ProxyErrorUpstreamBodyTooLarge 表示上游既没给 Content-Length 也没给
+	// chunked，读到 EOF 时超过 max_body_size。按 502 回给客户端。
+	ProxyErrorUpstreamBodyTooLarge = &ProxyError{msg: "proxy upstream response body too large"}
 )
 
 type ProxyError struct {
@@ -65,10 +81,16 @@ func (m *ProxyError) Error() string {
 
 // dialUpstream 建立到上游的新连接并完成读写闭包装配。
 // addr 必须已带端口（normalizeUpstreamAddr 负责补默认端口）。
-func dialUpstream(addr string, proxyType int) (*Proxy, error) {
-	p := &Proxy{ProxyAddr: addr, ProxyType: proxyType}
+func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, error) {
+	p := &Proxy{
+		ProxyAddr: addr,
+		ProxyType: proxyType,
+		ProxySSL:  sslCfg,
+		poolKey:   upstreamPoolKey(addr, proxyType, sslCfg),
+	}
 
-	conn, err := net.Dial("tcp", p.ProxyAddr)
+	timeout := config.Current().Proxy.UpstreamTimeoutDuration()
+	conn, err := net.DialTimeout("tcp", p.ProxyAddr, timeout)
 	p.Read = p.read
 	p.Write = p.write
 	p.Close = p.close
@@ -76,13 +98,29 @@ func dialUpstream(addr string, proxyType int) (*Proxy, error) {
 
 	if err != nil {
 		logging.ConsoleLog.Debug().Msgf("proxy event: can't connect to upstream server %s", err.Error())
-		noteDialFail()
+		noteDialFail(addr)
 		return nil, ProxyErrorDialUpstream // no server
 	}
 	p.ProxyConn = conn
+	// 截止时间必须在 TLS 握手之前设置，防止恶意或慢速上游在握手阶段无限挂起。
+	p.ProxyConn.SetDeadline(time.Now().Add(timeout)) // proxy server time out
 
 	if p.ProxyType == config.PROXY_HTTPS {
-		tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+		tlsCfg, err := buildUpstreamTLSConfig(p.ProxyAddr, sslCfg)
+		if err != nil {
+			logging.ConsoleLog.Debug().Msgf("proxy event: invalid upstream tls config for %s: %s", p.ProxyAddr, err.Error())
+			_ = conn.Close()
+			noteDialFail(addr)
+			return nil, ProxyErrorDialUpstream
+		}
+		tlsConn := tls.Client(conn, tlsCfg)
+		// 显式完成 TLS 握手与证书校验，不把证书错误延迟到首次 Write 时才暴露。
+		if err := tlsConn.Handshake(); err != nil {
+			logging.ConsoleLog.Debug().Msgf("proxy event: upstream tls handshake failed for %s: %s", p.ProxyAddr, err.Error())
+			_ = conn.Close()
+			noteDialFail(addr)
+			return nil, ProxyErrorDialUpstream
+		}
 		p.ProxyTlsConn = tlsConn
 
 		p.Read = p.readSSL
@@ -90,7 +128,6 @@ func dialUpstream(addr string, proxyType int) (*Proxy, error) {
 		p.Close = p.closeSSL
 	}
 
-	p.ProxyConn.SetDeadline(time.Now().Add(time.Second * 20)) // proxy server time out
 	return p, nil
 }
 
@@ -113,13 +150,14 @@ func normalizeUpstreamAddr(addr string, proxyType int) string {
 // connect to the server
 // init read write close handler
 func (p *Proxy) ProxyInit(ev *core.Event) error {
-	fresh, err := dialUpstream(normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType)
+	fresh, err := dialUpstream(normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType, p.ProxySSL)
 	if err != nil {
 		return err
 	}
 	p.ProxyAddr = fresh.ProxyAddr
 	p.ProxyConn = fresh.ProxyConn
 	p.ProxyTlsConn = fresh.ProxyTlsConn
+	p.poolKey = fresh.poolKey
 	p.Read, p.Write, p.Close = fresh.Read, fresh.Write, fresh.Close
 	p.ProxyNeedClose = false
 	p.ev = ev
@@ -142,7 +180,8 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 			return proxy, nil
 		}
 
-		proxy := Newproxy(cfg.ProxyAddr, int(cfg.Type), cfg.ProxyCache.Key != "")
+		proxy := Newproxy(cfg.ProxyAddr, int(cfg.Type), cfg.ProxyCache != "")
+		proxy.ProxySSL = cfg.ProxySSL
 		if err := proxy.ProxyInit(ev); err != nil { // only one type error: `ProxyErrorDialUpstream`
 			return nil, err
 		}
@@ -152,22 +191,26 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 	}
 
 	addr := normalizeUpstreamAddr(cfg.ProxyAddr, int(cfg.Type))
-	p, err := upstreamPool().get(addr, func() (*Proxy, error) {
-		fresh, derr := dialUpstream(addr, int(cfg.Type))
+	poolKey := upstreamPoolKey(addr, int(cfg.Type), cfg.ProxySSL)
+	p, err := upstreamPool().get(poolKey, func() (*Proxy, error) {
+		fresh, derr := dialUpstream(addr, int(cfg.Type), cfg.ProxySSL)
 		if derr != nil {
 			return nil, derr
 		}
 		fresh.ev = ev
-		fresh.ProxyNeedCache = cfg.ProxyCache.Key != ""
 		return fresh, nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	p.ProxyNeedCache = cfg.ProxyCache != ""
 	if p.reused {
-		// 新的请求周期，刷新整体 20s 截止时间
-		p.ProxyConn.SetDeadline(time.Now().Add(time.Second * 20))
+		// 新的请求周期，刷新上游整体截止时间
+		p.ProxyConn.SetDeadline(time.Now().Add(config.Current().Proxy.UpstreamTimeoutDuration()))
 		p.ev = ev
+		p.respEmptyBody = false
+		p.respReadEOF = false
+		p.readGotBytes = false
 	}
 	return p, nil
 }
@@ -187,25 +230,36 @@ func releaseProxy(p *Proxy) {
 		return
 	}
 	p.ProxyConn.SetDeadline(time.Time{})
-	upstreamPool().put(p.ProxyAddr, p)
+	key := p.poolKey
+	if key == "" {
+		key = upstreamPoolKey(p.ProxyAddr, p.ProxyType, p.ProxySSL)
+	}
+	upstreamPool().put(key, p)
 }
 
 func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle) string {
 
 	temp_res := response.ResponseInit()
-	temp_res.HttpResParse(string(tmpByte))
+	if err := temp_res.HttpResParse(string(tmpByte)); err != nil && err != response.ResponseOk {
+		logging.ConsoleLog.Error().Msgf("proxy: invalid upstream response headers: %v", err)
+		p.ProxyNeedClose = true
+		rr.Res = response.DefaultServerHeaderError()
+		return "509"
+	}
 
 	var head_code string
 
 	firstLineDec := strings.Split(temp_res.FirstLine, " ")
 	if len(firstLineDec) < 2 {
 		logging.ConsoleLog.Error().Msgf("%s", string(tmpByte))
+		p.ProxyNeedClose = true
 		rr.Res = response.DefaultServerHeaderError()
 		return "509"
 	} else {
 		head_code = firstLineDec[1]
 	}
 
+<<<<<<< HEAD
 	// R-12：按 HTTP 默认语义判断上游连接能否复用。
 	// HTTP/1.1 默认 keep-alive，只有显式 Connection: close 才关；
 	// HTTP/1.0 默认 close，除非显式声明 keep-alive。
@@ -224,6 +278,12 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 		p.ProxyNeedClose = true
 	}
 	if len(firstLineDec) > 0 && strings.EqualFold(firstLineDec[0], "HTTP/1.0") && !hasConnToken("keep-alive") {
+=======
+	// RFC 9112：HTTP/1.1 上游默认持久连接（即使省略 Connection 头），
+	// 仅在显式 Connection: close、HTTP/1.0 未声明 keep-alive、靠 EOF 结束响应，
+	// 或先前读响应时已检测到 trailingBytes 违约时关闭上游连接。
+	if p.respReadEOF || upstreamCloseRequested(firstLineDec, temp_res.GetHeader("Connection")) {
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		p.ProxyNeedClose = true
 	}
 
@@ -235,14 +295,47 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 
 	if isKeepalive {
 		rr.Res.Body = temp_body
+	} else if request.HasTransferEncodingToken(rr.Res.GetHeader("Transfer-Encoding"), "chunked") {
+		if decoded, err := request.ReadChunked(rr.Res.Body, func() ([]byte, error) {
+			return nil, io.EOF
+		}, maxChunkedBody()); err == nil {
+			rr.Res.Body = decoded
+			rr.Res.DelHeader("Transfer-Encoding")
+			rr.Res.SetHeader("Content-Length", strconv.Itoa(len(decoded)))
+		}
 	}
 
 	return head_code
 }
 
+// upstreamCloseRequested 报告上游是否会在本次响应后关闭连接。
+// HTTP/1.0 默认不持久，只有显式 keep-alive 才认为可复用；支持逗号分隔多 token 与大小写不敏感。
+func upstreamCloseRequested(firstLine []string, connection string) bool {
+	hasKeepAlive := false
+	for _, token := range strings.Split(connection, ",") {
+		switch strings.ToLower(strings.TrimSpace(token)) {
+		case "close":
+			return true
+		case "keep-alive":
+			hasKeepAlive = true
+		}
+	}
+	if len(firstLine) > 0 && firstLine[0] == "HTTP/1.0" && !hasKeepAlive {
+		return true
+	}
+	return false
+}
+
 func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err error) {
+<<<<<<< HEAD
 	// 每次读取都从"连接可复用"开始；是否关闭由响应头或读取方式决定。
 	p.ProxyNeedClose = false
+=======
+	p.ProxyNeedClose = false
+	p.respEmptyBody = false
+	p.respReadEOF = false
+	p.readGotBytes = false
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	if !ev.RR.Req.IsKeepalive() {
 		if ev.Upgrade == "websocket" {
 			logging.ConsoleLog.Debug().Msg("-----This is Read websocket")
@@ -254,6 +347,9 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 				err = errors.New("proxy read websocket")
 				return
 			}
+			if n > 0 {
+				p.readGotBytes = true
+			}
 			resData = web[:n]
 		} else {
 			rcc := ReadConnectionClose{
@@ -261,6 +357,10 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 			}
 			logging.ConsoleLog.Debug().Msg("-----This is ReadConnectionClose")
 			resData, err = rcc.proxyReadAll()
+			if len(resData) > 0 {
+				p.readGotBytes = true
+			}
+			p.respReadEOF = true
 			if err != nil {
 				if err != ProxyErrorReadFromUpstreamTimeout {
 					logging.ConsoleLog.Debug().Msgf("can't read connection close %v", err.Error())
@@ -277,6 +377,8 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 		}
 		logging.ConsoleLog.Debug().Msg("-----This is ReadKeepAlive")
 		err = rka.proxyKeepAlive()
+		p.readGotBytes = rka.gotBytes
+		p.respReadEOF = rka.readEOF
 		if err != nil {
 			if err != ProxyErrorReadFromUpstreamTimeout {
 				logging.ConsoleLog.Debug().Msgf("can't read keep alive %v", err.Error())
@@ -284,39 +386,40 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 			return
 		}
 		resData = rka.finalStr
-		// if len(rka.finalStr) < 8192 {
-		// 	ev.DEBUG_BUFFER = append(ev.DEBUG_BUFFER, rka.finalStr...)
-		// } else {
-		// 	ev.DEBUG_BUFFER = append(ev.DEBUG_BUFFER, rka.finalStr[:8192]...)
-		// }
-
 		ev.RR.Res.Body = rka.body
+		if rka.trailingBytes {
+			p.ProxyNeedClose = true
+		}
+		p.respEmptyBody = rka.emptyBody && !rka.trailingBytes
 		err = nil
 	}
 	return
 }
 
 func (p *Proxy) sendToUpstreamServer(req_data []byte) error {
-	// ev.DEBUG_BUFFER = append(ev.DEBUG_BUFFER, req_data...)
-	n, err := p.Write(req_data)
-	if err != nil {
-		neterr, ok := err.(net.Error)
-		if ok && neterr.Timeout() {
-			logging.ConsoleLog.Debug().Msg("send to upstream server time out")
-			err = ProxyErrorSendToUpstreamTimeout
-			noteSendTimeout()
-		} else {
-			// 非 net.Error 的写错误（io.ErrClosedPipe、TLS 包装错误等）
-			// 也必须按普通错误处理：此前这里走 Fatal（os.Exit），一条
-			// 上游连接的异常写就能打死整个进程。
-			logging.ConsoleLog.Debug().Msgf("send to upstream server error: %s", err.Error())
-		}
+	for len(req_data) > 0 {
+		n, err := p.Write(req_data)
+		if err != nil {
+			neterr, ok := err.(net.Error)
+			if ok && neterr.Timeout() {
+				logging.ConsoleLog.Debug().Msg("send to upstream server time out")
+				err = ProxyErrorSendToUpstreamTimeout
+				noteSendTimeout(p.ProxyAddr)
+			} else {
+				// 非 net.Error 的写错误（io.ErrClosedPipe、TLS 包装错误等）
+				// 也必须按普通错误处理：此前这里走 Fatal（os.Exit），一条
+				// 上游连接的异常写就能打死整个进程。
+				logging.ConsoleLog.Debug().Msgf("send to upstream server error: %s", err.Error())
+			}
 
-		p.Close()  // close proxy connection
-		return err // can't write
-	}
-	if len(req_data) != n {
-		logging.ConsoleLog.Debug().Msg("send to upstream server part")
+			p.Close()  // close proxy connection
+			return err // can't write
+		}
+		if n <= 0 {
+			p.Close()
+			return io.ErrShortWrite
+		}
+		req_data = req_data[n:]
 	}
 
 	return nil
@@ -325,32 +428,44 @@ func (p *Proxy) sendToUpstreamServer(req_data []byte) error {
 // fast-https will send data to real server and get response from target.
 // 返回上游状态码，调用方据此决定是否缓存。
 func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) {
-
-	//logging.ConsoleLog.Debug().Msgf("\n\n" + string(req_data) + "\n\n")
-	if err := p.sendToUpstreamServer(req_data); err != nil {
-		// 复用的空闲连接可能已被上游悄悄关闭：换新连接重试一次
-		if !p.reused || err == ProxyErrorSendToUpstreamTimeout {
-			return 0, err
-		}
+	method, _, _ := bytes.Cut(req_data, []byte(" "))
+	reopen := func() error {
 		p.Close()
-		fresh, derr := dialUpstream(p.ProxyAddr, p.ProxyType)
+		fresh, derr := dialUpstream(p.ProxyAddr, p.ProxyType, p.ProxySSL)
 		if derr != nil {
-			return 0, derr
+			return derr
 		}
 		fresh.ev = p.ev
 		fresh.ProxyNeedCache = p.ProxyNeedCache
 		*p = *fresh
-		if err := p.sendToUpstreamServer(req_data); err != nil {
+		return p.sendToUpstreamServer(req_data)
+	}
+
+	if err := p.sendToUpstreamServer(req_data); err != nil {
+		// 复用的空闲连接可能已被上游悄悄关闭：换新连接重试一次
+		if !p.reused || !canReplay(string(method)) || err == ProxyErrorSendToUpstreamTimeout {
 			return 0, err
+		}
+		if rerr := reopen(); rerr != nil {
+			return 0, rerr
 		}
 	}
 
 	resData, err := p.readFromUpstreamServer(ev)
 	if err != nil {
+		// 复用空闲连接时首次 Write 常能写进本机 TCP 缓冲，真正读首字节才暴露 EOF/RST；
+		// 在尚未读到任何上游字节且方法可重放时，换新连接重试一次。
+		if p.reused && !p.readGotBytes && canReplay(string(method)) && err != ProxyErrorReadFromUpstreamTimeout {
+			if rerr := reopen(); rerr != nil {
+				return 0, rerr
+			}
+			resData, err = p.readFromUpstreamServer(ev)
+		}
+	}
+	if err != nil {
 		if err != ProxyErrorReadFromUpstreamTimeout {
 			logging.ConsoleLog.Debug().Msg("unhandled read form upstream server error")
 		}
-		// logging.ConsoleLog.Debug().Msgf("	send\n%s\nto server%s", string(ev.DEBUG_BUFFER), ev.Conn.RemoteAddr().String())
 		return 0, err
 	}
 
@@ -360,16 +475,17 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 
 	headCode := p.ChangeHeader(ev.RR.Req.IsKeepalive(), resData, &ev.RR)
 	status, _ := strconv.Atoi(headCode)
-	logProxyAccess(ev, status, len(ev.RR.Res.Body))
+	// 这里只说明响应已经读完。HTTP 500 也算网络成功，不在这里改健康判断。
+	noteHTTPResponse(p.ProxyAddr, status)
 
 	return status, nil
 }
 
-/*  ====  这两个函数可以用 event ===== */
-func (p *Proxy) proxyNeedCache(pc *ProxyCache, req_data []byte, ev *core.Event) {
+func (p *Proxy) proxyNeedCache(cfg *listener.ListenCfg, pc *ProxyCache, req_data []byte, ev *core.Event) {
 	if status, ok := pc.Serve(ev); ok {
 		// 命中缓存：借来的上游连接没被使用，直接归还
 		releaseProxy(p)
+		compressResponse(cfg, ev)
 		logProxyAccess(ev, status, len(ev.RR.Res.Body))
 		writeProxyResponse(ev)
 		return
@@ -379,12 +495,15 @@ func (p *Proxy) proxyNeedCache(pc *ProxyCache, req_data []byte, ev *core.Event) 
 	if err != nil {
 		// 上游连接状态未知，一律关闭不回收
 		p.Close()
-		ev.RR.Res = response.DefaultServerError()
+		ev.RR.Res = proxyErrorResponse(err)
 		ev.WriteResponseClose(nil)
 		return
 	}
 	releaseProxy(p)
+	// 缓存先存未压缩正文：后续命中要按各自请求的 Accept-Encoding 重新协商。
 	pc.Store(ev, status)
+	compressResponse(cfg, ev)
+	logProxyAccess(ev, status, len(ev.RR.Res.Body))
 	writeProxyResponse(ev)
 }
 
@@ -406,30 +525,49 @@ func writeProxyResponse(ev *core.Event) {
 	ev.WriteResponseClose(nil)
 }
 
-func (p *Proxy) proxyNoCache(req_data []byte, ev *core.Event) {
+// proxyErrorResponse 把上游读取错误映射成对客户端的响应。
+// 上游响应超出限额属于网关侧问题，用 502；其余沿用 500。
+func proxyErrorResponse(err error) *response.Response {
+	if err == ProxyErrorUpstreamBodyTooLarge {
+		return response.DefaultBadGateway()
+	}
+	return response.DefaultServerError()
+}
 
-	_, err := p.getDataFromServer(ev, req_data)
+// proxyNoCache 仅在尚未向客户端写响应且可以换节点重试时返回 true。
+func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.Event, retry bool) bool {
+
+	status, err := p.getDataFromServer(ev, req_data)
 
 	if err != nil {
 		// 上游连接状态未知，一律关闭不回收
 		p.Close()
+		if retry && (err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout || err == ProxyErrorDialUpstream) {
+			return true
+		}
 		if err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout {
-			ev.Close()
-			ev.Reuse = false
+			if ev.RR.Req != nil && ev.RR.Req.H2 {
+				// HTTP/2 多路复用共享底层连接，单流超时不得关闭整条连接。
+				ev.RR.Res = response.DefaultBadGateway()
+				ev.WriteResponseClose(nil)
+			} else {
+				ev.Close()
+				ev.Reuse = false
+			}
 		} else {
-			ev.RR.Res = response.DefaultServerError()
+			ev.RR.Res = proxyErrorResponse(err)
 			ev.WriteResponseClose(nil)
 		}
-		return
+		return false
 	}
+	compressResponse(cfg, ev)
+	logProxyAccess(ev, status, len(ev.RR.Res.Body))
 	// proxy server return valid data
-	if ev.RR.Req.IsKeepalive() && !p.ProxyNeedClose {
+	if ev.RR.Req.IsKeepalive() {
 		ev.WriteResponse(nil)
-		// events.Handle_event(ev)
 		ev.Reuse = true
 	} else if ev.Upgrade == "websocket" {
 		ev.WriteResponse(nil)
-		// events.Handle_event(ev)
 		ev.Reuse = true
 	} else {
 		ev.WriteResponseClose(nil)
@@ -438,6 +576,7 @@ func (p *Proxy) proxyNoCache(req_data []byte, ev *core.Event) {
 	if ev.Upgrade != "websocket" {
 		releaseProxy(p)
 	}
+	return false
 }
 
 /*
@@ -445,39 +584,70 @@ func (p *Proxy) proxyNoCache(req_data []byte, ev *core.Event) {
  ****** Interfaces are as follows ****
  *************************************
  */
+// 连接建立失败尚未发送请求。发送开始后仅允许重放幂等方法。
+func canReplay(method string) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE":
+		return true
+	}
+	return false
+}
+
 func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
-	req_data := ev.RR.Req.ByteRow()
-
-	// if len(req_data) > 8192 {
-	// 	fmt.Println(string(req_data[:8192]))
-
-	// } else {
-	// 	fmt.Println(string(req_data[:]))
-	// }
-	proxy, err := getProxy(ev, &ev.RR, cfg)
-	if err != nil { // one type error `ProxyErrorDialUpstream`
-		// 这条 500 之前完全静默：上游没起来、DNS 不通、连接池耗尽时只能靠猜。
-		upstream, path := "", ""
-		if cfg != nil {
-			upstream = cfg.ProxyAddr
+	// 启用缓存时先查本地缓存，命中即直接回放，避免无意义建连或在全上游故障时无法服务有效缓存。
+	var pc *ProxyCache
+	if cfg.ProxyCache != "" {
+		zone, _ := config.Current().CacheZoneByName(cfg.ProxyCache)
+		pc = NewProxyCache(zone)
+		if status, ok := pc.Serve(ev); ok {
+			compressResponse(cfg, ev)
+			logProxyAccess(ev, status, len(ev.RR.Res.Body))
+			writeProxyResponse(ev)
+			return
 		}
-		if ev.RR.Req != nil {
-			path = ev.RR.Req.Path
+	}
+	peers := rotatePeers(activePeers(cfg))
+	for i, addr := range peers {
+		one := *cfg
+		one.ProxyAddr = addr
+		one.ProxyPeers = nil
+		proxy, err := getProxy(ev, &ev.RR, &one)
+		if err != nil {
+			logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v", addr, ev.RR.Req.Path, err)
+			continue
 		}
-		logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v",
-			upstream, path, err)
-		ev.RR.Res = DialFailureResponse(cfg)
-		ev.WriteResponseClose(nil)
-		return
+		req := peerRequest(&one, ev)
+		if proxy.ProxyNeedCache && pc != nil {
+			proxy.proxyNeedCache(&one, pc, req, ev)
+			return
+		}
+		retry := i+1 < len(peers) && ev.Upgrade == "" && canReplay(ev.RR.Req.Method)
+		if !proxy.proxyNoCache(&one, req, ev, retry) {
+			return
+		}
 	}
+	ev.RR.Res = DialFailureResponse(cfg)
+	ev.WriteResponseClose(nil)
+}
 
-	if proxy.ProxyNeedCache {
-		proxyCache := NewProxyCache(cfg.ProxyCache.Key, cfg.ProxyCache.Valid,
-			cfg.ProxyCache.Path, cfg.ProxyCache.Methods, cfg.ProxyCache.MaxSize)
-		proxy.proxyNeedCache(proxyCache, req_data, ev)
-	} else {
-		proxy.proxyNoCache(req_data, ev)
+// peerRequest 按本次选中的节点构造请求，保留显式 Host 覆盖及原始缓存路径。
+func peerRequest(cfg *listener.ListenCfg, ev *core.Event) []byte {
+	if !cfg.PreserveHost {
+		explicitHost := false
+		for _, item := range cfg.ProxySetHeader {
+			if strings.EqualFold(item.HeaderKey, "Host") {
+				explicitHost = true
+				break
+			}
+		}
+		if !explicitHost {
+			ev.RR.Req.SetHeader("Host", upstreamHost(cfg.ProxyAddr), cfg)
+		}
 	}
+	if cfg.ProxyPassPath != "" {
+		return ev.RR.Req.ByteRowTo(upstreamTarget(ev.RR.Req.Path, ev.RR.PathLocation, cfg.ProxyPassPath))
+	}
+	return ev.RR.Req.ByteRow()
 }
 
 func DialFailureResponse(cfg *listener.ListenCfg) *response.Response {
@@ -495,10 +665,42 @@ func ProxyFilterHandler(cfg *listener.ListenCfg, ev *core.Event) bool {
 }
 
 func ChangeHead(cfg *listener.ListenCfg, ev *core.Event) {
+	// 先按全局 proxy 策略写入 X-Forwarded-For；下面 proxy_set_header 里的
+	// 显式配置仍然可以覆盖它（与 nginx 的「后写生效」一致）。
+	if ev != nil && ev.RR.Req != nil {
+		// 先记下客户端连接是否复用：hop-by-hop 头剥掉后就读不到 Connection 了。
+		keepalive := ev.RR.Req.IsKeepalive()
+		// 先剥离逐跳头与客户端 Connection 点名头，再写入代理层生成的 X-Forwarded-For/Host，
+		// 防止客户端通过 Connection 头把刚补上的代理头删掉。
+		stripHopByHop(ev.RR.Req, ev.Upgrade, cfg)
+		if xff := core.ForwardedForChain(cfg, ev); xff != "" {
+			ev.RR.Req.SetHeader("X-Forwarded-For", xff, cfg)
+		}
+		// preserve_host 默认 true 原样透传；显式关闭时用上游地址，
+		// 让按 Host 分虚拟主机的上游也能命中正确站点。
+		if cfg != nil && !cfg.PreserveHost && strings.TrimSpace(cfg.ProxyAddr) != "" {
+			ev.RR.Req.SetHeader("Host", upstreamHost(cfg.ProxyAddr), cfg)
+		}
+		// 剥掉 Connection 后要按客户端语义重建上游这一跳的连接头：
+		// 客户端要求关闭时不补会让上游保持 keep-alive，代理按「读到连接
+		// 结束」读取响应会等到超时；HTTP/1.0 的 keep-alive 则相反，默认
+		// 是短连接，必须显式补回。websocket 已由 stripHopByHop 处理。
+		if ev.Upgrade != "websocket" {
+			switch {
+			case !keepalive:
+				ev.RR.Req.SetHeader("Connection", "close", cfg)
+			case ev.RR.Req.Protocol == "HTTP/1.0":
+				// HTTP/1.0 默认短连接，剥离后必须把 keep-alive 显式补回去。
+				ev.RR.Req.SetHeader("Connection", "keep-alive", cfg)
+			}
+		}
+	}
 	for _, item := range cfg.ProxySetHeader {
-		ev.RR.Req.SetHeader(item.HeaderKey,
+		key := textproto.CanonicalMIMEHeaderKey(item.HeaderKey)
+		ev.RR.Req.SetHeader(key,
 			ev.GetCommandParsedStr(item.HeaderValue), cfg)
 	}
+<<<<<<< HEAD
 	// R-06：先剥 hop-by-hop 头，再补可信转发头。
 	// WebSocket 必须保留 Upgrade 握手，因此单独标记，不能一刀切删掉。
 	websocket := strings.EqualFold(ev.Upgrade, "websocket")
@@ -508,4 +710,22 @@ func ChangeHead(cfg *listener.ListenCfg, ev *core.Event) {
 	// 会把这条中间响应当成最终响应，导致后续 200 被丢弃或连接挂住。
 	ev.RR.Req.DelHeader("Expect")
 	applyForwardedHeaders(cfg, ev)
+=======
+}
+
+// upstreamHost 从 proxy_pass 地址取 host:port，用于 preserve_host=false。
+// 接受带不带 scheme、带路径或 userinfo 的写法。
+func upstreamHost(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if i := strings.Index(addr, "://"); i >= 0 {
+		addr = addr[i+3:]
+	}
+	if i := strings.IndexAny(addr, "/?#"); i >= 0 {
+		addr = addr[:i]
+	}
+	if i := strings.LastIndex(addr, "@"); i >= 0 {
+		addr = addr[i+1:]
+	}
+	return addr
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }

@@ -9,7 +9,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from '../../composables/useI18n';
 import FhDialog from '../ui/FhDialog.vue';
 import FhButton from '../ui/FhButton.vue';
-import { openHelp } from '../../services/api/app';
+import { openHelp, openRepo } from '../../services/api/app';
 import { messageOf } from '../../services/api/base';
 
 interface HelpSection { id: string; title: string; html: string }
@@ -58,7 +58,7 @@ const zh: HelpSection[] = [
   <tr><td>看谁在访问、有没有报错</td><td>「日志」页，切 access / error 标签</td></tr>
   <tr><td>看证书什么时候到期</td><td>「证书」页</td></tr>
   <tr><td>检查哪里出了问题</td><td>「概览」页 →「健康检查」，红色项就是问题所在</td></tr>
-  <tr><td>看每次改动的记录、必要时回滚</td><td>「概览」页「最近操作」；配置历史在「设置」页「配置版本」，可以对比和回滚</td></tr>
+  <tr><td>看每次改动的记录、必要时回滚</td><td>侧边栏「版本更新」：每次配置变更生成一个版本，可对比当前版本、回滚或手动删除</td></tr>
 </table>`
   },
   {
@@ -103,7 +103,7 @@ root_crt …\\httpdoc\\root\\root.crt
 state    …\\state</pre>
 <p>两个 Windows 上的坑，提前说：</p>
 <ul>
-  <li><span class="mono">fast-https start</span> 在 Windows 上是<b>前台运行</b>：窗口会一直占着、实时打日志，按 Ctrl+C 或直接关窗口就是停止服务。Linux 上它会退到后台。</li>
+  <li>Windows 上的 <span class="mono">fast-https start</span> 默认在后台运行。服务崩溃后约 2 秒重启，60 秒内最多重启 3 次。要停服，请点「停止服务」或运行 <span class="mono">fast-https stop</span>。关闭终端不会停服。</li>
   <li><span class="mono">fast-https reload</span> 在 Windows 上跨窗口发不了信号，会报 <span class="mono">not supported by windows</span>。想重新加载就 <span class="mono">stop</span> 再 <span class="mono">start</span>。Linux 上 reload 正常。</li>
 </ul>`
   },
@@ -163,7 +163,7 @@ const en: HelpSection[] = [
   <tr><td>See who is visiting and what failed</td><td>Logs page, switch access / error tabs</td></tr>
   <tr><td>Check when certificates expire</td><td>Certificates page</td></tr>
   <tr><td>Find out what is broken</td><td>Overview page → "Health check"; anything in red is the problem</td></tr>
-  <tr><td>Review every change and roll back if needed</td><td>"Recent operations" on Overview; config history lives under Settings → Config versions</td></tr>
+  <tr><td>Review every change and roll back if needed</td><td>The "Version updates" page in the sidebar: each config change creates a version you can compare with the current one, roll back, or delete</td></tr>
 </table>`
   },
   {
@@ -208,7 +208,7 @@ root_crt …\\httpdoc\\root\\root.crt
 state    …\\state</pre>
 <p>Two Windows-specific gotchas:</p>
 <ul>
-  <li><span class="mono">fast-https start</span> runs in the <b>foreground</b> on Windows: the window stays open and prints logs; press Ctrl+C or close the window to stop the service. On Linux it detaches to the background.</li>
+  <li>On Windows, <span class="mono">fast-https start</span> runs in the background by default. After a crash the server restarts after 2 seconds, up to 3 times in 60 seconds. Use “Stop service” or <span class="mono">fast-https stop</span> to stop it. Closing the terminal leaves it running.</li>
   <li><span class="mono">fast-https reload</span> cannot signal a service in another window on Windows and fails with <span class="mono">not supported by windows</span>. Use <span class="mono">stop</span> then <span class="mono">start</span>. Reload works normally on Linux.</li>
 </ul>`
   },
@@ -257,6 +257,17 @@ async function openFull(): Promise<void> {
     error.value = messageOf(e);
   }
 }
+
+/** 帮助弹窗里的正式入口：系统浏览器打开 GitHub 仓库。 */
+async function openRepoPage(): Promise<void> {
+  error.value = '';
+  result.value = '';
+  try {
+    await openRepo();
+  } catch (e) {
+    error.value = messageOf(e);
+  }
+}
 </script>
 
 <template>
@@ -287,6 +298,7 @@ async function openFull(): Promise<void> {
     <p v-if="error" class="dialog-error">{{ error }}</p>
 
     <template #footer>
+      <FhButton @click="openRepoPage">{{ t('help.repo') }}</FhButton>
       <FhButton @click="openFull">{{ t('help.full') }}</FhButton>
       <FhButton variant="primary" @click="emit('update:open', false)">
         {{ t('common.close') }}

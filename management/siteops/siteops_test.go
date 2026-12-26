@@ -2,12 +2,14 @@ package siteops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"fast-https/config"
 	"fast-https/management/cfgver"
 	"fast-https/management/operation"
 	"fast-https/management/state"
@@ -44,7 +46,7 @@ func writeLive(t *testing.T, name string) (liveMain, docroot string, eng *txn.En
 	if err := os.WriteFile(filepath.Join(liveDir, "conf.d", "live.json"), []byte(site), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	main := `{"http":{"include":["conf.d"]}}`
+	main := `{"cache":[{"name":"edge","path":"./cache","valid":["any:10s"],"max_size":0}],"http":{"include":["conf.d"]}}`
 	liveMain = filepath.Join(liveDir, "fast-https.json")
 	if err := os.WriteFile(liveMain, []byte(main), 0o644); err != nil {
 		t.Fatal(err)
@@ -110,6 +112,76 @@ func TestSiteAddCreatesAndReloads(t *testing.T) {
 	if err != nil || len(list.Versions) < 1 {
 		t.Fatalf("versions = %+v err=%v", list, err)
 	}
+}
+
+// 新建 local 站点默认带压缩：br+gzip、1 KB 阈值、整类跳过媒体与压缩包。
+// 显式给空压缩列表时一个 zip 键都不写。
+func TestSiteAddCompressionDefaults(t *testing.T) {
+	live, doc, _, _ := writeLive(t, "live.example")
+	dirs := []string{filepath.Join(filepath.Dir(live), "conf.d")}
+
+	if _, err := Add(dirs, AddInput{Domain: "demo.example", Root: doc, Listens: []string{"18081"}}); err != nil {
+		t.Fatal(err)
+	}
+	loc := readSiteLocation(t, filepath.Join(dirs[0], "demo.example.json"))
+	if strings.Join(loc.Zip, ",") != "br,gzip" {
+		t.Fatalf("zip = %v", loc.Zip)
+	}
+	if loc.ZipMinLength != DefaultZipMinLength {
+		t.Fatalf("zip_min_length = %d", loc.ZipMinLength)
+	}
+	if strings.Join(loc.ZipSkipTypes, ",") != strings.Join(DefaultZipSkipTypes, ",") {
+		t.Fatalf("zip_skip_types = %v", loc.ZipSkipTypes)
+	}
+
+	off := []string{}
+	if _, err := Add(dirs, AddInput{
+		Domain: "plain.example", Root: doc, Listens: []string{"18082"}, Zip: &off,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dirs[0], "plain.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"zip`) {
+		t.Fatalf("显式关闭压缩后不应写 zip 键：\n%s", raw)
+	}
+
+	// 代理站点同样写入压缩默认值。
+	if _, err := Add(dirs, AddInput{
+		Domain: "api.example", ProxyPass: "http://127.0.0.1:9000", Listens: []string{"18083"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proxyLoc := readSiteLocation(t, filepath.Join(dirs[0], "api.example.json"))
+	if strings.Join(proxyLoc.Zip, ",") != "br,gzip" || proxyLoc.ZipMinLength != DefaultZipMinLength {
+		t.Fatalf("代理站点压缩默认值 = %+v", proxyLoc)
+	}
+}
+
+type siteLocationProbe struct {
+	Zip          []string `json:"zip"`
+	ZipMinLength int      `json:"zip_min_length"`
+	ZipSkipTypes []string `json:"zip_skip_types"`
+}
+
+func readSiteLocation(t *testing.T, path string) siteLocationProbe {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Location []siteLocationProbe `json:"location"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Location) == 0 {
+		t.Fatalf("站点缺少 location：\n%s", raw)
+	}
+	return got.Location[0]
 }
 
 func TestSiteAddDuplicate(t *testing.T) {
@@ -674,4 +746,117 @@ func mustHash(t *testing.T, live string) string {
 		t.Fatal(err)
 	}
 	return h
+}
+
+func TestCloneIncludesLiveMIME(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "fast-https.json")
+	if err := os.WriteFile(main, []byte(`{"http":{"include":["./conf.d"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const content = `{"text/plain":["txt"]}`
+	if err := os.WriteFile(filepath.Join(dir, "mime.json"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	clone, err := CloneLiveTree(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(clone)
+	raw, err := os.ReadFile(filepath.Join(clone, "mime.json"))
+	if err != nil || string(raw) != content {
+		t.Fatalf("MIME missing from candidate: %s %v", raw, err)
+	}
+}
+
+// TestSiteAddRestoresMissingHttpInclude 复刻用户手改 fast-https.json 删掉 http.include
+// 后再执行 site add 的场景：事务应自动在主配置补回 ./conf.d，使新增站点端口真正被加载。
+func TestSiteAddRestoresMissingHttpInclude(t *testing.T) {
+	cases := []struct {
+		name string
+		main string
+	}{
+		{
+			name: "inline_server_without_include",
+			main: `{
+  // 用户按旧教程手写的精简主配置
+  "log_root": "./logs",
+  "http": {
+    "server": [
+      {
+        "listen": 18080,
+        "server_name": "inline.example",
+        "location": [{"url": "/", "type": "local", "root": "."}]
+      }
+    ]
+  }
+}`,
+		},
+		{
+			name: "no_http_section",
+			main: `{"log_root": "./logs"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			liveDir := filepath.Join(work, "config")
+			docroot := filepath.Join(work, "www")
+			if err := os.MkdirAll(liveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(docroot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			liveMain := filepath.Join(liveDir, "fast-https.json")
+			if err := os.WriteFile(liveMain, []byte(tc.main), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(work)
+
+			reload := &countReload{}
+			var probed []int
+			eng := &txn.Engine{
+				State:    state.Dir{Root: filepath.Join(work, "state"), Alive: func(int, string) bool { return true }},
+				Reloader: reload,
+				Probe:    func(p int) bool { probed = append(probed, p); return true },
+				Bind:     func(int) error { return nil },
+			}
+
+			res, err := runAdd(t, eng, liveMain, "added.example", docroot, "inc-"+tc.name, false)
+			if err != nil {
+				t.Fatalf("site add failed: %v", err)
+			}
+			if res.Operation.Status != operation.StatusSucceeded {
+				t.Fatalf("status = %s", res.Operation.Status)
+			}
+			dirs, err := config.SiteDirsFromFile(liveMain)
+			if err != nil || len(dirs) != 1 {
+				t.Fatalf("SiteDirsFromFile = %v, err=%v", dirs, err)
+			}
+			ports, err := config.ListenPortsFromFile(liveMain)
+			if err != nil {
+				t.Fatalf("ListenPortsFromFile: %v", err)
+			}
+			foundPort := false
+			for _, p := range ports {
+				if p == 18081 {
+					foundPort = true
+				}
+			}
+			if !foundPort {
+				t.Fatalf("added site port 18081 not loaded from main config, got ports=%v", ports)
+			}
+			foundProbe := false
+			for _, p := range probed {
+				if p == 18081 {
+					foundProbe = true
+				}
+			}
+			if !foundProbe {
+				t.Fatalf("expected health probe on new port 18081, probed=%v", probed)
+			}
+		})
+	}
 }

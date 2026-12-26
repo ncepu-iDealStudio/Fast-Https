@@ -1,6 +1,6 @@
-﻿# Windows 的 NSIS 安装包不在本文件里：它由 build/package.ps1 在 goreleaser 结束后
+# Windows 的 NSIS 安装包不在本文件里：它由 build/package.ps1 在 goreleaser 结束后
 # 调用 makensis 生成（需要 NSIS 3.x）。只跑 goreleaser 会得到 zip / tar.gz 与
-# 主程序、桌面端的 deb / rpm / apk，不会出现 setup.exe。
+# 服务端的 deb / rpm / apk，不会出现 setup.exe 或 Linux 桌面包。
 version: 2
 
 before:
@@ -114,6 +114,52 @@ builds:
     ldflags:
       - "-s -w"
 
+  # 独立 Agent：路径由 -config 给出，不需要 rpm tag。
+  - id: agent-unix
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    binary: fast-https-agent
+    main: ./agent
+
+  - id: agent-windows-amd64
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+    goarch:
+      - amd64
+    binary: fast-https-agent
+    main: ./agent
+
+  - id: agent-windows-arm64
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+    goarch:
+      - arm64
+    binary: fast-https-agent
+    main: ./agent
+
+  - id: agent-linux-pkg
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    binary: fast-https-agent
+    main: ./agent
+    ldflags:
+      - "-s -w"
+
   # 桌面管理端当前只发布 Windows 版（NSIS 安装包 + 自绘向导）。
   # Linux 桌面端不在计划内，这里不构建 desktop 的 linux 产物，也不打
   # deb/rpm/apk 桌面包——需要图形管理时用 Windows 端连同一份服务。
@@ -123,6 +169,7 @@ archives:
     ids:
       - unix
       - monitor-unix
+      - agent-unix
     formats: [tar.gz]
     name_template: >-
       {{ .ProjectName }}_
@@ -149,6 +196,7 @@ archives:
     ids:
       - windows-amd64
       - monitor-windows-amd64
+      - agent-windows-amd64
     formats: [zip]
     name_template: >-
       {{ .ProjectName }}_
@@ -175,6 +223,7 @@ archives:
     ids:
       - windows-arm64
       - monitor-windows-arm64
+      - agent-windows-arm64
     formats: [zip]
     name_template: >-
       {{ .ProjectName }}_
@@ -202,7 +251,10 @@ nfpms:
     ids:
       - linux-pkg
       - monitor-linux-pkg
+      - agent-linux-pkg
     package_name: fast-https
+    # 产物名不带版本号：dist 里的包名保持稳定，版本由包元数据与 checksums 体现。
+    file_name_template: "{{ .PackageName }}_{{ .Os }}_{{ .Arch }}"
     vendor: NCEPU-BJ
     homepage: https://gitee.com/ncepu-bj/fast-https
     maintainer: JFeng2048 <JFeng2048@outlook.com>
@@ -268,6 +320,11 @@ nfpms:
       - src: build/packaging/monitor.json
         dst: /etc/fast-https/monitor.json
         type: config|noreplace
+      - src: build/packaging/systemd/fast-https-agent.service
+        dst: /usr/lib/systemd/system/fast-https-agent.service
+      - src: build/packaging/agent.json
+        dst: /etc/fast-https/agent.json
+        type: config|noreplace
       - src: build/packaging/logrotate/fast-https
         dst: /etc/logrotate.d/fast-https
         type: config|noreplace
@@ -305,14 +362,11 @@ nfpms:
       preremove: build/packaging/linux/preremove.sh
       postremove: build/packaging/linux/postremove.sh
 
-  # 桌面管理端：GTK4 / WebKitGTK 6.0 的包名在 deb、rpm、apk 里各不相同，
-  # 所以按格式拆成三条，避免 rpm/apk 因为 Debian 包名找不到依赖而装不上。
-  # 三种格式共用同一份二进制、图标与 .desktop，只有依赖名与格式字段不同。
 checksum:
   name_template: checksums.txt
 
 snapshot:
-  version_template: "1.7.0"
+  version_template: "1.7.1"
 
 changelog:
   sort: asc

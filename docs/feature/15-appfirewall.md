@@ -1,35 +1,44 @@
 # 15. 应用防火墙
 
-状态：✅ 已实现（GuardianWAF 引擎，2026-10-25 接入）
+状态：✅ 已实现（GuardianWAF v0.7.0 引擎，2026-12-24 安全加固升级）
 
 ## 功能
 
-对经过 HTTP 管线的请求做应用层攻击检测：基于 [GuardianWAF](https://github.com/GuardianWAF/GuardianWAF) v0.6.0 的分词评分引擎，检测 SQL 注入、XSS、路径穿越、命令注入、XXE、SSRF（按配置启用），命中即 403。
+对经过 HTTP/1.1 与 HTTP/2 管线的请求做应用层攻击检测：基于 [GuardianWAF](https://github.com/GuardianWAF/GuardianWAF) v0.7.0（零外部依赖、MIT 许可）的分词评分引擎，支持全部 13 类检测器：`sqli`、`xss`、`lfi`、`cmdi`、`xxe`、`ssrf`、`ssti`、`nosqli`、`smuggling`、`openredirect`、`graphql`、`crlf`、`ldapi`（兼容旧规则名 `sql` → `sqli`）。
 
 ## 使用
 
 ```json
-"appfirewall": ["sql", "xss"]          // location 级：规则名映射到检测器（sql→sqli）
-"waf": { "mode": "monitor" }           // 全局：enforce（默认）/ monitor / disabled
+"appfirewall": ["sqli", "xss", "lfi"]
+"waf": {
+  "mode": "enforce",
+  "block_threshold": 50,
+  "log_threshold": 25,
+  "detectors": ["sqli", "xss", "lfi", "cmdi", "xxe", "ssrf"],
+  "multipliers": { "sqli": 1.2 },
+  "exclusions": [
+    { "path": "/api/webhook", "detectors": ["sqli"], "reason": "signed webhook" }
+  ]
+}
 ```
 
-未配置 `appfirewall` 且无 `waf` 块的容器不构建引擎，请求零开销放行。
+- CLI 管理：`fast-https config waf --mode monitor --block-threshold 60 --log-threshold 25 --detectors sqli,xss`、`fast-https config waf show`（支持 `--dry-run`、`--yes`、`--json`）。
+- 桌面端 GUI：设置页「WAF」分组支持配置模式、阻断/日志阈值与全局检测器。
+- 未配置 `appfirewall` 且无 `waf` 块（或 `mode: disabled`）时不构建引擎，请求零开销放行。
 
 ## 实现方案（modules/appfirewall/）
 
-- **引擎封装**（waf.go）：`BuildWAF` 按配置快照构建（AfterListen 钩子，reload 幂等重建），`atomic.Pointer` 持有，`ShutdownWAF` 在 AfterStop 释放；构建失败保留旧引擎。
-- **适配层**（adapter.go）：把已解析的 `core.Event` 合成检测专用 `*http.Request`（body 零拷贝引用、不做 URL 解码），guardianwaf 依赖被隔离在本包与 cmd。
-- **检查点**：`events.EventHandler` 中 location 匹配与认证之后、handler 分发之前，经 `core.Services.RejectWAF` 钩子注入（runtime 不反向依赖功能包），每请求恰好一次。
-- **拒绝语义**：403 + 安全日志（reason=waf，含 detector/score/action）+ 访问日志。
-- **历史**：内部正则 sql/xss 实现已被引擎替代并删除（样本集保留在 waf_test.go 作为回归）。
+- **引擎封装与生命周期**（`waf.go`）：`BuildWAF` 按配置快照构建引擎（AfterListen 钩子，reload 幂等重建），按 location 检测器集合去重构建隔离的 `policyEngines` 防止跨 location 评分串扰；显式关闭与 `modules/safe` / `security.headers` 重复的上游内置层；通过引用计数保护在途请求，reload/shutdown 时待在途请求结束后再关闭旧引擎；非法配置或构建失败保留旧引擎。
+- **适配层与脱敏**（`adapter.go`）：把 `core.Event` 合成检测专用 `*http.Request`（body 只读零拷贝引用、绝不修改原始请求、不做破坏性 URL 解码）；日志路径自动剥离 query 与控制字符并截断，遵循 `proxy.trusted_proxies` 边界提取客户端 IP。
+- **配置映射与校验**（`mapping.go`、`config/internal/model/waf.go`、`config/internal/wafconf/`）：统一校验模式、阈值关系（`log_threshold < block_threshold`）、检测器名、灵敏度倍率 `(0, 5.0]` 及作用域排除规则（禁止根路径 `/` 全量免检）。
+- **统计与防日志洪水**（`stats.go`）：无锁原子计数（总检测、阻断、监控命中、审计记录、放行及固定 13 类检测器分布），经 `metrics.RegisterSection("waf", ...)` 暴露于 `/runtime`；内置每 IP+事件类型安全日志限频，避免攻击流量打爆磁盘。
+- **检查点**：`runtime/events/events.go` 中 location 匹配、限流、方法校验与认证之后，handler 分发之前，经 `core.Services.RejectWAF` 注入，HTTP/1.1 与 HTTP/2 共享同一入口。
 
 ## 测试
 
-`modules/appfirewall/`：adapter 字段映射、enforce 阻断/monitor 放行/disabled/零开销默认、XSS 检测、reload 并发重建（-race）、11 类攻击样本回归。
+`modules/appfirewall/`、`config/internal/model/waf_test.go`、`cmd/internal/configcmd/waf_test.go`、`desktop/internal/configops/editor_test.go`：覆盖 13 类检测器、enforce/monitor/disabled 模式、per-location 策略隔离、阈值/灵敏度/排除规则、日志脱敏、统计快照、H1/H2 一致性、非法 reload 回退、高并发 reload + 幂等 shutdown（`-race`）与性能基准测试。
 
-## 已知限制
+## 防护边界说明
 
-- v0.6.0 引擎含 6 类检测器（SSTI/NoSQL/请求走私等在 main 分支，升级另行评估）。
-- 评分模型存在绕过可能；`mode: monitor` 可随时降级为只记录。
-- 单维护者上游项目，版本钉死、接口隔离（换引擎只需重写本包）。
-
+- WAF 覆盖应用层 HTTP/1.1 与 HTTP/2 请求（含静态资源、反向代理与 WebSocket 握手请求）。
+- 不覆盖网络层抗 DDoS、WebSocket 升级后数据帧检测及纯 TCP 转发流量。

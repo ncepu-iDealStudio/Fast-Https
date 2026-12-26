@@ -3,9 +3,10 @@
 
 /* 页面导语 */
 .lede {
-  margin: 0 0 14px; padding: 12px 16px;
+  margin: 0 0 14px; padding: 12px 16px 12px 18px;
   font-size: 12.5px; line-height: 1.75; color: var(--muted);
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-md);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* 工具条 */
@@ -25,24 +26,32 @@
 
 /* 数据表：一行一条记录，列宽固定，便于扫读 */
 .table {
+  flex-shrink: 0;
   background: var(--bg); border: 1px solid var(--line);
-  border-radius: var(--radius-md); overflow: hidden;
+  border-radius: var(--radius-lg); overflow: hidden;
+  box-shadow: var(--shadow-1);
 }
 .table__head, .table__row {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .8fr) 88px;
   gap: 16px; align-items: center;
-  padding: 10px 16px;
+  padding: 11px 18px;
 }
 .table__head {
-  font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--faint);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint);
   background: var(--surface); border-bottom: 1px solid var(--line);
 }
-.table__row { font-size: 13px; border-bottom: 1px solid var(--line); transition: background-color var(--dur-1) var(--ease); }
+.table__row {
+  position: relative;
+  font-size: 13px; border-bottom: 1px solid var(--line);
+  transition: background-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
 .table__row:last-child { border-bottom: 0; }
-.table__row:hover { background: var(--surface); }
+.table__row:hover { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 .table__ops { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
-.table__empty { padding: 24px 16px; text-align: center; font-size: 12px; color: var(--faint); }
+.table__empty { padding: 36px 16px; text-align: center; font-size: 12px; color: var(--faint); }
+/* 空状态下的每日一句：不抢正文，只留一点呼吸。 */
+.table__quip { display: block; margin-top: 6px; font-size: 11.5px; font-style: italic; opacity: .8; }
 
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .muted { color: var(--muted); }
@@ -165,6 +174,14 @@
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring);
 }
 .cfg-row__control select { max-width: 340px; }
+/* 数值字段：左右加减按钮，输入框占满中间 */
+.num-field { display: flex; align-items: center; gap: 6px; max-width: 560px; }
+.cfg-row__control .num-field input[type="number"] { flex: 1; width: auto; min-width: 0; }
+.num-field .icon-btn { height: var(--input-h); }
+/* 已经有左右按钮，隐藏浏览器自带的上/下箭头，避免两套控件 */
+.num-field input[type="number"]::-webkit-outer-spin-button,
+.num-field input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.num-field input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .cfg-row__title {
   display: inline-flex;
   align-items: center;
@@ -206,18 +223,29 @@
 .path-row .fh-btn,
 .path-row .icon-btn { height: var(--input-h); }
 
+/* ---------------------------------------------------------------- 列表搜索 */
+.list-search {
+  width: 260px; max-width: 100%; height: var(--input-h); margin-bottom: 10px; padding: 0 10px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--bg); color: var(--text); font: inherit; font-size: 13px;
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.list-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+
 /* ---------------------------------------------------------------- 日志筛选 */
 .filter-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin-bottom: 10px;
 }
-.filter-bar input {
+.filter-bar input, .filter-bar select {
   height: 32px; padding: 0 10px; width: 170px;
   border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
   background: var(--bg); color: var(--text); font-size: 12px;
   transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
-.filter-bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+.filter-bar input:focus, .filter-bar select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+/* 重置与查询是一组：都作用于筛选条件，放在筛选行末尾 */
+.filter-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .filter-toggle {
   display: inline-flex; align-items: center; gap: 4px;
   margin-bottom: 10px; padding: 0;
@@ -261,30 +289,6 @@
 }
 .matrix-grid .kv-row { grid-template-columns: 130px minmax(0, 1fr); }
 .card__v.small { font-size: 13px; font-weight: 500; }
-
-/* ---------------------------------------------------------------- 配置版本行
-   三列：版本号 / 说明 / 操作按钮。之前复用 2 列的 .kv-row，第三个子元素被挤到
-   下一行第 1 列，按钮竖排堆在版本号下方。 */
-.ver-row {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr) auto;
-  gap: 16px;
-  align-items: center;
-  min-height: 44px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-}
-.ver-row:last-child { border-bottom: 0; }
-.ver-row .k {
-  display: flex; align-items: center; gap: 6px;
-  color: var(--muted);
-}
-.ver-row .v { overflow-wrap: anywhere; }
-.ver-row .n {
-  display: flex; align-items: center; gap: 6px;
-  justify-content: flex-end; white-space: nowrap;
-}
 
 
 

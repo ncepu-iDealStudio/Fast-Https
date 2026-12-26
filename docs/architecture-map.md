@@ -1,6 +1,6 @@
 # Fast-Https 当前架构地图与验证基线
 
-更新时间：2026-11-08。本文记录当前 package 盘点与依赖方向。目录和依赖关系以源码 import 及 `tests/arch` 的约束测试为准。
+更新时间：2026-12-25。本文记录当前 package 盘点与依赖方向。目录和依赖关系以源码 import 及 `tests/arch` 的约束测试为准。
 
 2026-10-24 数据面重构要点：`utils/*` 上移为 `infra/*`；`modules/core` 拆分为契约层 `core` 与数据面运行时 `runtime`；处理器注册表由定长数组改为 map；`core.Services` 补齐停机钩子；日志统一为 zerolog 单出口 JSON。
 
@@ -19,6 +19,7 @@
 | 可插拔功能 | `modules/*` | 下层 + `runtime/{listener,request,response,dynlog}` | 不允许依赖 `runtime/{server,events,filters,metrics}` |
 | 管理核心 | `management/*` | `infra`、`config`、`modules/site`、`modules/certmanager`、`management` | 不允许依赖数据面运行时、`core` 或组合根。读 `/runtime` 只走标准库 HTTP（`management/rtclient`），不 import `runtime/metrics` |
 | 独立监控进程 | `monitor` | 仅 `monitor` 与标准库 | 只读本机 `GET /runtime` 与 PID 文件，自己写状态与事件文件；不依赖数据面、管理核心与组合根，也不被 Server 启动 |
+| 独立运维 Agent | `agent` | `agent`、标准库、纯 Go SQLite、平台接口 | 尾读 Monitor 事件，只读调用 CLI 与 `GET /runtime`。显式启用卡死恢复时，常驻循环核实双通道故障并请求 Windows 守护进程或 systemd 重启固定服务。不依赖数据面与管理核心 |
 | 组合根 | `cmd`、`init`、根 `main` | 任意 | 唯一允许装配全部层的地方 |
 
 ## 2. Package 与生产职责
@@ -26,7 +27,8 @@
 | Package / 路径 | 职责和主要入口 | 默认服务器路径 |
 | --- | --- | --- |
 | 根 `fast-https` | 主服务器 `main`，调用 `cmd.RootCmd()` | 是 |
-| `cmd` | Cobra 命令、start/stop/reload/status、`service`/`runtime`/`config`/`site` 等管理命令、`acme` 配置向导（`huh` 表单 + 参数模式）、PID 和平台信号处理；`RegisterHandlers` / `RegisterServices` 是唯一的装配点；写完 PID 后在 `127.0.0.1:9088` 提供 `GET /runtime` | 是 |
+| `cmd` | Cobra 命令、start/stop/reload/status、`service`/`runtime`/`config`/`site` 等管理命令、`acme` 配置向导（`huh` 表单 + 参数模式）、PID 和平台信号处理；`RegisterHandlers` / `RegisterServices` 是唯一的装配点；写完 PID 后在 `127.0.0.1:9088` 提供 `GET /runtime`，并在 `127.0.0.1:9089` 提供带令牌的 `POST /renew` | 是 |
+| `cmd/internal/servicecmd` | Windows 后台启动时由独立守护进程等待 Server 退出，按工作目录接收停止事件。只在已就绪的 Server 异常退出后限次重启。前台模式和 Unix 的服务托管方式保持原状 | 是 |
 | `config` | 配置模型、JSON/include 读取、验证、路径和全局运行配置 | 是 |
 | `init` | 配置、日志、证书、缓存初始化 | 是 |
 | `infra/banner` | 彩色横幅、版本号与初始化阶段提示（版本由组合根注入） | 由组合根调用 |
@@ -52,7 +54,9 @@
 | `management/svcctl` | 受控 reload：校验、新增端口预检、发信号；读得到快照时 `WaitRuntime`（生成号加一、pid/`started_at` 不变），否则 `WaitBasic` | `service reload`、`config apply` |
 | `management/diagnose` | 只读健康汇总。`runtime` 读 `/runtime`（连不上为 warning）；`monitor` 读状态文件（未安装为 ok，过期为 warning） | `diagnose` |
 | `management/monview` | 只读 Monitor 的 `status.json` 与 `events.jsonl`。不连接 Monitor 进程；文件不存在视为未安装 | `monitor status` / `monitor events` |
-| `monitor` | 独立 Monitor 进程：周期读本机 `GET /runtime`，把原始快照追加到 `snapshots.jsonl`；`rules.go` 里的确定性规则（不可达/恢复、进程重启、5xx 比例、端口探测与疑似卡死，后两条可关）写事件到 `events.jsonl`，并原子更新 `status.json`；事件与快照按单文件上限自轮转 | 独立可执行程序，随 deb/rpm/apk 与归档发布，有独立的 systemd 单元；Server 不依赖它 |
+| `management/agentview` | 只读 Agent 的 `agent.db` 与 `metrics.db`。不启动 Agent。没有库或没有心跳时 `agent status` 为 `unknown`，30 秒内的心跳为 `online` | `agent status` / `metrics` / `metrics history` / `tasks` / `approvals` / `audit` / `escalations` |
+| `agent` | 独立运维进程：尾读 `events.jsonl` 与 `latest.json`，写规则诊断、资源历史摘要、可选模型辅助分析、告警投递与待审批（支持人工批准 `upstream drain/undrain` 及显式启用的卡死自动重启，带过载防误重启门禁） | 独立可执行程序，随 deb/rpm/apk 与归档发布，有独立的 systemd 单元（默认不 enable）；Server 不依赖它 |
+| `monitor` | 独立 Monitor 进程：周期读本机 `GET /runtime` 与本机/进程资源，写 `snapshots.jsonl`、`latest.json`、`events.jsonl` 与 `status.json`；规则覆盖不可达/恢复、重启、5xx 比例、端口探测、疑似卡死、证书到期、持续过载、内存增长与低磁盘 | 独立可执行程序，随 deb/rpm/apk 与归档发布，有独立的 systemd 单元；Server 不依赖它 |
 | `desktop/` | Wails v3 桌面管理端，独立 Go module；CLI 的图形前端，数据与操作全部转交 `fast-https <cmd> --json` | 独立可执行程序 |
 | `tests`、`tests/client_test`、`tests/unit_test/...`、`tests/arch` | 根测试入口、子进程 E2E、集中式单测、分层约束 | 测试专用 |
 
@@ -109,7 +113,7 @@
 | Go CI | `.workflow/go-test.yml` 使用 Go 1.27.1，执行 `go test ./...` |
 | Windows 本地测试 | 直接 `go test -p 1 ./...`（并行测试 exe 在 Windows 上会偶发 `Access is denied`） |
 
-运行配置和默认资源仍按安装包布局提供；配置路径由工作目录和 `config` 常量共同决定。架构迁移不能只移动 Go package，还必须同步检查 Docker、GoReleaser、RPM 和工作目录相关契约。`httpdoc/`、`config/*.json`、`config/cert/` 是随包发布的运行资源（FHS 计划见 [fhs-layout-plan.md](develop/plans/fhs-layout-plan.md)），不放进 `build/`；`build/` 只放构建脚本、打包配方与 Dockerfile。
+运行配置和默认资源仍按安装包布局提供；配置路径由工作目录和 `config` 常量共同决定。架构迁移不能只移动 Go package，还必须同步检查 Docker、GoReleaser、RPM 和工作目录相关契约。`httpdoc/`、`config/*.json`、`config/cert/` 是随包发布的运行资源（FHS 计划见 [fhs-layout-plan.md](develop/archive/fhs-layout-plan.md)），不放进 `build/`；`build/` 只放构建脚本、打包配方与 Dockerfile。
 
 ## 7. 测试组织
 
@@ -119,7 +123,7 @@
 - 子进程集成测试：`tests/client_test/`。`TestProxyHTTPIntegration` 默认会跑；`TestReloadPortSwitchE2E` 需要 `FASTHTTPS_E2E_RELOAD=1`；`TestRuntimeProcessRestartE2E`、`TestRuntimeStatsTotalsE2E` 需要 `FASTHTTPS_E2E_RUNTIME=1`。
 - 根目录 `tests/fast-https_test.go` 覆盖初始化路径。
 
-不进入 `go test` 的文件：`tests/scripts/dev-test.sh`、`dev-test.ps1`（手工前台拉起服务），`tests/single/workloop.go`（独立 `main` 演示）。
+不进入 `go test` 的文件：`tests/scripts/dev-test.sh`、`dev-test.ps1`（手工前台拉起服务），`tests/single/httpclient/main.go`（手工 HTTP/HTTPS 客户端）。
 
 ## 8. 历史验证基线（2026-10-13）
 

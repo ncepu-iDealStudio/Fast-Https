@@ -4,6 +4,7 @@ package cmd
 import (
 	"errors"
 	"fast-https/cmd/internal/acmecmd"
+	"fast-https/cmd/internal/cachecmd"
 	"fast-https/cmd/internal/cli"
 	"fast-https/cmd/internal/configcmd"
 	"fast-https/cmd/internal/inspectcmd"
@@ -74,7 +75,11 @@ func commandList() []command {
 		{
 			name:        "cert",
 			description: cli.T("查看证书状态与检查证书", "list and check certificates"),
-			register:    inspectcmd.NewCertCmd,
+			register: func() *cobra.Command {
+				root := inspectcmd.NewCertCmd()
+				root.AddCommand(newCertRenewCmd())
+				return root
+			},
 		},
 		{
 			name:        "logs",
@@ -92,8 +97,13 @@ func commandList() []command {
 			register:    inspectcmd.NewMonitorCmd,
 		},
 		{
+			name:        "agent",
+			description: cli.T("查询 Agent 任务和审计，处理审批与人工升级", "inspect agent history and manage approvals and escalations"),
+			register:    newAgentCmd,
+		},
+		{
 			name:        "operation",
-			description: cli.T("查询管理操作记录", "query management operations"),
+			description: cli.T("查询管理操作记录（含回滚、失败与重载）", "query management operations (including rollback, failures and reloads)"),
 			register:    inspectcmd.NewOperationCmd,
 		},
 		{
@@ -103,13 +113,23 @@ func commandList() []command {
 		},
 		{
 			name:        "config",
-			description: cli.T("查看解析后的运行时路径", "inspect resolved runtime paths"),
+			description: cli.T("查看路径、显示与校验配置，管理 tls/proxy、版本、差异、应用与回滚", "inspect paths, show and validate config, manage tls/proxy, versions, diffs, applies and rollbacks"),
 			register:    configcmd.NewConfigCmd,
 		},
 		{
 			name:        "site",
 			description: cli.T("管理 http.include 目录下的站点文件", "manage site files under http.include"),
 			register:    sitecmd.NewSiteCmd,
+		},
+		{
+			name:        "cache",
+			description: cli.T("管理主配置里的缓存区", "manage cache zones in the main config"),
+			register:    cachecmd.NewCacheCmd,
+		},
+		{
+			name:        "upstream",
+			description: cli.T("临时摘除或恢复一个上游地址", "drain or restore one upstream address"),
+			register:    newUpstreamCmd,
 		},
 	}
 }
@@ -207,8 +227,7 @@ func usage() {
 func runCommand(args []string) error {
 	// 如果没有参数，也能启动服务器
 	if len(args) == 0 {
-		StartHandler()
-		return nil
+		return StartHandler()
 	}
 
 	for _, c := range commandList() {
@@ -247,6 +266,10 @@ func StartHandler() error {
 	// （见 runInForeground）。
 	if !runInForeground() {
 		pid, isParent, err := servicecmd.Daemonize()
+		// Windows 守护进程在此等待整个服务周期，结束后不能再启动一个前台实例。
+		if isParent && pid == 0 {
+			return err
+		}
 		if err != nil {
 			logging.ConsoleLog.Warn().Msgf("run in background failed: %v, staying in foreground", err)
 		} else if isParent {
@@ -258,6 +281,10 @@ func StartHandler() error {
 			// 调用方只看到一句 stale pid，真正的原因无处可查。
 			if err := servicecmd.WaitDaemonStarted(pid, daemonStartTimeout); err != nil {
 				return err
+			}
+			// Windows 上直接子进程是守护进程，PID 文件始终指向业务进程。
+			if serverPID, readErr := procctl.ReadPid(config.PID_FILE); readErr == nil {
+				pid = serverPID
 			}
 			logging.ConsoleLog.Info().Msgf("fast-https started in background, pid %d, logs in %s",
 				pid, config.Current().LogRoot)
@@ -285,6 +312,8 @@ func StartHandler() error {
 	// 本机只读快照：写完 PID 就监听，InitSystem（含首次生成 CA）期间
 	// 返回 state:starting。绑定失败不影响业务端口。
 	_ = servicecmd.StartRuntimeEndpoint()
+	// 续期通道是另一个端口。令牌每次启动重写。绑定失败不影响业务端口。
+	_ = StartRenewEndpoint()
 
 	// output logo, make initialization and start server
 	banner.PrintLogo(config.CURRENT_VERSION)
@@ -294,7 +323,7 @@ func StartHandler() error {
 	banner.PrintInitialEnd()
 
 	servicecmd.RegisterHandlers()
-	servicecmd.RegisterServices()
+	RegisterServices()
 	server := server.ServerInit()
 	// 监听已经建立（端口全部绑定成功）：通知父进程启动成功。
 	// 前台运行（容器 / systemd / FASTHTTPS_FOREGROUND=1）时这里是空操作。
@@ -319,6 +348,13 @@ const daemonStartTimeout = 10 * time.Second
 // 返回值：
 // - error：返回可能发生的错误
 func StopHandler() error {
+	// 即使旧 PID 已失效，也要先取消守护进程等待中的重启。
+	if handled, err := servicecmd.StopSupervised(); handled || err != nil {
+		if err == nil {
+			logging.ConsoleLog.Info().Msg("fast-https stopped")
+		}
+		return err
+	}
 
 	pid, err := procctl.ReadPid(config.PID_FILE)
 	if err != nil {
@@ -352,6 +388,12 @@ func StopHandler() error {
 			logging.ConsoleLog.Info().Msgf("fast-https is not running (pid %d)", pid)
 			return nil
 		}
+		// 进程是别的用户（通常是 root）启动的：没有权限发信号。pid 文件
+		// 必须保留，否则用户改用 sudo stop 时也找不到进程了。
+		if errors.Is(err, os.ErrPermission) {
+			logging.ConsoleLog.Fatal().Msgf(
+				"fast-https (pid %d) was started by another user; re-run stop with sudo", pid)
+		}
 		logging.ConsoleLog.Fatal().Msgf("fast-https stop failed: %v", err)
 	}
 
@@ -379,7 +421,7 @@ func ReloadHandler() error {
 // 直接说到终端上——否则只有 daemon.log 里一行「reload kept previous config」，
 // 用户看到的是 reload 成功退出却什么都没变。
 func reload(configPath, pidPath string) error {
-	if err := validateConfig(configPath); err != nil {
+	if err := config.ValidateConfigFile(configPath); err != nil {
 		return fmt.Errorf("配置未通过校验，已保留运行中的配置：%w", err)
 	}
 
@@ -412,15 +454,13 @@ func reload(configPath, pidPath string) error {
 	err = servicecmd.SignalReloadProcess(process, pid)
 
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			logging.ConsoleLog.Fatal().Msgf(
+				"fast-https (pid %d) was started by another user; re-run reload with sudo", pid)
+		}
 		logging.ConsoleLog.Fatal().Msgf("fast-https reload failed: %v", err)
 	}
 	return nil
-}
-
-// validateConfig 用主配置同一套 schema 校验一个配置文件及其 include，
-// 不监听端口、不写 pid，也不打印任何东西。
-func validateConfig(path string) error {
-	return config.ValidateConfigFile(path)
 }
 
 func statusHandler() error {
@@ -573,10 +613,4 @@ func WritePid(path string) error { return procctl.WritePid(path) }
 func RegisterHandlers() { servicecmd.RegisterHandlers() }
 
 // RegisterServices 注册所有自定义服务。
-func RegisterServices() { servicecmd.RegisterServices() }
-
-// StartRuntimeEndpoint 启动运行时查询端点。
-func StartRuntimeEndpoint() error { return servicecmd.StartRuntimeEndpoint() }
-
-// StopRuntimeEndpoint 关闭运行时查询端点。
-func StopRuntimeEndpoint() { servicecmd.StopRuntimeEndpoint() }
+func RegisterServices() { servicecmd.RegisterServices(StopRenewEndpoint) }

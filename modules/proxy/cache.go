@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/timeutil"
 	"fast-https/modules/cache"
@@ -13,34 +14,29 @@ import (
 // 只放行幂等方法：其余方法可能改变上游状态，缓存它们的响应会造成数据错乱。
 var defaultCacheMethods = []string{"GET", "HEAD"}
 
-// ProxyCache 保存某个 location 的 proxy_cache 配置。
+// ProxyCache 是某个 location 引用的缓存区策略。
 type ProxyCache struct {
-	key     string
+	zone    string
 	valid   []string
 	path    string
-	methods []string
 	maxSize int
 }
 
-// NewProxyCache 构造一个 location 的缓存策略。
-// methods 为空时使用 defaultCacheMethods。
-func NewProxyCache(key string, valid []string, path string, methods []string, maxSize int) *ProxyCache {
+// NewProxyCache 用主配置里的缓存区构造 location 的策略。
+// 站点不再持有目录、容量与键：这些都属于缓存区。
+func NewProxyCache(zone config.CacheZone) *ProxyCache {
 	return &ProxyCache{
-		key:     key,
-		valid:   valid,
-		path:    path,
-		methods: methods,
-		maxSize: maxSize,
+		zone:    zone.Name,
+		valid:   zone.Valid,
+		path:    zone.Path,
+		maxSize: zone.MaxSize,
 	}
 }
 
-// methodAllowed 判断该请求方法是否允许读写缓存。
+// methodAllowed 判断该请求方法允许读写缓存。方法固定为 GET 与 HEAD：
+// 集群共享的缓存区不应该被 PUT/POST 的响应污染。
 func (pc *ProxyCache) methodAllowed(method string) bool {
-	methods := pc.methods
-	if len(methods) == 0 {
-		methods = defaultCacheMethods
-	}
-	for _, allowed := range methods {
+	for _, allowed := range defaultCacheMethods {
 		if strings.EqualFold(strings.TrimSpace(allowed), method) {
 			return true
 		}
@@ -48,12 +44,13 @@ func (pc *ProxyCache) methodAllowed(method string) bool {
 	return false
 }
 
-// CacheKey 返回该请求的缓存键；未配置 key 或 path 时返回空串。
+// CacheKey 返回该请求的缓存键；未引用缓存区或区没有目录时返回空串。
+// 键里带区名：两个区即使 URI 相同也不会命中彼此的条目。
 func (pc *ProxyCache) CacheKey(ev *core.Event) string {
-	if pc.key == "" || pc.path == "" {
+	if pc.zone == "" || pc.path == "" {
 		return ""
 	}
-	return cache.GetMd5(ev.GetCommandParsedStr(pc.key))
+	return cache.GetMd5(pc.zone + "|" + ev.GetCommandParsedStr("$host$request_uri"))
 }
 
 // ExpireFor 返回状态码对应的缓存时长（秒），0 表示该响应不缓存。
@@ -82,12 +79,12 @@ func (pc *ProxyCache) ExpireFor(status int) int {
 }
 
 // Serve 命中缓存时把条目还原进 ev.RR.Res，并返回状态码。
-// 未命中、客户端要求不走缓存、或者键为空都返回 false。
+// 未命中、客户端要求不走缓存、携带认证凭据、或者键为空都返回 false。
 func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 	if !pc.methodAllowed(ev.RR.Req.Method) {
 		return 0, false
 	}
-	if pc.clientDisablesCache(ev) {
+	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return 0, false
 	}
 	key := pc.CacheKey(ev)
@@ -103,12 +100,21 @@ func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 }
 
 // Store 把当前响应写入缓存。status 为上游返回的状态码。
+// HEAD 响应没有正文（但允许在 Serve 中读命中 GET 缓存），禁止把 HEAD 的空包体写进共享缓存以免把后续 GET 投毒成 0 字节。
 func (pc *ProxyCache) Store(ev *core.Event, status int) {
-	if !pc.methodAllowed(ev.RR.Req.Method) {
+	if !pc.methodAllowed(ev.RR.Req.Method) || strings.EqualFold(strings.TrimSpace(ev.RR.Req.Method), "HEAD") {
+		return
+	}
+	// 请求 no-cache 要求回源，允许用可缓存的新响应刷新旧条目。
+	// no-store 或携带认证信息的请求仍然不能写入共享缓存。
+	if strings.Contains(strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control")), "no-store") || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return
 	}
 	key := pc.CacheKey(ev)
 	if key == "" || ev.RR.Res == nil {
+		return
+	}
+	if pc.responseDisablesCache(ev.RR.Res) {
 		return
 	}
 	expire := pc.ExpireFor(status)
@@ -119,14 +125,33 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 		FirstLine: ev.RR.Res.FirstLine,
 		Status:    status,
 		Headers:   cacheableHeaders(ev.RR.Res.Headers),
-		Data:      ev.RR.Res.Body,
+		Data:      append([]byte(nil), ev.RR.Res.Body...),
 	})
 }
 
 // clientDisablesCache 判断请求是否显式要求不使用缓存。
 func (pc *ProxyCache) clientDisablesCache(ev *core.Event) bool {
-	directive := strings.ToLower(ev.RR.Req.Headers["Cache-Control"])
+	directive := strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control"))
 	return strings.Contains(directive, "no-cache") || strings.Contains(directive, "no-store")
+}
+
+// responseDisablesCache 判断上游响应是否声明不可进入共享缓存，
+// 或已带上游 Content-Encoding（缓存键不含 Accept-Encoding，存已压缩体会导致不支持该编码的客户端收到乱码）。
+func (pc *ProxyCache) responseDisablesCache(res *response.Response) bool {
+	if res == nil {
+		return true
+	}
+	cc := strings.ToLower(res.Headers["Cache-Control"])
+	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") || strings.Contains(cc, "private") {
+		return true
+	}
+	if strings.TrimSpace(res.Headers["Vary"]) == "*" {
+		return true
+	}
+	if strings.TrimSpace(res.Headers["Content-Encoding"]) != "" {
+		return true
+	}
+	return false
 }
 
 // droppedHeaders 是回放缓存响应时必须剔除的头。
@@ -169,6 +194,6 @@ func cachedResponse(entry *cache.CacheEntry) *response.Response {
 	res.SetHeader("Server", "Fast-Https")
 	res.SetHeader("Date", response.CachedDate())
 	res.SetHeader("Content-Length", strconv.Itoa(len(entry.Data)))
-	res.Body = entry.Data
+	res.Body = append([]byte(nil), entry.Data...)
 	return res
 }

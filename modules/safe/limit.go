@@ -4,6 +4,7 @@ import (
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/runtime/dynlog"
+	"fast-https/runtime/request"
 	"fast-https/runtime/response"
 	"sync"
 	"time"
@@ -13,17 +14,22 @@ import (
 
 // limiterIdleTTL 是 per-IP 限流器的空闲回收阈值：超过它没有请求的
 // IP 条目在周期清扫时删除，map 不随历史客户端无界增长。
-const limiterIdleTTL = 5 * time.Minute
+const (
+	limiterIdleTTL   = 5 * time.Minute
+	limiterSweepStep = 30 * time.Second
+	maxIPBuckets     = 100000
+)
 
 // ipLimiters 为每个客户端 IP 维护独立的令牌桶。
 //
 // 此前全进程共用一个 rate.Limiter，一个慢客户端就能把 burst 消耗光，
 // 拒掉所有人；按 IP 分桶后各客户端互不影响。
 type ipLimiters struct {
-	mu       sync.Mutex
-	limiters map[string]*ipLimiter
-	rate     rate.Limit
-	burst    int
+	mu        sync.Mutex
+	limiters  map[string]*ipLimiter
+	rate      rate.Limit
+	burst     int
+	lastSweep time.Time
 }
 
 type ipLimiter struct {
@@ -31,27 +37,32 @@ type ipLimiter struct {
 	lastSeen time.Time
 }
 
-var g_ips *ipLimiters
-
-func limitInit() {
-	il := &ipLimiters{
-		limiters: make(map[string]*ipLimiter),
-		rate:     everyFromRate(config.Current().Limit.Rate),
-		burst:    config.Current().Limit.Burst,
-	}
-	il.resetBucketsLocked()
-	g_ips = il
-	// 控制面运行时调整过的参数以 overlay 形式存活，不被 reload 冲掉
-	applyRateOverlay()
+var g_ips = &ipLimiters{
+	limiters: make(map[string]*ipLimiter),
+	rate:     rate.Inf,
 }
 
-// everyFromRate 把"每秒 rate 个请求"换算成 rate.Every 的间隔。
+func limitInit() {
+	cfg := config.Current().Limit
+	r := cfg.Rate
+	b := cfg.Burst
+	if ovSet, ovRate, ovBurst := rateOverlayState(); ovSet {
+		r, b = ovRate, ovBurst
+	}
+	g_ips.mu.Lock()
+	g_ips.rate = everyFromRate(r)
+	g_ips.burst = b
+	g_ips.resetBucketsLocked()
+	g_ips.mu.Unlock()
+}
+
+// everyFromRate 把"每秒 rate 个请求"换算成 rate.Limit。
 // rate<=0 时返回 Inf（不限流），与旧实现的行为一致。
 func everyFromRate(rps int) rate.Limit {
 	if rps <= 0 {
 		return rate.Inf
 	}
-	return rate.Every(time.Duration(1000/rps) * time.Millisecond)
+	return rate.Limit(rps)
 }
 
 // setRate 运行时调整限流参数并清空既有桶（新请求按新参数建桶）。
@@ -73,11 +84,11 @@ func (il *ipLimiters) resetBucketsLocked() {
 func (il *ipLimiters) state() RateLimitState {
 	il.mu.Lock()
 	defer il.mu.Unlock()
-	rate := 0
-	if il.rate > 0 {
-		rate = int(il.rate)
+	r := 0
+	if il.rate > 0 && il.rate != rate.Inf {
+		r = int(il.rate)
 	}
-	return RateLimitState{Rate: rate, Burst: il.burst, Buckets: len(il.limiters)}
+	return RateLimitState{Rate: r, Burst: il.burst, Buckets: len(il.limiters)}
 }
 
 // RateLimitState 是全局 per-IP 限流的状态采样。
@@ -92,10 +103,23 @@ func (il *ipLimiters) allow(ip string) bool {
 	il.mu.Lock()
 	defer il.mu.Unlock()
 
+	// 未配置限流（rate.Inf）时直接放行，避免无意义创建 per-IP 桶占用内存。
+	if il.rate == rate.Inf {
+		return true
+	}
+
 	now := time.Now()
-	il.sweepLocked(now)
+	if il.lastSweep.IsZero() || now.Sub(il.lastSweep) >= limiterSweepStep {
+		il.sweepLocked(now)
+	}
 	l, ok := il.limiters[ip]
 	if !ok {
+		if len(il.limiters) >= maxIPBuckets {
+			il.sweepLocked(now)
+			if len(il.limiters) >= maxIPBuckets {
+				return false
+			}
+		}
 		l = &ipLimiter{lim: rate.NewLimiter(il.rate, il.burst)}
 		il.limiters[ip] = l
 	}
@@ -105,6 +129,7 @@ func (il *ipLimiters) allow(ip string) bool {
 
 // sweepLocked 删除长时间不活跃的 IP 桶，调用方必须已持锁。
 func (il *ipLimiters) sweepLocked(now time.Time) {
+	il.lastSweep = now
 	for ip, l := range il.limiters {
 		if now.Sub(l.lastSeen) >= limiterIdleTTL {
 			delete(il.limiters, ip)
@@ -121,16 +146,15 @@ func Bucket(ev *core.Event) bool {
 	}
 	stats.rateLimitRejected.Add(1)
 
+	if ev.RR.Req == nil {
+		ev.RR.Req = request.RequestInit(false)
+	}
+
 	// write <403> and close
-	logReject(ev, ReasonRateLimit)
+	logReject(ev, ReasonRateLimit, "servers_limit.limit")
 	log := dynlog.DynLogger{}
 	dynlog.Log(&log, ev)
 
-	// HTTP/2 下底层连接由协议栈持有，直接 Read 会吞掉帧数据。
-	if ev.RR.Req == nil || !ev.RR.Req.H2 {
-		buffer := make([]byte, 1024)
-		ev.Conn.Read(buffer)
-	}
 	ev.RR.Res = response.DefaultTooMany()
 	ev.WriteResponseClose(nil)
 	return false

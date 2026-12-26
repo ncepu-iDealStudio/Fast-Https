@@ -191,7 +191,7 @@ func logRootFromConfig(dir string) string {
 		return ""
 	}
 	var raw map[string]any
-	if json.Unmarshal(data, &raw) != nil {
+	if json.Unmarshal(StripJSONC(data), &raw) != nil {
 		return ""
 	}
 	v, _ := raw["log_root"].(string)

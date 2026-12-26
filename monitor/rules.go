@@ -39,17 +39,24 @@ type counterSample struct {
 //
 // 它只读 Observation 与自身状态：不打日志、不写文件、不发告警、不改 Server。
 type Engine struct {
-	cooldown    time.Duration
-	ratio       float64
-	minRequests uint64
-	portProbe   bool
-	stuckHint   bool
-	pidFile     string
-	dial        dialer
+	plannedStop    bool
+	configuredStop bool
+	cooldown       time.Duration
+	ratio          float64
+	minRequests    uint64
+	portProbe      bool
+	stuckHint      bool
+	pidFile        string
+	dial           dialer
 
-	failStreak  int
-	unreachable bool
-	lastKind    FailKind
+	endpoint      string
+	interval      time.Duration
+	lastAt        time.Time
+	successStreak int
+	failStreak    int
+	unreachable   bool
+	incidentID    string
+	lastKind      FailKind
 
 	haveBase  bool
 	pid       int
@@ -79,20 +86,31 @@ func newEngine(cfg Config, dial dialer) *Engine {
 		minReq = DefaultFiveXXMinRequests
 	}
 	return &Engine{
-		cooldown:    cfg.Cooldown.D(),
-		ratio:       ratio,
-		minRequests: uint64(minReq),
-		portProbe:   cfg.PortProbe,
-		stuckHint:   cfg.StuckHint,
-		pidFile:     cfg.PidFile,
-		dial:        dial,
-		lastFired:   map[string]time.Time{},
-		portState:   map[string]bool{},
+		configuredStop: cfg.plannedStop(),
+		endpoint:       eventID(Event{Type: "endpoint", Message: cfg.SnapshotURL}),
+		interval:       cfg.Interval.D(),
+		cooldown:       cfg.Cooldown.D(),
+		ratio:          ratio,
+		minRequests:    uint64(minReq),
+		portProbe:      cfg.PortProbe,
+		stuckHint:      cfg.StuckHint,
+		pidFile:        cfg.PidFile,
+		dial:           dial,
+		lastFired:      map[string]time.Time{},
+		portState:      map[string]bool{},
 	}
 }
 
 // Observe 把一次采集结果翻译成事件。时间取 obs.At，测试可以直接给假时间。
 func (e *Engine) Observe(obs Observation) []Event {
+	if !e.lastAt.IsZero() && (!obs.At.After(e.lastAt) || obs.At.Sub(e.lastAt) > 3*e.interval) {
+		e.successStreak = 0
+		if !e.unreachable {
+			e.failStreak = 0
+			e.lastKind = CollectOK
+		}
+	}
+	e.lastAt = obs.At
 	if obs.Kind != CollectOK {
 		return e.onFailure(obs)
 	}
@@ -109,6 +127,11 @@ func (e *Engine) FailureText(obs Observation) string {
 }
 
 func (e *Engine) onFailure(obs Observation) []Event {
+	e.successStreak = 0
+	if e.failStreak == 0 && !e.unreachable {
+		// 第一条错误就关联端点、原实例和故障开始时间，冷启动没有实例时仍可配对。
+		e.incidentID = eventID(Event{Type: EventUnreachable, Rule: EventUnreachable, Message: e.endpoint + " " + obs.At.UTC().Format(time.RFC3339Nano), Summary: &EventSummary{PID: e.pid, StartedAt: e.startedAt}})
+	}
 	e.failStreak++
 	var events []Event
 	// 坏法变了就先记一条：非 200、坏 JSON、版本不认识都不该等到第三次才暴露。
@@ -119,6 +142,7 @@ func (e *Engine) onFailure(obs Observation) []Event {
 	}
 	e.lastKind = obs.Kind
 	if e.failStreak >= failThreshold && !e.unreachable {
+		e.plannedStop = e.configuredStop
 		e.unreachable = true
 		msg := fmt.Sprintf("%d consecutive collection failures: %s", e.failStreak, e.FailureText(obs))
 		if ev, ok := e.fire(obs, EventUnreachable, "error", msg, nil, false); ok {
@@ -133,15 +157,25 @@ func (e *Engine) onFailure(obs Observation) []Event {
 
 func (e *Engine) onSuccess(obs Observation) []Event {
 	var events []Event
+	restarted := e.haveBase && (obs.Snapshot.Server.PID != e.pid || obs.Snapshot.Server.StartedAt != e.startedAt)
 	if e.unreachable {
-		e.unreachable = false
-		if ev, ok := e.fire(obs, EventRecovered, "info", "snapshot is readable again", summaryOf(obs.Snapshot), false); ok {
-			events = append(events, ev)
+		if restarted {
+			e.successStreak = 0
+		}
+		if obs.Snapshot.Server.State == "running" && (obs.Probe == "" || obs.Probe == "healthy") {
+			e.successStreak++
+		} else {
+			e.successStreak = 0
+		}
+		if e.successStreak >= 2 {
+			e.unreachable = false
+			e.successStreak = 0
+			if ev, ok := e.fire(obs, EventRecovered, "info", "two consecutive successful observations", summaryOf(obs.Snapshot), false); ok {
+				events = append(events, ev)
+			}
 		}
 	}
 
-	// 进程重启：PID 或 started_at 变化。累计值从头开始，窗口一起清空。
-	restarted := e.haveBase && (obs.Snapshot.Server.PID != e.pid || obs.Snapshot.Server.StartedAt != e.startedAt)
 	if restarted {
 		msg := fmt.Sprintf("server restarted: pid %d -> %d, started_at %q -> %q",
 			e.pid, obs.Snapshot.Server.PID, e.startedAt, obs.Snapshot.Server.StartedAt)
@@ -263,13 +297,18 @@ func (e *Engine) portRule(obs Observation) []Event {
 	for i := 0; i < len(targets); i++ {
 		r := <-results
 		prev, known := e.portState[r.addr]
-		e.portState[r.addr] = r.up
-		if r.up || (known && !prev) {
-			// 通的，或者上次就已经判过不通：不重复写。
+		if r.up {
+			e.portState[r.addr] = true
+			continue
+		}
+		if known && !prev {
+			// 上次已经报告过不通：不重复写。
 			continue
 		}
 		msg := fmt.Sprintf("listener %s is not reachable while /runtime is up", r.addr)
 		if ev, ok := e.fire(obs, EventPortProbe, "warning", msg, summaryOf(obs.Snapshot), true); ok {
+			// 仅在真正发出告警后才标记该端口为已告警不通，防止冷却抑制导致端口被永久静默。
+			e.portState[r.addr] = false
 			events = append(events, ev)
 		}
 	}
@@ -315,6 +354,14 @@ func (e *Engine) resetStuck() {
 
 // fire 组装一条事件。useCooldown 为真时，同一条规则在冷却期内不重复写。
 func (e *Engine) fire(obs Observation, rule, severity, message string, summary *EventSummary, useCooldown bool) (Event, bool) {
+	incident := e.incidentID
+	if rule != EventUnreachable && rule != EventRecovered && rule != EventCollectError {
+		incident = eventID(Event{Type: rule, Message: obs.At.UTC().Format(time.RFC3339Nano)})
+	}
+	return e.fireWithIncident(obs, rule, severity, message, summary, incident, useCooldown)
+}
+
+func (e *Engine) fireWithIncident(obs Observation, rule, severity, message string, summary *EventSummary, incident string, useCooldown bool) (Event, bool) {
 	if useCooldown && e.cooldown > 0 {
 		if last, ok := e.lastFired[rule]; ok && obs.At.Sub(last) < e.cooldown {
 			return Event{}, false
@@ -322,12 +369,13 @@ func (e *Engine) fire(obs Observation, rule, severity, message string, summary *
 	}
 	e.lastFired[rule] = obs.At
 	return Event{
-		Time:     obs.At.Format(TimeFormat),
-		Type:     rule,
-		Rule:     rule,
-		Severity: severity,
-		Message:  message,
-		Summary:  summary,
+		IncidentID: incident,
+		Time:       obs.At.Format(TimeFormat),
+		Type:       rule,
+		Rule:       rule,
+		Severity:   severity,
+		Message:    message,
+		Summary:    summary,
 	}, true
 }
 

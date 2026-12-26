@@ -45,6 +45,7 @@ type acmeAnswers struct {
 // acmeOptions 是命令层可注入的运行时依赖，测试用它替换 stdin/stdout。
 type acmeOptions struct {
 	Path           string
+	RequestID      string
 	NonInteractive bool
 	DryRun         bool
 	// Accessible 强制 huh 走逐行问答模式。测试里用它避开 tty 检测，
@@ -52,6 +53,9 @@ type acmeOptions struct {
 	Accessible bool
 	In         io.Reader
 	Out        io.Writer
+	// Confirm 是非交互路径的写盘确认回调：非交互模式没有向导末屏的确认，
+	// 由命令层注入 cli.ConfirmWrite（终端问 y/N，脚本要求 --yes）。
+	Confirm func(action string) error
 }
 
 func NewAcmeCmd() *cobra.Command {
@@ -108,6 +112,7 @@ func registerAcmeSetupFlags(c *cobra.Command) {
 	f.String("storage", config.ACMECertStorageDir, cli.T("ACME 账户与订单缓存的目录", "directory for the ACME account and order cache"))
 	f.Bool("fallback-self-signed", true, cli.T("签发失败时继续用自签证书", "keep serving the self-signed certificate when issuance fails"))
 	f.Bool("non-interactive", false, cli.T("全部取值来自参数，不做任何提问", "take every value from flags, never prompt"))
+	f.Bool("yes", false, cli.T("确认写入（非交互且非 dry-run 时必填；终端中会询问 y/N）", "confirm the write (required for non-interactive runs; interactive terminals are asked y/N)"))
 	f.Bool("plain", false, cli.T("使用逐行问答代替全屏表单", "plain line-by-line prompts instead of the full-screen form"))
 	f.Bool("dry-run", false, cli.T("打印将要写入的配置而不是写盘", "print the patched config instead of writing it"))
 	f.String("config", config.CONFIG_FILE_PATH, cli.T("要改写的配置文件", "config file to patch"))
@@ -134,8 +139,9 @@ func runAcmeSetup(cmd *cobra.Command) error {
 
 	plain, _ := flags.GetBool("plain")
 	opts := acmeOptions{
-		Path:   path,
-		DryRun: dryRun,
+		Path:      path,
+		RequestID: cli.EnsureRequestID(cmd),
+		DryRun:    dryRun,
 		// --plain 强制走逐行问答：一题一行，适合脚本录制或不喜欢全屏 TUI 的场景。
 		Accessible: plain,
 		// 标准输入不是终端（systemd、容器、管道）时无法交互，
@@ -143,6 +149,7 @@ func runAcmeSetup(cmd *cobra.Command) error {
 		NonInteractive: nonInteractive || !cli.InteractiveAvailable(),
 		In:             cmd.InOrStdin(),
 		Out:            cmd.OutOrStdout(),
+		Confirm:        func(action string) error { return cli.ConfirmWrite(cmd, action) },
 	}
 	return setupACME(answers, opts)
 }
@@ -175,6 +182,13 @@ func setupACME(answers acmeAnswers, opts acmeOptions) error {
 		return err
 	}
 
+	// 非交互模式没有向导的末屏确认：参数校验通过后、写盘前补一次确认。
+	if opts.NonInteractive && !opts.DryRun && opts.Confirm != nil {
+		if err := opts.Confirm(cli.T("写入 acme 配置", "write acme config")); err != nil {
+			return err
+		}
+	}
+
 	if opts.DryRun {
 		patched, err := config.PreviewACMESection(opts.Path, cfg)
 		if err != nil {
@@ -184,7 +198,22 @@ func setupACME(answers acmeAnswers, opts acmeOptions) error {
 		return nil
 	}
 
-	if err := config.WriteACMESection(opts.Path, cfg); err != nil {
+	// 与 site.*、cache、config 段走同一条配置事务：校验、临时备份、原子切换
+	// 与 operation 记录都由事务引擎负责。
+	if _, err := cli.RunSectionTxn(cli.SectionTxnInput{
+		LiveMain:  opts.Path,
+		RequestID: opts.RequestID,
+		ID:        "acme.setup",
+		Summary:   "acme setup",
+		Args:      map[string]string{"config": opts.Path},
+		Mutate: func(candMain string) error {
+			patched, err := config.PreviewACMESection(candMain, cfg)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(candMain, patched, 0o644)
+		},
+	}); err != nil {
 		return err
 	}
 	fmt.Fprintf(opts.Out, "acme 配置已写入 %s\n", opts.Path)
@@ -234,8 +263,6 @@ func promptACME(answers *acmeAnswers, opts acmeOptions) error {
 			Value(&answers.CA)),
 	)
 
-	extra := extraACMEForm(answers)
-
 	advanced := huh.NewForm(
 		huh.NewGroup(huh.NewSelect[string]().
 			Title("挑战方式").
@@ -261,11 +288,13 @@ func promptACME(answers *acmeAnswers, opts acmeOptions) error {
 			Value(&answers.Fallback)),
 	)
 
-	// 顺序很关键：摘要必须等前三段答完再生成。
-	// huh 的 Note Description 是创建表单时就求值的静态字符串，
-	// 提前构造 confirm 会把打开向导前的旧值写进"即将写入"，
-	// 用户明明填了邮箱，摘要里却还是空的。
-	for _, form := range []*huh.Form{basic, extra, advanced} {
+	// 顺序很关键：必须先运行 basic 拿到用户选择的 CA，再按 answers.CA 构造 extra 表单
+	// （如 ZeroSSL 的 EAB 凭据或 custom 目录地址），最后再跑 advanced 和摘要确认。
+	if err := runACMEForm(basic, opts); err != nil {
+		return err
+	}
+	extra := extraACMEForm(answers)
+	for _, form := range []*huh.Form{extra, advanced} {
 		if form == nil {
 			continue
 		}

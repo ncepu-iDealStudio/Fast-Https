@@ -6,6 +6,7 @@ import (
 	"fast-https/infra/logging"
 	"fast-https/modules/appfirewall"
 	"fast-https/modules/auth"
+	"fast-https/modules/cache"
 	"fast-https/modules/certmanager"
 	"fast-https/modules/dev_mod"
 	"fast-https/modules/proxy"
@@ -16,7 +17,6 @@ import (
 	"fast-https/modules/websocket"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/metrics"
-	"strings"
 )
 
 // RegisterHandlers installs the production location handlers.
@@ -32,7 +32,7 @@ func RegisterHandlers() {
 // RegisterServices installs connection filters, location limits, authentication,
 // TCP proxy, WebSocket, and the post-listen security initialization.
 // A nil hook inside core allows the event, so this must run before ServerInit.
-func RegisterServices() {
+func RegisterServices(stopRenewEndpoint func()) {
 	core.SetServices(core.Services{
 		RejectConn:     rejectConn,
 		HandleListen:   handleListen,
@@ -43,10 +43,15 @@ func RegisterServices() {
 		RejectWAF: rejectWAF,
 		// ACME 的挑战应答钩子必须在监听器重载**之前**重新对齐：
 		// listenSsl 建 tls.Config 时读 TLSALPNEnabled()，晚一步就白重建。
-		BeforeListenReload: certmanager.ReconcileHooks,
+		// 缓存区目录也在这里补齐：运行时层不允许依赖 modules，只能由组合根挂钩子。
+		BeforeListenReload: func() {
+			certmanager.ReconcileHooks()
+			cache.GCacheContainer.EnsureDirs()
+		},
 		AfterListen:        afterListen,
 		AfterStop: func() {
 			StopRuntimeEndpoint()
+			stopRenewEndpoint()
 			afterStop()
 		},
 	})
@@ -55,6 +60,9 @@ func RegisterServices() {
 	certmanager.ReconcileHooks()
 	metrics.RegisterSection("upstream", func() (any, bool) {
 		return proxy.Snapshot()
+	})
+	metrics.RegisterSection("waf", func() (any, bool) {
+		return appfirewall.Snapshot()
 	})
 }
 
@@ -90,13 +98,12 @@ func rejectConn(ev *core.Event) bool {
 }
 
 func handleListen(ev *core.Event) bool {
-	// Kept from the previous listen filter: it compares the listener type with
-	// config.PROXY_TCP (3). Listener creation stores TCP as LisType 2, so this
-	// branch does not run for a "tcp" listen. ProxyEventTcp itself is covered
-	// by modules/proxy_tcp/event_proxy_tcp_test.go.
-	if ev.LisInfo.LisType == config.PROXY_TCP {
-		proxy_tcp.ProxyEventTcp(ev, ev.LisInfo.Cfgs()[0].ProxyAddr)
-		return true
+	if ev.LisInfo != nil && (ev.LisInfo.LisType == 2 || ev.LisInfo.LisType == config.PROXY_TCP) {
+		cfgs := ev.LisInfo.Cfgs()
+		if len(cfgs) > 0 {
+			proxy_tcp.ProxyEventTcp(ev, cfgs[0].ProxyAddr)
+			return true
+		}
 	}
 	if ev.Upgrade == "websocket" {
 		websocket.WebSocketHandler(ev)
@@ -107,11 +114,7 @@ func handleListen(ev *core.Event) bool {
 
 func rejectLocation(cfg *listener.ListenCfg, ev *core.Event) bool {
 	cl := safe.CountLimitFor(cfg.ID)
-	ip := ""
-	index := strings.LastIndex(ev.Conn.RemoteAddr().String(), ":")
-	if index != -1 {
-		ip = ev.Conn.RemoteAddr().String()[:index]
-	}
+	ip := safe.RemoteIP(ev)
 	if cl != nil && !cl.Insert(ip) {
 		safe.CountHandler(ev.RR)
 		return true

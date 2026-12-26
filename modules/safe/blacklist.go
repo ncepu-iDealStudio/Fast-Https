@@ -53,33 +53,40 @@ func (b *Blacklist) Add(source, entry string) error {
 }
 
 // Remove 移除一条录入：按原始形态匹配，也接受展开后的单个 IP
-// （命中某段的 IP 时整段移除）。
+// （命中某段的 IP 时整段移除，支持 IPv4-mapped IPv6 归一化比对）。
 func (b *Blacklist) Remove(entry string) error {
+	_, err := b.removeReturningRaw(entry)
+	return err
+}
+
+func (b *Blacklist) removeReturningRaw(entry string) (string, error) {
+	target := normalizeIP(entry)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	for i, e := range b.entries {
 		if e.Raw == entry {
 			b.entries = append(b.entries[:i], b.entries[i+1:]...)
-			return nil
+			return e.Raw, nil
 		}
 		for _, ip := range e.IPs {
-			if ip == entry {
+			if ip == entry || normalizeIP(ip) == target {
 				b.entries = append(b.entries[:i], b.entries[i+1:]...)
-				return nil
+				return e.Raw, nil
 			}
 		}
 	}
-	return fmt.Errorf("IP 或 IP 段 %s 不在黑名单中", entry)
+	return "", fmt.Errorf("IP 或 IP 段 %s 不在黑名单中", entry)
 }
 
-// Contains 报告 ip 是否命中黑名单（按展开后的 IP 线性比对）。
+// Contains 报告 ip 是否命中黑名单（IPv4/IPv6 及 IPv4-mapped IPv6 归一化后比对）。
 func (b *Blacklist) Contains(ip string) bool {
+	target := normalizeIP(ip)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	for _, e := range b.entries {
 		for _, listed := range e.IPs {
-			if listed == ip {
+			if normalizeIP(listed) == target {
 				return true
 			}
 		}
@@ -107,38 +114,36 @@ func (b *Blacklist) Size() int {
 var g_list Blacklist
 
 // blacklistInit 以配置为底、叠加控制面 overlay 重建黑名单。
-// reload 会调用：控制面的运行时变更以 overlay 形式存活，不被冲掉。
+// 在本地临时列表组装完毕后再持锁原子替换，避免 reload 期间出现短暂空黑名单窗口。
 func blacklistInit() {
-	g_list = *NewBlacklist()
+	next := NewBlacklist()
 	for _, value := range config.Current().BlackList {
-		if err := g_list.Add(BlacklistSourceConfig, value); err != nil {
+		if err := next.Add(BlacklistSourceConfig, value); err != nil {
 			logging.ConsoleLog.Warn().Msgf("blacklist: skip invalid config entry %q: %s", value, err.Error())
 		}
 	}
-	applyBlacklistOverlay()
+	applyBlacklistOverlayTo(next)
+	g_list.mu.Lock()
+	g_list.entries = next.entries
+	g_list.mu.Unlock()
 }
 
 // IsInBlacklist 连接级黑名单检查（cmd 的 RejectConn 钩子调用）。
 // 命中时写 403 拒绝响应与安全日志，返回 true。
 func IsInBlacklist(ev *core.Event) bool {
-	// IPv6 地址形如 "[::1]:8080"，必须用 SplitHostPort 取主机部分
-	host, _, err := net.SplitHostPort(ev.Conn.RemoteAddr().String())
-	if err != nil {
-		host = ev.Conn.RemoteAddr().String()
-	}
+	host := RemoteIP(ev)
 	if !g_list.Contains(host) {
 		return false
 	}
 	stats.blacklistRejected.Add(1)
 
-	ev.RR.Res = response.ResponseInit()
-	ev.RR.Req = request.RequestInit(false)
-	drain := make([]byte, 2048)
-	_, _ = ev.Conn.Read(drain)
+	if ev.RR.Req == nil {
+		ev.RR.Req = request.RequestInit(false)
+	}
 	ev.RR.Res = response.DefaultBlackBan()
 	log := dynlog.DynLogger{}
 	dynlog.Log(&log, ev)
-	logReject(ev, ReasonBlacklist)
+	logReject(ev, ReasonBlacklist, "http.blaklist")
 	ev.WriteResponseClose(nil)
 	return true
 }

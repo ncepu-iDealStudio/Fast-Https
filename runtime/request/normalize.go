@@ -21,17 +21,32 @@ const MaxPathLength = 8192
 //   - 合并连续的 /
 //   - 查询串原样保留，不参与规范化
 //
-// 不以 / 开头的请求目标（绝对形式、*）保持原样，交给调用方按既有逻辑处理。
+// 不以 / 开头的请求目标：
+//   - "*"（无查询串）按 asterisk-form 放行，由调用方按方法（仅 OPTIONS）校验
+//   - "http://" / "https://" 绝对 URI 提取其 path+query 后走同一套规范化流程
+//   - 其余形式直接拒绝（ok=false）
 func NormalizePath(target string) (string, bool) {
-	if len(target) > MaxPathLength {
+	if len(target) == 0 || len(target) > MaxPathLength {
 		return "", false
 	}
 	path, query := target, ""
 	if i := strings.IndexByte(target, '?'); i >= 0 {
 		path, query = target[:i], target[i:]
 	}
+	for i := 0; i < len(query); i++ {
+		if query[i] < 0x20 || query[i] == 0x7f {
+			return "", false
+		}
+	}
 	if !strings.HasPrefix(path, "/") {
-		return target, true
+		if path == "*" && query == "" {
+			return "*", true
+		}
+		absPath, ok := extractAbsoluteURIPath(path)
+		if !ok {
+			return "", false
+		}
+		path = absPath
 	}
 
 	decoded, ok := decodePercentOnce(path)
@@ -55,15 +70,24 @@ func NormalizePath(target string) (string, bool) {
 	if merged == "" {
 		merged = "/"
 	}
+<<<<<<< HEAD
 	// Windows 语义下 "file." 与 "file " 会被文件系统归一成 "file"，
 	// CON/NUL 这类保留名会被映射到设备。只在 Windows 上拒绝，
 	// 其他平台保持原样（这类名字是合法文件名）。
 	if runtime.GOOS == "windows" && !windowsPathSafe(merged) {
 		return "", false
+=======
+	merged = collapseDotSegments(merged)
+	// 原始 query 已在入口处按首个 '?' 切出；若 path 部分经 %3F 解码出现 '?'，
+	// 重新编码为 %3F，避免合并 query 后把路径段误切进查询串。
+	if strings.ContainsRune(merged, '?') {
+		merged = strings.ReplaceAll(merged, "?", "%3F")
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	}
 	return merged + query, true
 }
 
+<<<<<<< HEAD
 // windowsReservedNames 是 Windows 的设备保留名（不含扩展名时的判定基准）。
 var windowsReservedNames = func() map[string]struct{} {
 	names := []string{"CON", "PRN", "AUX", "NUL"}
@@ -97,6 +121,78 @@ func windowsPathSafe(path string) bool {
 		}
 	}
 	return true
+=======
+// extractAbsoluteURIPath 从 http:// 或 https:// 绝对 URI 中提取以 "/" 开头的路径部分。
+// 校验 authority 非空且不含空白、控制字符、反斜杠或 userinfo（@）。
+func extractAbsoluteURIPath(raw string) (string, bool) {
+	var rest string
+	switch {
+	case len(raw) >= len("http://") && strings.EqualFold(raw[:len("http://")], "http://"):
+		rest = raw[len("http://"):]
+	case len(raw) >= len("https://") && strings.EqualFold(raw[:len("https://")], "https://"):
+		rest = raw[len("https://"):]
+	default:
+		return "", false
+	}
+	authority, absPath := rest, "/"
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		authority, absPath = rest[:slash], rest[slash:]
+	}
+	if len(authority) == 0 {
+		return "", false
+	}
+	for i := 0; i < len(authority); i++ {
+		c := authority[i]
+		if c <= 0x20 || c == 0x7f || c == '\\' || c == '@' {
+			return "", false
+		}
+	}
+	return absPath, true
+}
+
+// collapseDotSegments 折叠路径内部的 "." 与 "segment/.."，防止 "/public/../admin"
+// 在路由阶段命中 /public 绕过 /admin 的鉴权与方法限制；越出根 "/" 的前导 ".."
+// 原样保留在最前面，交由静态层 staticPathInRoot 拒绝并记录 path_traversal 审计日志。
+func collapseDotSegments(path string) string {
+	if !strings.Contains(path, "/.") {
+		return path
+	}
+	trailingSlash := len(path) > 1 && strings.HasSuffix(path, "/")
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	var leadingUp []string
+	var stack []string
+	for idx, seg := range parts {
+		isLast := idx == len(parts)-1
+		switch seg {
+		case "":
+			continue
+		case ".":
+			if isLast {
+				trailingSlash = true
+			}
+		case "..":
+			if isLast {
+				trailingSlash = true
+			}
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			} else {
+				leadingUp = append(leadingUp, "..")
+			}
+		default:
+			stack = append(stack, seg)
+		}
+	}
+	all := append(leadingUp, stack...)
+	if len(all) == 0 {
+		return "/"
+	}
+	out := "/" + strings.Join(all, "/")
+	if trailingSlash && len(stack) > 0 {
+		out += "/"
+	}
+	return out
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 // decodePercentOnce 解码一层百分号转义。非法转义（% 后面不是两位十六进制）

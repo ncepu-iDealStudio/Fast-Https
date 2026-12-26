@@ -57,7 +57,7 @@ func countType(events []Event, typ string) int {
 	return n
 }
 
-// 必做规则 1：连续 3 次失败写「不可达」，之后一次成功写「恢复」。
+// 必做规则 1：连续 3 次失败写「不可达」，之后连续两次成功写「恢复」。
 func TestRuleUnreachableAndRecover(t *testing.T) {
 	e := newTestEngine(t, nil)
 
@@ -80,6 +80,10 @@ func TestRuleUnreachableAndRecover(t *testing.T) {
 	}
 
 	events = e.Observe(okObservation(ruleBaseTime.Add(25*time.Second), 7, "2026-11-08T09:00:00.000Z", 10, 0, 0))
+	if countType(events, EventRecovered) != 0 {
+		t.Fatal("one good sample is insufficient")
+	}
+	events = e.Observe(okObservation(ruleBaseTime.Add(27*time.Second), 7, "2026-11-08T09:00:00.000Z", 12, 0, 0))
 	recovered = countType(events, EventRecovered)
 	if recovered != 1 {
 		t.Fatalf("recovered events = %d, want 1 (events=%v)", recovered, events)

@@ -3,10 +3,14 @@ package proxy
 import (
 	"strings"
 	"testing"
+<<<<<<< HEAD
 
 	"fast-https/config"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/request"
+=======
+	"time"
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 )
 
 // newReq 构造一个带常用头的请求，用于验证 ChangeHead 的头部加工。
@@ -17,6 +21,7 @@ func newReq(headers map[string]string) *request.Request {
 	}
 	return req
 }
+<<<<<<< HEAD
 
 // R-06：hop-by-hop 头以及 Connection 点名的扩展头都不能转给上游；
 // WebSocket 的 Upgrade 握手必须保留。
@@ -121,3 +126,5 @@ func TestBodylessResponse(t *testing.T) {
 		}
 	}
 }
+=======
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8

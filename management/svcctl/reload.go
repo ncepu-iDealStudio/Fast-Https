@@ -4,6 +4,7 @@ package svcctl
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -80,6 +81,8 @@ func Reload(ctx context.Context, opts Options) (Result, error) {
 			return Result{}, err
 		}
 	}
+	// 回填解析后的 PID，避免后续 WaitRuntime 用 0 判活误报进程已退出。
+	opts.PID = pid
 	added, err := PrecheckAddedPorts(opts)
 	if err != nil {
 		return Result{}, err
@@ -126,7 +129,7 @@ func readRunningPID(pidPath string, alive func(pid int) bool) (int, error) {
 		return 0, fmt.Errorf("%w: %v", ErrNotRunning, err)
 	}
 	var m map[string]int
-	if err := jsonUnmarshalPID(raw, &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return 0, fmt.Errorf("%w: %v", ErrNotRunning, err)
 	}
 	pid := m["pid"]
@@ -138,10 +141,6 @@ func readRunningPID(pidPath string, alive func(pid int) bool) (int, error) {
 		return 0, ErrNotRunning
 	}
 	return pid, nil
-}
-
-func jsonUnmarshalPID(raw []byte, m *map[string]int) error {
-	return jsonUnmarshal(raw, m)
 }
 
 // PrecheckAddedPorts 对「新配置有、当前回环连不上」的端口试绑定。

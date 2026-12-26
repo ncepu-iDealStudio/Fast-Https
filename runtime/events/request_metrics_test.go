@@ -63,6 +63,40 @@ func newHandlerEvent(t *testing.T, lis *listener.Listener, method, path, host st
 	return ev
 }
 
+// 请求处理期间该端口的在途计数为 1，结束后回到 0；reload 用它标注
+// 被移除 / 重建端口影响的请求数。
+func TestInFlightRequestsTrackedDuringHandler(t *testing.T) {
+	resetMetrics(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	registerStub(t, func(cfg *listener.ListenCfg, ev *core.Event) {
+		close(started)
+		<-release
+		ev.RR.Res.SetFirstLine(200, "OK")
+		_ = ev.WriteResponse(nil)
+	})
+
+	lis := stubListener()
+	ev := newHandlerEvent(t, lis, "GET", "/ok", "example.com")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		EventHandler(ev, filters.NewFilter())
+	}()
+
+	<-started
+	if got := lis.InflightRequests(); got != 1 {
+		close(release)
+		<-done
+		t.Fatalf("in-flight = %d while handling, want 1", got)
+	}
+	close(release)
+	<-done
+	if got := lis.InflightRequests(); got != 0 {
+		t.Fatalf("in-flight = %d after handler, want 0", got)
+	}
+}
+
 func TestKeepAliveTwoRequests(t *testing.T) {
 	resetMetrics(t)
 	registerStub(t, func(cfg *listener.ListenCfg, ev *core.Event) {
@@ -140,8 +174,42 @@ func TestStatusBuckets(t *testing.T) {
 		t.Fatalf("2xx=%d 4xx=%d 5xx=%d, want 1/1/1",
 			metrics.Responses2xx(), metrics.Responses4xx(), metrics.Responses5xx())
 	}
+	if metrics.Responses502() != 0 || metrics.Responses504() != 0 {
+		t.Fatalf("502=%d 504=%d, want 0/0 for 200 and 500", metrics.Responses502(), metrics.Responses504())
+	}
 	if metrics.RequestsTotal() != 3 {
 		t.Fatalf("requests_total = %d, want 3", metrics.RequestsTotal())
+	}
+}
+
+func TestGatewayStatusBuckets(t *testing.T) {
+	resetMetrics(t)
+	re := regexp.MustCompile("^/")
+	lis := &listener.Listener{Port: "18080", HostMap: map[string][]listener.ListenCfg{
+		"example.com": {{ID: 1, Path: "/", PathRe: re, Type: config.DEVMOD}},
+	}}
+	registerStub(t, func(cfg *listener.ListenCfg, ev *core.Event) {
+		switch ev.RR.Req.Path {
+		case "/ok":
+			ev.RR.Res.SetFirstLine(200, "OK")
+		case "/gw":
+			ev.RR.Res.SetFirstLine(502, "BADGATEWAY")
+		case "/timeout":
+			ev.RR.Res.SetFirstLine(504, "GATEWAYTIMEOUT")
+		default:
+			ev.RR.Res.SetFirstLine(500, "SERVERERROR")
+		}
+		_ = ev.WriteResponse(nil)
+	})
+
+	EventHandler(newHandlerEvent(t, lis, "GET", "/ok", "example.com"), filters.NewFilter())
+	EventHandler(newHandlerEvent(t, lis, "GET", "/gw", "example.com"), filters.NewFilter())
+	EventHandler(newHandlerEvent(t, lis, "GET", "/timeout", "example.com"), filters.NewFilter())
+	EventHandler(newHandlerEvent(t, lis, "GET", "/other", "example.com"), filters.NewFilter())
+
+	if metrics.Responses2xx() != 1 || metrics.Responses502() != 1 || metrics.Responses504() != 1 || metrics.Responses5xx() != 3 {
+		t.Fatalf("2xx=%d 502=%d 504=%d 5xx=%d, want 1/1/1/3",
+			metrics.Responses2xx(), metrics.Responses502(), metrics.Responses504(), metrics.Responses5xx())
 	}
 }
 
@@ -512,12 +580,16 @@ func TestH2FillRequestFailure(t *testing.T) {
 	long := "/" + strings.Repeat("a", request.MaxPathLength)
 	r.URL.Path = long
 	r.URL.RawPath = long
-	if fillRequest(request.RequestInit(true), r) {
-		t.Fatal("fillRequest should reject an oversized path")
+	if got := fillRequest(request.RequestInit(true), r); got != http.StatusBadRequest {
+		t.Fatalf("fillRequest() = %d, want 400", got)
 	}
+	// ServeHTTP 用短非法路径：超长路径本身会先撞上 max_header_size 判 431，
+	// 这里要锁的是「目标不合法 → 400」这条分支。
+	bad := httptest.NewRequest("GET", "http://example.com/", nil)
+	bad.URL.Path = "/bad\x01path"
 	rec := httptest.NewRecorder()
 	h := &h2Handler{lis: stubListener(), fif: filters.NewFilter()}
-	h.ServeHTTP(rec, r)
+	h.ServeHTTP(rec, bad)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}

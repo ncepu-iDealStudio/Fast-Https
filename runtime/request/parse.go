@@ -5,21 +5,11 @@ import (
 	"errors"
 	"fast-https/runtime/listener"
 	"fmt"
+	"mime"
 	"net/textproto"
 	"strconv"
 	"strings"
 )
-
-// const (
-// 	REQUEST_OK             = 0
-// 	NONE                   = 1
-// 	UNKNOW_INVALID         = 2
-// 	FIRST_LINE_INVALID     = 3
-// 	METHOD_INVALID         = 4
-// 	REQUEST_NEED_READ_MORE = 5
-
-// 	INVALID_HEADERS = 6
-// )
 
 type RequestError struct {
 	Code    int
@@ -66,6 +56,7 @@ type Request struct {
 var http_method = []string{
 	"GET",
 	"POST",
+	"PATCH",
 	"PUT",
 	"DELETE",
 	"HEAD",
@@ -107,64 +98,46 @@ func (r *Request) parseQueryParams() {
 			valStr := param[valIndex+1:]
 			r.Query[key] = valStr
 		}
-
 	}
-
-	//r.Query["44"] = `<a onblur="alert(secret)" href="http://www.google.com">Google</a>`
-
 }
 
 // parse Host
 func (r *Request) ParseHost(lis_info *listener.Listener) {
-	if r.Headers["Host"] == "" {
+	r.parseQueryParams()
+	host := r.Headers["Host"]
+	if host == "" || lis_info == nil {
 		return
 	}
-	switch lis_info.Port {
-	case "80":
-		r.Headers["Host"] = r.Headers["Host"] + ":80"
-	case "443":
-		r.Headers["Host"] = r.Headers["Host"] + ":443"
+	if !hostHasPort(host) {
+		switch lis_info.Port {
+		case "80":
+			r.Headers["Host"] = host + ":80"
+		case "443":
+			r.Headers["Host"] = host + ":443"
+		}
 	}
-
-	r.parseQueryParams() // temp put here
 }
 
-// reset request's header
+func hostHasPort(host string) bool {
+	if strings.HasPrefix(host, "[") {
+		closeIdx := strings.IndexByte(host, ']')
+		return closeIdx >= 0 && closeIdx+1 < len(host) && host[closeIdx+1] == ':'
+	}
+	return strings.IndexByte(host, ':') >= 0
+}
+
+// SetHeader sets a request header value.
 func (r *Request) SetHeader(key string, val string, cfg *listener.ListenCfg) {
-
 	r.Headers[key] = val
-
-	// _, ref := r.Headers["Referer"]
-	// if ref {
-	// 	ori := r.Headers["Referer"]
-	// 	after := strings.Replace(ori, cfg.ServerName, r.Headers["Host"], -1)
-	// 	r.Headers["Referer"] = after
-	// }
-
-	// _, ori := r.Headers["Origin"]
-	// if ori {
-	// 	if cfg.Type == 1 {
-	// 		r.Headers["Origin"] = "http://" + cfg.ProxyAddr
-	// 	} else if cfg.Type == 2 {
-	// 		r.Headers["Origin"] = "https://" + cfg.ProxyAddr
-	// 	} else {
-	// 		fmt.Println("SET header error...")
-	// 	}
-	// }
 }
 
-// delHeaderFold 按头名忽略大小写删除，避免非 canonical 写法的残留。
-func (r *Request) delHeaderFold(key string) {
+// DelHeader 删除一个请求头（忽略大小写，不存在时为空操作）。
+func (r *Request) DelHeader(key string) {
 	for k := range r.Headers {
 		if strings.EqualFold(k, key) {
 			delete(r.Headers, k)
 		}
 	}
-}
-
-// DelHeader 删除一个请求头（忽略大小写，不存在时为空操作）。
-func (r *Request) DelHeader(key string) {
-	r.delHeaderFold(key)
 }
 
 // FixRequestFraming 按 Body 的实际长度重写帧描述头：删除
@@ -183,8 +156,8 @@ func (r *Request) DelHeader(key string) {
 // RFC 9112 §6.1：TE 与 CL 同存时以 TE 为准，转发方必须移除 CL。解码完
 // 后统一改成自洽的 Content-Length 是对上游最友好、也无法被歧义解析的形式。
 func (r *Request) FixRequestFraming() {
-	r.delHeaderFold("Transfer-Encoding")
-	r.delHeaderFold("Content-Length")
+	r.DelHeader("Transfer-Encoding")
+	r.DelHeader("Content-Length")
 	r.Headers["Content-Length"] = strconv.Itoa(r.Body.Len())
 	r.BodyLen = r.Body.Len()
 }
@@ -260,10 +233,20 @@ func (r *Request) IsKeepalive() bool {
 }
 
 // get request row bytes
-func (r *Request) ByteRow() []byte {
+func (r *Request) ByteRow() []byte { return r.byteRow(r.Path) }
+
+// ByteRowTo 用给定请求目标重建请求行，头部与正文不变。
+// 代理按 nginx 语义改写上游路径时使用：不改 Req.Path，日志与缓存键仍是原始请求。
+func (r *Request) ByteRowTo(target string) []byte { return r.byteRow(target) }
+
+func (r *Request) byteRow(target string) []byte {
+	proto := r.Protocol
+	if proto == "HTTP/2" || proto == "HTTP/3" {
+		proto = "HTTP/1.1"
+	}
 	rowStr := r.Method + " " +
-		r.Path + " " +
-		r.Protocol + "\r\n"
+		encodeRequestTarget(target) + " " +
+		proto + "\r\n"
 	for k, v := range r.Headers {
 		rowStr = rowStr + k + ": " + v + "\r\n"
 	}
@@ -273,6 +256,36 @@ func (r *Request) ByteRow() []byte {
 	rowByte = append(rowByte, r.Body.Bytes()...)
 
 	return rowByte
+}
+
+// encodeRequestTarget 对重建 HTTP/1.1 请求行时不能裸写的字节（空格、控制字符、非 ASCII）
+// 做百分号编码，避免 NormalizePath 解码 %20 或 UTF-8 后向上游写出非法请求行。
+func encodeRequestTarget(target string) string {
+	needsEscape := false
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		if c <= 0x20 || c >= 0x7f {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return target
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(target) + 16)
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		if c <= 0x20 || c >= 0x7f {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // parse row tcp str to a req object
@@ -349,11 +362,121 @@ func (r *Request) parseHeaderLine(line []byte) error {
 		return InvalidHeaders
 	}
 	if ks == "Content-Length" {
-		if n, err := strconv.Atoi(string(value)); err != nil || n < 0 {
+		val := string(value)
+		if _, ok := parseContentLengthValue(val); !ok {
+			return InvalidHeaders
+		}
+		if prev, exists := r.Headers["Content-Length"]; exists && prev != val {
+			return InvalidHeaders
+		}
+		r.Headers[ks] = val
+		return nil
+	}
+	if ks == "Transfer-Encoding" {
+		val := string(value)
+		if prev, exists := r.Headers["Transfer-Encoding"]; exists {
+			r.Headers["Transfer-Encoding"] = prev + ", " + val
+		} else {
+			r.Headers["Transfer-Encoding"] = val
+		}
+		return nil
+	}
+	if ks == "Host" {
+		if _, exists := r.Headers["Host"]; exists {
+			return InvalidHeaders
+		}
+		r.Headers[ks] = string(value)
+		return nil
+	}
+	if ks == "Cookie" {
+		val := string(value)
+		if prev, exists := r.Headers["Cookie"]; exists && prev != "" {
+			r.Headers["Cookie"] = prev + "; " + val
+		} else {
+			r.Headers["Cookie"] = val
+		}
+		return nil
+	}
+	if ks == "Connection" {
+		val := string(value)
+		if prev, exists := r.Headers["Connection"]; exists && prev != "" {
+			r.Headers["Connection"] = prev + ", " + val
+		} else {
+			r.Headers["Connection"] = val
+		}
+		return nil
+	}
+	r.Headers[ks] = string(value)
+	return nil
+}
+
+// parseContentLengthValue 按 RFC 9112 §6.3 校验 Content-Length（1*DIGIT，无符号且不溢出）。
+func parseContentLengthValue(v string) (int, bool) {
+	if len(v) == 0 {
+		return 0, false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// validateTransferEncoding 按 RFC 9112 §6.1/§6.3 校验合并后的 Transfer-Encoding：
+// 仅接受单一无参数的 chunked 编码，拒绝空项、参数混淆、重复 chunked 或未知/非 chunked 结尾。
+func validateTransferEncoding(te string) bool {
+	parts := strings.Split(te, ",")
+	if len(parts) != 1 {
+		return false
+	}
+	tok := strings.TrimSpace(parts[0])
+	if tok == "" || strings.ContainsRune(tok, ';') {
+		return false
+	}
+	return strings.EqualFold(tok, "chunked")
+}
+
+// validateHeaders 在头部读取完毕后统一校验跨头约束（RFC 9112 §6.1/§6.3 与 multipart 边界）。
+func (r *Request) validateHeaders() error {
+	te, hasTE := r.Headers["Transfer-Encoding"]
+	_, hasCL := r.Headers["Content-Length"]
+	if hasTE && hasCL {
+		return InvalidHeaders
+	}
+	if hasTE && !validateTransferEncoding(te) {
+		return InvalidHeaders
+	}
+	if !hasCL && !hasTE {
+		ct := r.GetContentType()
+		if strings.Contains(strings.ToLower(ct), "multipart/form-data") && extractMultipartBoundary(ct) == "" {
 			return InvalidHeaders
 		}
 	}
-	r.Headers[ks] = string(value)
+	return nil
+}
+
+// validatePartialHeaderLine 校验尚未到达 CRLF 的末尾半截头行：
+// 不允许出现裸 CR/LF 或冒号前空白，但也不提前对未读完的 Content-Length 值做 Atoi，
+// 避免 TCP 分片恰好断在 "Content-Length: " 后时被误判为 400。
+func validatePartialHeaderLine(frag []byte) error {
+	buf := frag
+	if len(buf) > 0 && buf[len(buf)-1] == '\r' {
+		buf = buf[:len(buf)-1]
+	}
+	if bytes.ContainsAny(buf, "\r\n") {
+		return InvalidHeaders
+	}
+	if colon := bytes.IndexByte(buf, ':'); colon >= 0 {
+		key := buf[:colon]
+		if k := bytes.TrimSpace(key); len(k) != len(key) || len(k) == 0 {
+			return InvalidHeaders
+		}
+	}
 	return nil
 }
 
@@ -431,12 +554,19 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 	if !ok {
 		return PathInvalid
 	}
+	if normalized == "*" && r.Method != "OPTIONS" {
+		return PathInvalid
+	}
 	r.Path = normalized
 
 	if p, ok := protocolSet[string(protocol)]; ok {
 		r.Protocol = p
 	} else {
 		return ProtocolInvalid // invalid protocol
+	}
+
+	for k := range r.Headers {
+		delete(r.Headers, k)
 	}
 
 	if len(rest) == 0 {
@@ -450,10 +580,7 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 		nl := bytes.Index(rest[pos:], crlf)
 		if nl < 0 {
 			// 最后一段（无 CRLF 结尾）：可能是被截断的半个头
-			if err := r.parseHeaderLine(rest[pos:]); err != nil {
-				if err == errNoColon {
-					return RequestNeedReadMore
-				}
+			if err := validatePartialHeaderLine(rest[pos:]); err != nil {
 				return err
 			}
 			return RequestNeedReadMore
@@ -462,6 +589,9 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 		pos += nl + 2
 		if len(line) == 0 {
 			// 终止空行：后面是 body
+			if err := r.validateHeaders(); err != nil {
+				return err
+			}
 			return RequestOk
 		}
 		if err := r.parseHeaderLine(line); err != nil {
@@ -475,6 +605,9 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 
 // get request's body
 func (r *Request) ParseBody(tmpByte []byte) error {
+	for bytes.HasPrefix(tmpByte, crlf) {
+		tmpByte = tmpByte[2:]
+	}
 	i := bytes.Index(tmpByte, []byte("\r\n\r\n"))
 	if i == -1 {
 		return errors.New("parse body error")
@@ -484,44 +617,65 @@ func (r *Request) ParseBody(tmpByte []byte) error {
 }
 
 func (r *Request) RequestBodyValid() bool {
+	contentLength := r.GetContentLength()
+	if contentLength != "" {
+		n, err := strconv.Atoi(contentLength)
+		if err != nil || n < 0 {
+			// ParseHeader 已拒绝非法 Content-Length，这里兜底不 panic
+			return false
+		}
+		if r.Body.Len() < n {
+			return false
+		}
+		if r.Body.Len() > n {
+			r.Body.Truncate(n)
+		}
+		return true
+	}
+
 	contentType := r.GetContentType()
-	if strings.Contains(contentType, "multipart/form-data") {
-		po := strings.Index(contentType, "boundary=")
-		boundaryStr := contentType[po+len("boundary="):]
+	if strings.Contains(strings.ToLower(contentType), "multipart/form-data") {
+		boundaryStr := extractMultipartBoundary(contentType)
+		if boundaryStr == "" {
+			return false
+		}
 		// 从上次扫到的位置继续找终止边界：分块到达的大 body
 		// 不能每轮都全量重扫。保留 needle 长度的重叠区，
 		// 防止边界跨读块被截断
 		body := r.Body.Bytes()
+		needle := []byte(boundaryStr + "--")
 		if r.multipartScanned > len(body) {
 			r.multipartScanned = 0
 		}
-		if bytes.Contains(body[r.multipartScanned:], []byte(boundaryStr+"--")) {
+		if idx := bytes.Index(body[r.multipartScanned:], needle); idx >= 0 {
+			end := r.multipartScanned + idx + len(needle)
+			if end+2 <= len(body) && body[end] == '\r' && body[end+1] == '\n' {
+				end += 2
+			}
+			r.Body.Truncate(end)
 			r.multipartScanned = 0
 			return true
 		}
-		r.multipartScanned = len(body) - len(boundaryStr)
+		r.multipartScanned = len(body) - (len(needle) - 1)
 		if r.multipartScanned < 0 {
 			r.multipartScanned = 0
 		}
 		return false
 	}
 
-	contentLength := r.GetContentLength()
-	if contentLength != "" {
-		n, err := strconv.Atoi(contentLength)
-		if err != nil {
-			// ParseHeader 已拒绝非法 Content-Length，这里兜底不 panic
-			return false
-		}
-		if r.Body.Len() != n { // content length not equal to body length
-			return false
-		}
-	}
-
 	return true
 }
 
+// extractMultipartBoundary 从 Content-Type 中提取 boundary 参数值，
+// 使用 mime.ParseMediaType 兼容带双引号与附加参数的写法，非法或缺失时返回空串。
+func extractMultipartBoundary(contentType string) string {
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(params["boundary"])
+}
+
 func (r *Request) TryFixBody(other []byte) {
-	// r.Body = append(r.Body, other...)
 	r.Body.Write(other)
 }

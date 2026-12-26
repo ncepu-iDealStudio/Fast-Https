@@ -52,10 +52,12 @@ const (
 type CacheContainer struct {
 	Index *CacheIndex
 
-	mu        sync.Mutex
-	sizes     map[string]int
-	totalSize int
-	warned    bool
+	mu         sync.Mutex
+	sizes      map[string]int
+	zones      map[string]string
+	zoneTotals map[string]int
+	totalSize  int
+	warned     bool
 
 	// hot 是磁盘条目的内存副本：命中不再开文件 + gob 解码。
 	// hotOrder 前端是最近使用的，超限从尾部淘汰。
@@ -102,6 +104,8 @@ func newCacheContainerWithCaps(hotEntries, hotBytes int) *CacheContainer {
 	return &CacheContainer{
 		Index:      NewCacheIndex(),
 		sizes:      make(map[string]int),
+		zones:      make(map[string]string),
+		zoneTotals: make(map[string]int),
 		hot:        make(map[string]*hotEntry),
 		hotOrder:   list.New(),
 		hotCap:     hotEntries,
@@ -133,19 +137,33 @@ func (CC *CacheContainer) WriteToDisk() {
 }
 
 // writeEntryToDisk 把一条缓存写进 entry.Head.Path 目录。
+// 先写唯一临时文件再原子 Rename，防止原地 O_TRUNC 与并发冷读 ReadCache 产生半截 gob 竞态。
 func writeEntryToDisk(entry CacheEntry) error {
 	savePath := entry.Head.Path
 	if err := os.MkdirAll(savePath, 0o755); err != nil {
 		return err
 	}
 	realPath := filepath.Join(savePath, entry.Head.Md5)
-	// O_TRUNC 必须带上：覆盖成更短的内容时，否则旧尾部会留在文件里。
-	file, err := os.OpenFile(realPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
+	tmpFile, err := os.CreateTemp(savePath, entry.Head.Md5+".*.tmp")
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	return gob.NewEncoder(file).Encode(entry)
+	tmpPath := tmpFile.Name()
+	encErr := gob.NewEncoder(tmpFile).Encode(entry)
+	closeErr := tmpFile.Close()
+	if encErr != nil {
+		_ = os.Remove(tmpPath)
+		return encErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if err := os.Rename(tmpPath, realPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // readEntry 从磁盘读取一条完整缓存。
@@ -180,40 +198,52 @@ func readEntryHead(realPath string) (CacheHead, string, int, error) {
 	return head.Head, head.FirstLine, head.Size, nil
 }
 
-// LoadCache 在启动时扫描配置里的缓存目录，重建内存索引。
+// EnsureDirs 确保配置里每个缓存区目录已经在磁盘上存在。
+// 缓存条目本身是懒写入的，但目录属于缓存区定义的一部分：配置生效后就该能在
+// 磁盘上看到，而不是等第一条响应被缓存后才出现。创建失败只告警，不阻断加载。
+func (CC *CacheContainer) EnsureDirs() {
+	for _, zone := range config.Current().Cache {
+		if zone.Path == "" {
+			continue
+		}
+		if err := os.MkdirAll(zone.Path, 0o755); err != nil {
+			logging.PrintWarn("proxy cache create directory failed: ", err)
+		}
+	}
+}
+
+// LoadCache 在启动时扫描主配置里的缓存区目录，重建内存索引。
 func (CC *CacheContainer) LoadCache() {
 	now := int(time.Now().Unix())
-	for _, server := range config.Current().Servers {
-		for _, path := range server.Path {
-			if path.ProxyCache.Path == "" {
-				continue
-			}
-			files, err := GetDirFiles(path.ProxyCache.Path)
+	for _, zone := range config.Current().Cache {
+		if zone.Path == "" {
+			continue
+		}
+		files, err := GetDirFiles(zone.Path)
+		if err != nil {
+			logging.PrintWarn("proxy cache scan failed: ", err)
+			continue
+		}
+		for _, file := range files {
+			head, firstLine, size, err := readEntryHead(file)
 			if err != nil {
-				logging.PrintWarn("proxy cache scan failed: ", err)
+				logging.PrintWarn("proxy cache skip unreadable file: ", err)
 				continue
 			}
-			for _, file := range files {
-				head, firstLine, size, err := readEntryHead(file)
-				if err != nil {
-					logging.PrintWarn("proxy cache skip unreadable file: ", err)
-					continue
-				}
-				// 旧格式条目没有可回放的响应行，丢弃而不进索引。
-				if firstLine == "" || head.Md5 == "" {
-					continue
-				}
-				// 已过期条目不得进索引：Touch 的读即续期会在首次命中时
-				// 把它刷新成"永不过期"，陈旧内容将被无限回放。顺手删掉
-				// 磁盘文件，避免它每次重启都被重新扫出来。
-				if head.Expire <= now {
-					RemoveFromDisk(CacheNode(head))
-					continue
-				}
-				node := CacheNode(head)
-				CC.Index.Set(&node)
-				CC.admit(node.Md5, size, 0)
+			// 旧格式条目没有可回放的响应行，丢弃而不进索引。
+			if firstLine == "" || head.Md5 == "" {
+				continue
 			}
+			// 已过期条目不得进索引：Touch 的读即续期会在首次命中时
+			// 把它刷新成"永不过期"，陈旧内容将被无限回放。顺手删掉
+			// 磁盘文件，避免它每次重启都被重新扫出来。
+			if head.Expire <= now {
+				RemoveFromDisk(CacheNode(head))
+				continue
+			}
+			node := CacheNode(head)
+			CC.Index.Set(&node)
+			CC.admitWithPrevZone(node.Md5, zone.Path, size, 0)
 		}
 	}
 }
@@ -230,7 +260,8 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 		return
 	}
 
-	if !CC.admit(key, len(entry.Data), maxSize) {
+	admitted, prevSize, hadPrev := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
+	if !admitted {
 		return
 	}
 
@@ -248,8 +279,8 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 	select {
 	case CacheChan <- entry:
 	default:
-		// 队列满时回滚容量记账；索引本来还没建立，无需回滚。
-		CC.release(key)
+		// 队列满时回滚容量记账：若此前已有旧条目在索引中，恢复其旧大小而非整键删除。
+		CC.rollbackAdmit(key, prevSize, hadPrev)
 		logging.PrintWarn("proxy cache queue full, dropped entry ", key)
 	}
 }
@@ -367,23 +398,67 @@ func (CC *CacheContainer) hotRemove(key string) {
 	CC.hotBytes -= hotSize(he)
 }
 
-// admit 做容量记账，返回是否允许写入。
-func (CC *CacheContainer) admit(key string, size, maxSize int) bool {
+// admitWithPrevZone 按缓存区独立做容量记账，返回是否允许写入及旧占用。
+func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, int, bool) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
 
-	previous := CC.sizes[key]
-	if maxSize > 0 && CC.totalSize-previous+size > maxSize {
+	if CC.zones == nil {
+		CC.zones = make(map[string]string)
+	}
+	if CC.zoneTotals == nil {
+		CC.zoneTotals = make(map[string]int)
+	}
+	previous, hadPrev := CC.sizes[key]
+	prevZone := CC.zones[key]
+	curTotal := CC.totalSize
+	if zone != "" {
+		curTotal = CC.zoneTotals[zone]
+	}
+	effectivePrev := previous
+	if zone != "" && prevZone != zone {
+		effectivePrev = 0
+	}
+	if maxSize > 0 && curTotal-effectivePrev+size > maxSize {
 		if !CC.warned {
 			CC.warned = true
 			logging.PrintWarn("proxy cache reached max_size, new entries are not cached until space is reclaimed")
 		}
-		return false
+		return false, 0, false
 	}
 	CC.warned = false
+	if hadPrev && prevZone != "" {
+		CC.zoneTotals[prevZone] -= previous
+	}
 	CC.sizes[key] = size
+	CC.zones[key] = zone
+	if zone != "" {
+		CC.zoneTotals[zone] += size
+	}
 	CC.totalSize += size - previous
-	return true
+	return true, previous, hadPrev
+}
+
+func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) {
+	CC.mu.Lock()
+	defer CC.mu.Unlock()
+	if cur, ok := CC.sizes[key]; ok {
+		z := CC.zones[key]
+		CC.totalSize -= cur
+		if z != "" {
+			CC.zoneTotals[z] -= cur
+		}
+		if hadPrev {
+			CC.sizes[key] = prevSize
+			CC.totalSize += prevSize
+			if z != "" {
+				CC.zoneTotals[z] += prevSize
+			}
+		} else {
+			delete(CC.sizes, key)
+			delete(CC.zones, key)
+		}
+	}
 }
 
 // release 归还某个键占用的容量。
@@ -392,7 +467,11 @@ func (CC *CacheContainer) release(key string) {
 	defer CC.mu.Unlock()
 	if size, ok := CC.sizes[key]; ok {
 		CC.totalSize -= size
+		if z := CC.zones[key]; z != "" {
+			CC.zoneTotals[z] -= size
+		}
 		delete(CC.sizes, key)
+		delete(CC.zones, key)
 	}
 }
 
@@ -403,7 +482,7 @@ func GetDirFiles(path string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() {
+		if !info.IsDir() && filepath.Ext(filePath) != ".tmp" {
 			names = append(names, filePath)
 		}
 		return nil

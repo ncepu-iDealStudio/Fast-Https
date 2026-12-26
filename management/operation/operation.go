@@ -265,9 +265,10 @@ func (s Store) orphan(rec Record) Record {
 
 // ListFilter 是 operation list 的白名单过滤。
 type ListFilter struct {
-	Status string
-	Since  time.Time
-	Limit  int
+	Status     string
+	Since      time.Time
+	Limit      int
+	SkipOrphan bool
 }
 
 // List 列出记录，新的在前，并对账失联的 running。
@@ -305,7 +306,7 @@ func (s Store) List(f ListFilter) ([]Record, error) {
 		if err != nil {
 			continue
 		}
-		if rec.Status == StatusRunning && !s.Dir.IsAlive(rec.OwnerPID, rec.OwnerStartKey) {
+		if !f.SkipOrphan && rec.Status == StatusRunning && !s.Dir.IsAlive(rec.OwnerPID, rec.OwnerStartKey) {
 			rec = s.orphan(rec)
 			_ = s.write(rec)
 		}
@@ -329,11 +330,27 @@ func (s Store) List(f ListFilter) ([]Record, error) {
 	return out, nil
 }
 
+func isValidOperationID(id string) bool {
+	if id == "" || strings.HasPrefix(id, ".") || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s Store) pathOf(id string) string {
 	return filepath.Join(s.Dir.OperationsDir(), id+".json")
 }
 
 func (s Store) read(id string) (Record, error) {
+	if !isValidOperationID(id) {
+		return Record{}, ErrNotFound
+	}
 	var rec Record
 	if err := readOp(s.pathOf(id), &rec); err != nil {
 		if os.IsNotExist(err) {

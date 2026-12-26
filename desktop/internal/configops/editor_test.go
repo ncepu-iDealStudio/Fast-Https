@@ -53,6 +53,38 @@ func TestFormatFieldValueNumbers(t *testing.T) {
 	if got := formatFieldValue([]any{"a", "b"}, "list"); got != "a\nb" {
 		t.Fatalf("list 格式化错误：%q", got)
 	}
+	if got := formatFieldValue([]any{"./conf.d", "./sites"}, "pathlist"); got != "./conf.d\n./sites" {
+		t.Fatalf("pathlist 格式化错误：%q", got)
+	}
+	pl := fieldSpec{typ: "pathlist"}
+	if v, err := parseFieldValue(pl, "./conf.d\n./sites"); err != nil {
+		t.Fatal(err)
+	} else if items := v.([]string); len(items) != 2 || items[1] != "./sites" {
+		t.Fatalf("pathlist 解析错误：%#v", v)
+	}
+}
+
+func TestPruneEmptyWAF(t *testing.T) {
+	root := map[string]any{
+		"waf": map[string]any{
+			"mode":            "",
+			"block_threshold": json.Number("0"),
+			"log_threshold":   json.Number("0"),
+			"detectors":       []string{},
+		},
+	}
+	pruneEmptyWAF(root)
+	if _, ok := root["waf"]; ok {
+		t.Fatalf("全空 waf 段应被裁剪：%v", root)
+	}
+
+	root2 := map[string]any{
+		"waf": map[string]any{"mode": "monitor"},
+	}
+	pruneEmptyWAF(root2)
+	if _, ok := root2["waf"]; !ok {
+		t.Fatal("已配置 mode 的 waf 段不应被裁剪")
+	}
 }
 
 func TestLookupAndSetPath(t *testing.T) {
@@ -63,6 +95,112 @@ func TestLookupAndSetPath(t *testing.T) {
 	setPath(root, "http.servers_limit.limit", float64(0))
 	if v, ok := lookupPath(root, "http.servers_limit.limit"); !ok || v != float64(0) {
 		t.Fatalf("setPath 应能建中间层：%v %v", v, ok)
+	}
+}
+
+// TestConfigSpecsCoverTLSDefaults 桌面设置页必须暴露 tls.default_certificate，
+// 否则桌面端与 CLI（config tls / config show --section tls）能力不对等。
+func TestConfigSpecsCoverTLSDefaults(t *testing.T) {
+	want := map[string]string{
+		"tls.default_certificate.certificate": "file",
+		"tls.default_certificate.key":         "file",
+	}
+	got := map[string]string{}
+	for _, s := range configSpecs {
+		if strings.HasPrefix(s.path, "tls.") {
+			got[s.path] = s.browse
+		}
+	}
+	for path, browse := range want {
+		if got[path] != browse {
+			t.Fatalf("设置页缺少字段 %s（browse=%q），当前 tls 字段：%v", path, browse, got)
+		}
+	}
+	if !configTopLevel["tls"] {
+		t.Fatal("tls 必须由表单接管，否则会被当成原样保留的段")
+	}
+}
+
+// TestPruneEmptyTLS 两项都留空表示关闭兜底证书，应与 CLI 一样删掉该键。
+func TestPruneEmptyTLS(t *testing.T) {
+	both := func(cert, key string) map[string]any {
+		return map[string]any{"tls": map[string]any{
+			"default_certificate": map[string]any{"certificate": cert, "key": key},
+		}}
+	}
+
+	root := both("", "")
+	pruneEmptyTLS(root)
+	if _, ok := root["tls"]; ok {
+		t.Fatalf("两项都空时应删掉 tls 段：%v", root)
+	}
+
+	root = both("def.pem", "")
+	pruneEmptyTLS(root)
+	if _, ok := root["tls"].(map[string]any)["default_certificate"]; !ok {
+		t.Fatal("只清空一项时应保留，交给校验报错")
+	}
+
+	root = both("def.pem", "def.key")
+	pruneEmptyTLS(root)
+	if _, ok := root["tls"].(map[string]any)["default_certificate"]; !ok {
+		t.Fatal("有值时不应删除")
+	}
+}
+
+// TestConfigSpecsCoverProxy 桌面设置页必须暴露 R-05 的三个字段，
+// 否则桌面端与 CLI（config proxy）能力不对等。
+func TestConfigSpecsCoverProxy(t *testing.T) {
+	want := map[string]string{
+		"proxy.trusted_proxies":        "list",
+		"proxy.forwarded_for.max_hops": "number",
+		"proxy.preserve_host":          "bool",
+	}
+	got := map[string]string{}
+	for _, s := range configSpecs {
+		if strings.HasPrefix(s.path, "proxy.") {
+			got[s.path] = s.typ
+		}
+	}
+	for path, typ := range want {
+		if got[path] != typ {
+			t.Fatalf("设置页缺少字段 %s（typ=%q），当前 proxy 字段：%v", path, typ, got)
+		}
+	}
+	if !configTopLevel["proxy"] {
+		t.Fatal("proxy 必须由表单接管，否则会被当成原样保留的段")
+	}
+}
+
+// TestPruneEmptyProxy 三项都是默认值时删掉整段，否则保留。
+func TestPruneEmptyProxy(t *testing.T) {
+	section := func(trusted any, maxHops any, preserve bool) map[string]any {
+		ff := map[string]any{}
+		if maxHops != nil {
+			ff["max_hops"] = maxHops
+		}
+		return map[string]any{"proxy": map[string]any{
+			"trusted_proxies": trusted,
+			"forwarded_for":   ff,
+			"preserve_host":   preserve,
+		}}
+	}
+
+	root := section([]string{}, json.Number("0"), true)
+	pruneEmptyProxy(root)
+	if _, ok := root["proxy"]; ok {
+		t.Fatalf("全默认值时应删掉 proxy 段：%v", root)
+	}
+
+	for name, root := range map[string]map[string]any{
+		"有可信代理":    section([]string{"10.0.0.0/8"}, json.Number("0"), true),
+		"限制链长":     section([]string{}, json.Number("5"), true),
+		"不透传 Host": section([]any{}, nil, false),
+	} {
+		pruneEmptyProxy(root)
+		if _, ok := root["proxy"]; !ok {
+			t.Fatalf("%s 时不应删除 proxy 段", name)
+		}
 	}
 }
 
@@ -169,5 +307,30 @@ func TestBuildCandidateRewritesAbsoluteInclude(t *testing.T) {
 	}
 	if len(got.HTTP.Include) != 1 || got.HTTP.Include[0] != "conf.d" {
 		t.Fatalf("绝对 include 应改写成 conf.d：%#v", got.HTTP.Include)
+	}
+}
+
+// TestConfigSpecsCoverWAF 桌面设置页必须暴露 WAF 的模式、阈值与检测器字段，
+// 否则桌面端与 CLI（config waf）能力不对等。
+func TestConfigSpecsCoverWAF(t *testing.T) {
+	want := map[string]string{
+		"waf.mode":            "select",
+		"waf.block_threshold": "number",
+		"waf.log_threshold":   "number",
+		"waf.detectors":       "multiselect",
+	}
+	got := map[string]string{}
+	for _, s := range configSpecs {
+		if strings.HasPrefix(s.path, "waf.") {
+			got[s.path] = s.typ
+		}
+	}
+	for path, typ := range want {
+		if got[path] != typ {
+			t.Fatalf("设置页缺少字段 %s（want type=%q, got=%q），当前 waf 字段：%v", path, typ, got[path], got)
+		}
+	}
+	if !configTopLevel["waf"] {
+		t.Fatal("waf 必须由表单接管")
 	}
 }

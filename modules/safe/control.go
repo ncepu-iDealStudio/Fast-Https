@@ -57,13 +57,20 @@ func AddBlacklist(entry string) error {
 // RemoveBlacklist 把 IP/段移出黑名单（控制面入口）。
 // 立即生效，reload 后保留。
 func RemoveBlacklist(entry string) error {
-	if err := g_list.Remove(entry); err != nil {
+	raw, err := g_list.removeReturningRaw(entry)
+	if err != nil {
 		return err
 	}
 
 	runtimeOverlay.mu.Lock()
 	delete(runtimeOverlay.added, entry)
+	if raw != "" {
+		delete(runtimeOverlay.added, raw)
+	}
 	runtimeOverlay.removed[entry] = true
+	if raw != "" {
+		runtimeOverlay.removed[raw] = true
+	}
 	runtimeOverlay.mu.Unlock()
 
 	logControl("remove_blacklist", entry)
@@ -82,8 +89,8 @@ func SetGlobalRateLimit(rate, burst int) error {
 	if rate <= 0 {
 		return fmt.Errorf("rate 必须大于 0，得到 %d", rate)
 	}
-	if burst < 0 {
-		return fmt.Errorf("burst 不能为负，得到 %d", burst)
+	if burst <= 0 {
+		return fmt.Errorf("burst 必须大于 0，得到 %d", burst)
 	}
 	g_ips.setRate(rate, burst)
 
@@ -105,6 +112,10 @@ func GetGlobalRateLimit() RateLimitState {
 // applyBlacklistOverlay 在 blacklistInit 重建配置底座后重新应用
 // 控制面的运行时变更：先删掉被移除的配置录入，再加入运行时录入。
 func applyBlacklistOverlay() {
+	applyBlacklistOverlayTo(&g_list)
+}
+
+func applyBlacklistOverlayTo(dst *Blacklist) {
 	runtimeOverlay.mu.Lock()
 	removed := make([]string, 0, len(runtimeOverlay.removed))
 	for entry := range runtimeOverlay.removed {
@@ -117,20 +128,22 @@ func applyBlacklistOverlay() {
 	runtimeOverlay.mu.Unlock()
 
 	for _, entry := range removed {
-		_ = g_list.Remove(entry)
+		_ = dst.Remove(entry)
 	}
 	for _, entry := range added {
-		_ = g_list.Add(BlacklistSourceRuntime, entry)
+		_ = dst.Add(BlacklistSourceRuntime, entry)
 	}
+}
+
+func rateOverlayState() (bool, int, int) {
+	runtimeOverlay.mu.Lock()
+	defer runtimeOverlay.mu.Unlock()
+	return runtimeOverlay.rateSet, runtimeOverlay.rate, runtimeOverlay.burst
 }
 
 // applyRateOverlay 在 limitInit 重建后重新应用控制面的限流参数。
 func applyRateOverlay() {
-	runtimeOverlay.mu.Lock()
-	set, rate, burst := runtimeOverlay.rateSet, runtimeOverlay.rate, runtimeOverlay.burst
-	runtimeOverlay.mu.Unlock()
-
-	if set {
+	if set, rate, burst := rateOverlayState(); set {
 		g_ips.setRate(rate, burst)
 	}
 }

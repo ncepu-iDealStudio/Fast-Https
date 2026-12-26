@@ -3,8 +3,8 @@
 ```
 docs/
   README.md          ← 本文件
-  feature/           产品功能（按编号排列，只放已实现的能力）+ CLI / Monitor 的扫描报告、开发规范与改造计划
-  cli/               管理命令契约：command-spec.md（命令、字段、错误码、退出码）、cli-json-shapes.md（逐命令 data 形状）、examples.md（只收实际跑过的输出）、S14-delivery-summary.md
+  feature/           产品功能（按编号排列，只放已实现的能力）+ CLI / Monitor 的开发规范与改造计划
+  cli/               管理命令契约：command-spec.md（命令、字段、错误码、退出码）、cli-json-shapes.md（逐命令 data 形状）、examples.md（只收实际跑过的输出）
   develop/           开发文档（环境/测试/规范/配置/调试/发布 + plans 未实施方案 + archive 已归档方案）
   help/              帮助文档（构建与安装/目录布局/常见问题/开发问题日志）
   test/              测试专项（覆盖率评估/边界用例集/压测计划/发行版实机验证）
@@ -29,7 +29,8 @@ docs/
 | 搭环境、跑测试、发版 | [develop/README.md](develop/README.md) |
 | 打包、安装、卸载、服务起不来 | [help/README.md](help/README.md) |
 | 看覆盖率、补边界用例、跑压测 | [test/README.md](test/README.md) |
-| 装包后行为是否符合预期、要不要重跑实机验证 | [test/3-distro-verification.md](test/3-distro-verification.md) |
+| 装包后行为是否符合预期、要不要重跑实机验证 | [test/verification/distro-packages.md](test/verification/distro-packages.md) |
+| 桌面端某个设置项怎么验证、上次验证结论 | [test/verification/desktop-tls-config.md](test/verification/desktop-tls-config.md) |
 | 配证书、让 ACME 签发成功 | [help/tls-certificates.md](help/tls-certificates.md) |
 | 新增配置项 | [develop/3-config-development.md](develop/3-config-development.md) |
 | 排查线上问题 | [develop/4-debugging.md](develop/4-debugging.md) |
@@ -37,6 +38,7 @@ docs/
 | 看整体架构图（分层与请求链） | [architecture.html](architecture.html)、[images/architecture.png](images/architecture.png) |
 | 看代码分层与依赖约束 | [develop/2-code-standards.md](develop/2-code-standards.md)、[architecture-map.md](architecture-map.md) |
 | 了解历史决策与演进 | [develop/README.md](develop/README.md)（`plans/` 未实施，`archive/` 已归档） |
+| 照抄常见配置（静态、反代、路径代理、缓存、TLS） | [config-examples.md](config-examples.md) |
 | 写脚本调用管理命令（字段、错误码、退出码） | [cli/command-spec.md](cli/command-spec.md)、[cli/cli-json-shapes.md](cli/cli-json-shapes.md)、[cli/examples.md](cli/examples.md) |
 | 看 CLI / Monitor 的设计依据与分步实施记录 | [feature/fast-https-CLI改造开发计划.md](feature/fast-https-CLI改造开发计划.md)、[feature/fast-https-Monitor改造开发计划.md](feature/fast-https-Monitor改造开发计划.md) |
 | 规划 AI Agent 能力 | [fast-https AI agent功能设计与开发规范.md](fast-https%20AI%20agent功能设计与开发规范.md) |

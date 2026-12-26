@@ -111,7 +111,7 @@ func applyEdit(raw []byte, e Edit) ([]byte, error) {
 			return nil, fmt.Errorf("下标越界：%d（共 %d 个元素）", last.Index, len(arr.Elems))
 		}
 		if e.Value == nil {
-			return nil, errors.New("不支持删除数组元素")
+			return deleteElem(raw, masked, arr, last.Index), nil
 		}
 		return replaceSpan(raw, arr.Elems[last.Index], e.Value), nil
 
@@ -125,7 +125,7 @@ func applyEdit(raw []byte, e Edit) ([]byte, error) {
 				continue
 			}
 			if e.Value == nil {
-				return deleteMember(raw, masked, m), nil
+				return deleteMember(raw, masked, obj, m), nil
 			}
 			return replaceSpan(raw, Span{m.ValueStart, m.ValueEnd}, e.Value), nil
 		}
@@ -185,12 +185,40 @@ func replaceSpan(raw []byte, sp Span, value []byte) []byte {
 	return out
 }
 
+// deleteElem 删掉数组里的一个元素，连同它一侧的逗号，保证剩下的仍是合法 JSONC。
+// 与 deleteMember 同一套规则：后面还有元素就吃掉自己的逗号，否则吃掉前一个。
+func deleteElem(raw, masked []byte, arr Array, idx int) []byte {
+	el := arr.Elems[idx]
+	if p := skipSpace(masked, el.End); p < len(masked) && masked[p] == ',' {
+		// 元素与左方括号之间有换行才回到行首，连行首换行一起删，避免留下空行。
+		// 判断必须相对数组起点：多行文档里的单行数组（[{...}, {...}]）不能
+		// 因为文档别处有换行就把 "location": [ 一起切掉。
+		start := el.Start
+		if containsNewline(masked, arr.Open, el.Start) {
+			start = lineStart(masked, el.Start)
+		}
+		return cut(raw, start, p+1)
+	}
+	p := el.Start - 1
+	for p >= 0 && isSpace(masked[p]) {
+		p--
+	}
+	if p >= 0 && masked[p] == ',' {
+		return cut(raw, p, el.End)
+	}
+	return cut(raw, el.Start, el.End)
+}
+
 // deleteMember 删掉一个成员，连同它一侧的逗号，保证剩下的仍是合法 JSONC。
-func deleteMember(raw, masked []byte, m Member) []byte {
+func deleteMember(raw, masked []byte, obj Object, m Member) []byte {
+	start := m.KeyStart
+	if containsNewline(masked, obj.Open, m.KeyStart) {
+		start = lineStart(masked, m.KeyStart)
+	}
 	// 后面还有成员：吃掉自己的逗号，前一个成员的逗号留着。
-	// 起删点回到行首，免得在原位留下一行空白。
+	// 多行对象时起删点回到行首，免得在原位留下一行空白；单行内联对象不能回退到行首。
 	if p := skipSpace(masked, m.ValueEnd); p < len(masked) && masked[p] == ',' {
-		return cut(raw, lineStart(masked, m.KeyStart), p+1)
+		return cut(raw, start, p+1)
 	}
 	// 自己是最后一个：连同前面那个逗号一起删，否则会剩下悬空的逗号。
 	p := m.KeyStart - 1
@@ -200,7 +228,7 @@ func deleteMember(raw, masked []byte, m Member) []byte {
 	if p >= 0 && masked[p] == ',' {
 		return cut(raw, p, m.ValueEnd)
 	}
-	return cut(raw, lineStart(masked, m.KeyStart), m.ValueEnd)
+	return cut(raw, start, m.ValueEnd)
 }
 
 // cut 删掉 [from, to) 这一段。

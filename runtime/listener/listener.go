@@ -8,6 +8,7 @@ import (
 	"fast-https/config"
 	"fast-https/infra/logging"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -45,25 +46,37 @@ type ListenCfg struct {
 	Trys       []Try
 
 	// 10 is dev mod
-	Type           uint16 // 0 1 2 3 4
-	ProxyAddr      string
+	Type      uint16 // 0 1 2 3 4
+	ProxyAddr string
+	// ProxyPassPath 是 proxy_pass 的 URI 部分；非空时替换命中的 location 前缀。
+	ProxyPassPath string
+	// ProxyPeers 多于一个时按轮询选路。空切片表示只有 ProxyAddr。
+	ProxyPeers     []string
 	ProxySetHeader []config.Header
-	ProxyCache     config.Cache
+	ProxySSL       config.ProxySSL
+	ProxyCache     string
 	AppFireWall    []string
 	ReWrite        string
 
 	Limit config.PathLimit
 	Auth  config.PathAuth
 
-	StaticRoot    string
+	StaticRoot string
+	// SymlinkPolicy 是站点根的符号链接策略，静态层只关心 reject。
+	SymlinkPolicy string
 	StaticIndex   []string
 	Zip           uint16
+	// ZipMinLength 是压缩阈值（字节），0 表示不限制。
+	ZipMinLength int
+	// ZipSkipTypes 是跳过压缩的 MIME 类型；空时用 static 包的内置清单。
+	ZipSkipTypes  []string
 	ErrorNotFound string
 	ErrorProxy    string
 
 	// AllowMethods 非空时限定该 location 允许的 HTTP 方法，越界返回 405。
 	AllowMethods []string
 
+<<<<<<< HEAD
 	// SymlinkPolicy 是静态根符号链接策略：allow / reject / check-at-load。
 	SymlinkPolicy string
 	// CompressMin 大于 0 时，小于该字节数的静态响应不压缩。
@@ -74,6 +87,13 @@ type ListenCfg struct {
 	PreserveHost bool
 	// ForwardedFor 是 X-Forwarded-For 的追加策略。
 	ForwardedFor config.ForwardedFor
+=======
+	// 全局 proxy 段的构建期快照。请求路径直接读这些字段，
+	// reload 时随整个 Cfg 快照一起替换。
+	ForwardedForMaxHops int
+	TrustedProxies      []netip.Prefix
+	PreserveHost        bool
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 // listenerSnapshot 是请求路径读取的配置快照。
@@ -104,6 +124,9 @@ type Listener struct {
 
 	certs *certSet
 	cur   atomic.Pointer[listenerSnapshot]
+
+	// inflight 是该端口正在处理的请求数，供 reload 日志标注受影响范围。
+	inflight atomic.Int64
 }
 
 // publish 把构造好的 Cfg/HostMap 发布为请求路径可见的快照。
@@ -114,14 +137,31 @@ func (l *Listener) publish() {
 // openListener 建立该端口的 socket。ssl 端口同时记录建 tls.Config 时的
 // ALPN 通告位，reload 据此判断是否需要重建（NextProtos 建好后改不了）。
 func (l *Listener) openListener() {
+	if err := l.tryOpenListener(); err != nil {
+		logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
+	}
+}
+
+// tryOpenListener 尝试建立该端口的 socket，失败时返回 error 而不退出进程，
+// 供 reload 热更新路径保持旧监听器不断服。
+func (l *Listener) tryOpenListener() error {
 	if l.LisType == 1 || l.LisType == 10 {
 		l.certs = newCertSet()
 		l.alpnACMESnapshot = TLSALPNEnabled()
-		l.Lfd = listenSsl("0.0.0.0:"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
-		return
+		lfd, err := tryListenSsl(BindHost+":"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
+		if err != nil {
+			return err
+		}
+		l.Lfd = lfd
+		return nil
 	}
 	l.alpnACMESnapshot = false
-	l.Lfd = listenTcp("0.0.0.0:"+l.Port, true)
+	lfd, err := tryListenTcp(BindHost+":"+l.Port, true)
+	if err != nil {
+		return err
+	}
+	l.Lfd = lfd
+	return nil
 }
 
 // needsRebuild 报告该端口是否必须换一个监听器，而不是只热更新配置。
@@ -175,6 +215,18 @@ func (l *Listener) DefaultHosts() []ListenCfg {
 	return l.Hosts()[cfgs[0].ServerName]
 }
 
+// BeginRequest 标记该端口上一条请求开始处理。
+// reload 关闭或更新端口时读 InflightRequests，把受影响的请求数写进日志。
+func (l *Listener) BeginRequest() { l.inflight.Add(1) }
+
+// EndRequest 标记一条请求处理结束，与 BeginRequest 成对调用。
+func (l *Listener) EndRequest() { l.inflight.Add(-1) }
+
+// InflightRequests 返回该端口正在处理的请求数。
+// 只统计走 EventHandler 的 HTTP 请求（h1 每个请求、h2 每个流），
+// websocket/tcp 隧道属于长连接，不计入。
+func (l *Listener) InflightRequests() int64 { return l.inflight.Load() }
+
 // GLisinfos 是当前进程的监听器表。启动与 reload 写入，请求路径与
 // 证书热替换（控制面签发证书后）读取，所以读写都走 lisMu：
 // 读方拿一份快照，避免在 reload 替换切片时读到半截状态。
@@ -209,7 +261,9 @@ func FindPorts() []string {
 
 func FindOldPorts() []string {
 	var Ports []string
-	for _, item := range GLisinfos {
+	// 走快照而不是直接读 GLisinfos：reload 会替换监听器表，
+	// 这里与证书热替换等读取方并发，不能读半截切片。
+	for _, item := range SnapshotListeners() {
 		if !slices.Contains(Ports, item.Port) {
 			// always true
 			Ports = append(Ports, item.Port)
@@ -223,63 +277,71 @@ func FindOldPorts() []string {
 // sort confgure form "listen"
 // fill port and listen type
 func SortByPort(lisInfos *[]*Listener) {
-	var Ports []string
+	byPort := make(map[string]*Listener)
 	for _, each := range config.Current().Servers {
-
 		arr := strings.Split(each.Listen, " ")
-		if !slices.Contains(Ports, arr[0]) {
-			Ports = append(Ports, arr[0])
-
-			lis_temp := &Listener{
-				HostMap: make(map[string][]ListenCfg),
-				Port:    arr[0],
+		port := arr[0]
+		lisType := listenTypeOf(each.Listen)
+		if existing, ok := byPort[port]; ok {
+			// 同端口多 server 块：任一 ssl 站点启用 h2 时升级端口为 h2。
+			if existing.LisType == 1 && lisType == 10 {
+				existing.LisType = 10
 			}
-			if strings.Contains(each.Listen, "ssl") {
-				lis_temp.LisType = 1 // ssl
-				if strings.Contains(each.Listen, "h2") {
-					lis_temp.LisType = 10
-				}
-			} else if strings.Contains(each.Listen, "tcp") {
-				lis_temp.LisType = 2 // tcp proxy
-			} else {
-				lis_temp.LisType = 0
-			}
-			*lisInfos = append(*lisInfos, lis_temp)
+			continue
 		}
-
+		lis_temp := &Listener{
+			HostMap: make(map[string][]ListenCfg),
+			Port:    port,
+			LisType: lisType,
+		}
+		byPort[port] = lis_temp
+		*lisInfos = append(*lisInfos, lis_temp)
 	}
 }
 
 func SortBySpecificPorts(ports []string, lisInfos *[]*Listener) {
 	for _, port := range ports {
+		var lis *Listener
 		for _, each := range config.Current().Servers { // new config
-			if port == strings.Split(each.Listen, " ")[0] {
-				lis_temp := &Listener{
+			if port != strings.Split(each.Listen, " ")[0] {
+				continue
+			}
+			lisType := listenTypeOf(each.Listen)
+			if lis == nil {
+				lis = &Listener{
 					HostMap: make(map[string][]ListenCfg),
-					Port:    strings.Split(each.Listen, " ")[0],
+					Port:    port,
+					LisType: lisType,
 				}
-				if strings.Contains(each.Listen, "ssl") {
-					lis_temp.LisType = 1 // ssl
-					if strings.Contains(each.Listen, "h2") {
-						lis_temp.LisType = 10
-					}
-				} else if strings.Contains(each.Listen, "tcp") {
-					lis_temp.LisType = 2 // tcp proxy
-				} else {
-					lis_temp.LisType = 0
-				}
-				*lisInfos = append(*lisInfos, lis_temp)
-				break
+				*lisInfos = append(*lisInfos, lis)
+			} else if lis.LisType == 1 && lisType == 10 {
+				lis.LisType = 10
 			}
 		}
 	}
+}
 
+func listenTypeOf(listen string) uint8 {
+	if strings.Contains(listen, "ssl") {
+		if strings.Contains(listen, "h2") {
+			return 10
+		}
+		return 1
+	}
+	if strings.Contains(listen, "tcp") {
+		return 2
+	}
+	return 0
 }
 
 // sort configure from "path"
 func processListenData(lisInfos *[]*Listener) {
 	Id := 0
-	for _, server := range config.Current().Servers {
+	// 一次取快照：Servers 与 Proxy 必须来自同一份配置，
+	// 否则 reload 恰好在此处换快照时会拼出「新路由 + 旧 XFF 策略」。
+	cur := config.Current()
+	proxy := cur.Proxy
+	for _, server := range cur.Servers {
 		listen := strings.Split(server.Listen, " ")[0]
 		for _, paths := range server.Path {
 
@@ -300,44 +362,60 @@ func processListenData(lisInfos *[]*Listener) {
 					data.Trys = append(data.Trys, try)
 				}
 				// 多域名支持：server_name 允许空格分隔多个域名（nginx 风格）。
-			// ServerName 保留第一个域名（主域名），其余域名进 Aliases，
-			// processEachPort 会把所有域名都注册到 HostMap。
-			names := server.ServerNames()
-			if len(names) == 0 {
-				names = []string{""}
-			}
-			data.ServerName = names[0] + ":" + eachlisten.Port
-			for _, alias := range names[1:] {
-				data.Aliases = append(data.Aliases, alias+":"+eachlisten.Port)
-			}
-			data.Type = paths.PathType
-			data.ProxyAddr = paths.ProxyData
-			data.ProxySetHeader = paths.ProxySetHeader
-			data.AppFireWall = paths.AppFireWall
-			data.Limit = paths.Limit
-			data.Auth = paths.Auth
-			data.StaticRoot = paths.Root
-			data.StaticIndex = paths.Index
-			data.ErrorNotFound = paths.ErrorNotFound
-			data.ErrorProxy = paths.ErrorProxy
-			data.SSL = SSLkv{server.SSLCertificate, server.SSLCertificateKey}
-			// 多域名：其余域名的证书按 config/cert/<domain>.pem 兜底路径加载，
-			// ACME 每个域名分别申请一张证书，certPaths 也按此路径落盘。
-			for _, alias := range names[1:] {
-				data.ExtraCerts = append(data.ExtraCerts, SSLkv{
-					SslKey:   filepath.Join(config.CERT_DIR, alias) + ".pem",
-					SslValue: filepath.Join(config.CERT_DIR, alias) + "-key.pem",
-				})
-			}
-			data.Zip = paths.Zip
+				// ServerName 保留第一个域名（主域名），其余域名进 Aliases，
+				// processEachPort 会把所有域名都注册到 HostMap。
+				names := server.ServerNames()
+				if len(names) == 0 {
+					names = []string{""}
+				}
+				data.ServerName = names[0] + ":" + eachlisten.Port
+				for _, alias := range names[1:] {
+					data.Aliases = append(data.Aliases, alias+":"+eachlisten.Port)
+				}
+				data.Type = paths.PathType
+				data.ProxyAddr = paths.ProxyData
+				data.ProxyPassPath = paths.ProxyPassPath
+				data.ProxySetHeader = paths.ProxySetHeader
+				data.ProxySSL = paths.ProxySSL
+				data.ProxyPeers = append([]string(nil), paths.ProxyPeers...)
+				data.AppFireWall = paths.AppFireWall
+				data.Limit = paths.Limit
+				data.Auth = paths.Auth
+				data.StaticRoot = paths.Root
+				data.SymlinkPolicy = paths.SymlinkPolicy
+				data.StaticIndex = paths.Index
+				data.ErrorNotFound = paths.ErrorNotFound
+				data.ErrorProxy = paths.ErrorProxy
+				data.SSL = SSLkv{server.SSLCertificate, server.SSLCertificateKey}
+				// 多域名：其余域名的证书按 config/cert/<domain>.pem 兜底路径加载，
+				// ACME 每个域名分别申请一张证书，certPaths 也按此路径落盘。
+				for _, alias := range names[1:] {
+					normAlias := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(alias), "."))
+					if normAlias == "" {
+						continue
+					}
+					data.ExtraCerts = append(data.ExtraCerts, SSLkv{
+						SslKey:   filepath.Join(config.CERT_DIR, normAlias) + ".pem",
+						SslValue: filepath.Join(config.CERT_DIR, normAlias) + "-key.pem",
+					})
+				}
+				data.Zip = paths.Zip
+				data.ZipMinLength = paths.ZipMinLength
+				data.ZipSkipTypes = paths.ZipSkipTypes
 				data.ReWrite = paths.Rewrite
 				data.ProxyCache = paths.ProxyCache
 				data.AllowMethods = paths.AllowMethods
+<<<<<<< HEAD
 				data.SymlinkPolicy = paths.SymlinkPolicy
 				data.CompressMin = paths.Compress.MinLength
 				data.CompressSkip = paths.Compress.SkipTypes
 				data.PreserveHost = paths.PreserveHost
 				data.ForwardedFor = paths.ForwardedFor
+=======
+				data.ForwardedForMaxHops = proxy.ForwardedForMaxHops
+				data.TrustedProxies = proxy.TrustedPrefixes
+				data.PreserveHost = proxy.PreserveHost
+>>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 				eachlisten.Cfg = append(eachlisten.Cfg, data)
 				Id = Id + 1
 			}
@@ -368,8 +446,8 @@ func processEachPort(lisPort *Listener) {
 		lisPort.HostMap[name] = tempListenCfgArray
 		// 多域名：把该 server 块的所有别名也注册到 HostMap，
 		// 指向同一组 locations，hostCfgs 查询时无需感知别名。
-		if len(tempListenCfgArray) > 0 {
-			for _, alias := range tempListenCfgArray[0].Aliases {
+		for _, cfgItem := range tempListenCfgArray {
+			for _, alias := range cfgItem.Aliases {
 				lisPort.HostMap[alias] = tempListenCfgArray
 			}
 		}
@@ -464,24 +542,30 @@ func comparePorts(curr_ports, new_ports []string) (added, removed, common []stri
 
 // tcp listen
 func listenTcp(laddr string, reuse bool) net.Listener {
+	listener, err := tryListenTcp(laddr, reuse)
+	if err != nil {
+		logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
+	}
+	return listener
+}
+
+func tryListenTcp(laddr string, reuse bool) (net.Listener, error) {
 	logging.PrintInfo("Listen ", laddr)
 
 	if reuse {
 		cfg := net.ListenConfig{
 			Control: ReuseCallBack,
 		}
-		listener, err := cfg.Listen(context.Background(), "tcp", laddr)
-		if err != nil {
-			logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
-		}
-		return listener
-	} else {
-		listener, err := net.Listen("tcp", laddr)
-		if err != nil {
-			logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
-		}
-		return listener
+		return withTraffic(cfg.Listen(context.Background(), "tcp", laddr))
 	}
+	return withTraffic(net.Listen("tcp", laddr))
+}
+
+func withTraffic(l net.Listener, err error) (net.Listener, error) {
+	if err != nil {
+		return nil, err
+	}
+	return trafficListener{l}, nil
 }
 
 // ssl listen
@@ -489,6 +573,14 @@ func listenTcp(laddr string, reuse bool) net.Listener {
 // h2 为真时才会在 ALPN 中通告 "h2"：不含 h2 的 ssl 端口必须保持纯 HTTP/1.1，
 // 否则客户端可能协商到 h2，却被 HTTP/1.1 解析器处理。
 func listenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, reuse bool) net.Listener {
+	listener, err := tryListenSsl(laddr, certs, lisdata, h2, reuse)
+	if err != nil {
+		logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
+	}
+	return listener
+}
+
+func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, reuse bool) (net.Listener, error) {
 	if certs == nil {
 		certs = newCertSet()
 	}
@@ -512,10 +604,13 @@ func listenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, reuse
 		tlsConfig.NextProtos = append(tlsConfig.NextProtos, ACMEALPNProto)
 	}
 
-	tcpListener := listenTcp(laddr, reuse)
+	tcpListener, err := tryListenTcp(laddr, reuse)
+	if err != nil {
+		return nil, err
+	}
 
 	// 在TCP监听器上叠加TLS
 	listener := tls.NewListener(tcpListener, tlsConfig)
 
-	return listener
+	return listener, nil
 }
