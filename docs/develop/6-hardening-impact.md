@@ -33,15 +33,18 @@
 
 ### 1.2 新增能力
 
-| 项 | 配置项 | 默认行为 |
-| --- | --- | --- |
-| R-01 | `location.symlink_policy`：`allow` / `reject` / `check-at-load` | `check-at-load` |
-| R-03 | `tls.default_certificate` + `tls.default_certificate_key` | 未配置时回落第一张证书，并记 `unknown_sni` 日志 |
-| R-04 | 同名多证书按客户端 `signature_algorithms` 选择 | 单证书场景行为不变 |
-| R-05 | `location.forwarded_for.{max_hops, trusted_proxies}`、`location.preserve_host` | `max_hops=0` 不限；`preserve_host=true` |
-| R-07 | `location.compress.{min_length, skip_types}` | 见 2.1 第 2 条 |
-| R-10 | 拒绝日志统一字段 `reject_reason` / `rule` / `remote_ip`，保留旧 `reason` | 日志量随拒绝量变化 |
-| v1.5.0 | `tests/perf/` 压测工具、`pgo.ps1` / `pgo.sh`、goroutine 长稳测试 | 不参与主程序运行 |
+下表"用例"列写出对应回归用例；标 ⚠️ 的表示该能力的验收条款尚未被用例覆盖，
+详见第 5 节。
+
+| 项 | 配置项 | 默认行为 | 用例 |
+| --- | --- | --- | --- |
+| R-01 | `location.symlink_policy`：`allow` / `reject` / `check-at-load` | `check-at-load` | `TestSymlinkRejectedOutsideRoot` 等 |
+| R-03 | `tls.default_certificate` + `tls.default_certificate_key` | 未配置时回落第一张证书，并记 `unknown_sni` 日志 | ⚠️ 无 |
+| R-04 | 同名多证书按客户端 `signature_algorithms` 选择 | 单证书场景行为不变 | ⚠️ 无 |
+| R-05 | `location.forwarded_for.{max_hops, trusted_proxies}`、`location.preserve_host` | `max_hops=0` 不限；`preserve_host=true` | `TestForwardedFor*` 三条 |
+| R-07 | `location.compress.{min_length, skip_types}` | 见 2.1 第 2 条 | `TestStaticRespectsCompressMinLength` 等 |
+| R-10 | 拒绝日志统一字段 `reject_reason` / `rule` / `remote_ip`，保留旧 `reason` | 日志量随拒绝量变化 | ⚠️ 无端到端用例 |
+| v1.5.0 | `tests/perf/` 压测工具、`pgo.ps1` / `pgo.sh`、goroutine 长稳测试 | 不参与主程序运行 | `TestCompareReportsThresholds` 等 |
 
 ## 2. 对既有部署的影响
 
@@ -146,6 +149,8 @@ Windows 下二进制改 `.\.perf\fast-https.exe`，长稳与 PGO 分别用
 | `fast-https/cmd` 的 `TestSiteAddDuplicateCLI` | 既有失败 | 重复站点退出码，来自早前 CLI 提交；干净 HEAD 上同样失败，与本轮无关 |
 | `fast-https/tests/arch` 的 `TestNoExecInProduction` | 既有失败 | `cmd/` 下 `os/exec` 白名单只放行 `daemon_unix.go`，未覆盖 `txn.go`、`daemon_windows.go` |
 | `docs/usage.md` 未记录新增配置项 | 已知缺口 | 计划要求写入，尚未补；补齐后需 `go run ./tools/docgen` 重生成 HTML |
+| R-03 `tls.default_certificate` 无用例 | 测试缺口 | 计划验收要求"配置默认证书时未知 SNI 返回该证书"，`loadDefaultCertificate` 目前无测试引用 |
+| R-04 多证书按客户端能力选择无用例 | 测试缺口 | 计划验收要求"多证书场景补一条用例"，当前无 `SupportsCertificate` / `SignatureSchemes` 相关测试 |
 | R-08 `resetEventState` 无独立单测 | 测试缺口 | 仅由 `TestKeepAliveTwoRequests` / `TestKeepAliveNoStaleStatus` 端到端间接覆盖 |
 | R-09 并发 reload 无用例 | 测试缺口 | 计划要求 `-race` 下并发触发 10 次 reload，该用例尚未编写 |
 | R-09 在途请求的配置版本钉住 | 未实现 | 当前语义是每次读取最新完整快照，只做了 reload 串行化 |

@@ -10,6 +10,20 @@
 - `go test -short ./...` 中本次改动涉及的包（`config`、`modules/proxy`、
   `modules/static`、`runtime/events`、`runtime/listener`、`runtime/server`、
   `runtime/request`、`runtime/response`、`tests/perf`、`tools/...`）全部通过
+- 逐条核对本文各 R 的**验收条款**后，仍有 4 处用例缺口未闭合（代码已就位，
+  缺的是验收要求的用例）：
+  - R-03：`tls.default_certificate` 生效路径无测试，`loadDefaultCertificate`
+    无测试引用
+  - R-04：同名多证书按客户端能力选择无测试，无 `SupportsCertificate` /
+    `SignatureSchemes` 相关用例
+  - R-08：`resetEventState` 无独立单测，仅由 `runtime/events` 的端到端
+    keep-alive 用例间接覆盖
+  - R-09：并发 reload 无专用用例，验收要求的"`-race` 下并发触发 10 次
+    reload"尚未编写
+- `docs/usage.md` 尚未记录本次新增的 6 个配置项（本文 R-03 / R-04 / R-11
+  的验收均要求写入）
+
+上述缺口的完整清单见 [6-hardening-impact.md](../6-hardening-impact.md) 第 5 节。
 - 两个**与本次无关、在干净 HEAD 上同样失败**的既有用例，未在本计划内处理：
   - `fast-https/cmd` 的 `TestSiteAddDuplicateCLI`（重复站点退出码，CLI 层）
   - `fast-https/tests/arch` 的 `TestNoExecInProduction`（`cmd/` 下 `os/exec`
