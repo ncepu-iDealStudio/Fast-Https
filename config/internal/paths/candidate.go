@@ -68,8 +68,14 @@ func WithinRoot(root, target string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrCandidatePath, err)
 	}
-	rootEval := evalExisting(rootAbs)
-	targetEval := evalExisting(targetAbs)
+	rootEval, err := evalExisting(rootAbs)
+	if err != nil {
+		return err
+	}
+	targetEval, err := evalExisting(targetAbs)
+	if err != nil {
+		return err
+	}
 	rel, err := filepath.Rel(rootEval, targetEval)
 	if err != nil {
 		return fmt.Errorf("%w: %s is outside candidate tree", ErrCandidatePath, target)
@@ -81,13 +87,23 @@ func WithinRoot(root, target string) error {
 	return nil
 }
 
-func evalExisting(p string) string {
+func evalExisting(p string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		return resolved
+		return resolved, nil
+	} else if _, statErr := os.Lstat(p); statErr == nil {
+		// 路径本身存在但符号链接解析失败时不能退回父目录拼接，
+		// 否则会把无法确认的现有 symlink 当成普通路径继续校验。
+		return "", fmt.Errorf("%w: resolve candidate path %s: %v", ErrCandidatePath, p, err)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("%w: inspect candidate path %s: %v", ErrCandidatePath, p, statErr)
 	}
 	dir := filepath.Dir(p)
 	if dir == p {
-		return filepath.Clean(p)
+		return "", fmt.Errorf("%w: resolve candidate path %s", ErrCandidatePath, p)
 	}
-	return filepath.Join(evalExisting(dir), filepath.Base(p))
+	parent, err := evalExisting(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(p)), nil
 }

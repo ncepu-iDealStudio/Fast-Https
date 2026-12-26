@@ -362,8 +362,11 @@ func TestBodyTimeoutAndTooLarge(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(20 * time.Millisecond)
+		// R-13：声明的 Content-Length 已经超限时，服务端在读完头后就回 413
+		// 并关闭连接，不会等待 body。因此这里写 body 失败是预期结果，
+		// 不能当成测试失败；声明长度未超限时的流式超限由 chunked 用例覆盖。
 		if _, err := client.Write([]byte("0123456789abcdefxxxx")); err != nil {
-			t.Fatal(err)
+			t.Logf("预期内的提前拒绝：%v", err)
 		}
 		select {
 		case code := <-done:

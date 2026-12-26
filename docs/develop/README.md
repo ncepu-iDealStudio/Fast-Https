@@ -12,6 +12,7 @@
 | 3 | [3-config-development.md](3-config-development.md) | 如何新增一个配置项（schema 到验收） |
 | 4 | [4-debugging.md](4-debugging.md) | 日志五路、性能剖析、常见问题排查 |
 | 5 | [5-release.md](5-release.md) | 发布流程：GoReleaser/RPM/Docker 与发布前清单 |
+| 6 | [6-hardening-impact.md](6-hardening-impact.md) | 边界加固与性能基线的修复清单、对既有部署的影响、升级检查清单 |
 
 ## 过程与规划文档
 
@@ -49,6 +50,17 @@
 | [guardianwaf-adoption.md](archive/guardianwaf-adoption.md) | GuardianWAF 接入方案（2026-10-25 已实施，版本记录以 go.mod 为准） |
 | [acme-certmagic-plan.md](archive/acme-certmagic-plan.md) | 用 certmagic 取代 shell/.acme.sh 的 ACME 方案（1.5.0 已实施：`modules/certmanager`） |
 | [acme-hot-reload-plan.md](archive/acme-hot-reload-plan.md) | ACME 管理器热重载：reload 按差异重建证书申请/续期任务，不再需要 stop + start（2026-11-05 已实施） |
+
+### 实测清单（plan-test/）
+
+计划里"必须真实环境执行"的部分单独抽出来，每份都能独立执行并留下记录。
+
+| 文档 | 覆盖 |
+| --- | --- |
+| [1-edge-case-hardening.md](plan-test/1-edge-case-hardening.md) | 边界加固 R-01 ~ R-13 的真环境验证（431、413、压缩长度、XFF、hop-by-hop、符号链接、默认证书） |
+| [2-v1.5.0-performance.md](plan-test/2-v1.5.0-performance.md) | 阶段 5 性能基线：压测、goroutine 长稳、PGO 对照、基线表填写 |
+| [3-platform-and-gates.md](plan-test/3-platform-and-gates.md) | 跨平台复跑、`-race` 门槛、两个既有失败的处理决策 |
+| [4-test-report-2026-12-26.md](plan-test/4-test-report-2026-12-26.md) | 本轮实测结果：边界加固逐项结论、阶段 5 压测与 PGO 数据、4 个发现的问题 |
 
 ## 参考文档（docs 根目录）
 
