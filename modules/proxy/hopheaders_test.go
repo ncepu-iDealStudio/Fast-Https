@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,3 +108,55 @@ func rawHeaderMap(raw string) map[string]string {
 	}
 	return headers
 }
+
+func TestConnectionCannotStripProtectedHeaders(t *testing.T) {
+	req := request.RequestInit(false)
+	req.Method = "POST"
+	req.Path = "/submit"
+	req.Protocol = "HTTP/1.1"
+	req.Headers["Host"] = "app.example"
+	req.Headers["Content-Length"] = "5"
+	req.Headers["Connection"] = "Content-Length, X-Forwarded-For, Host, X-Custom-Hop"
+	req.Headers["X-Custom-Hop"] = "drop-me"
+	req.Body.WriteString("hello")
+
+	ev := &core.Event{
+		Conn: &nopRemoteConn{addr: "198.51.100.10:12345"},
+		RR:   core.RRcircle{Req: req},
+	}
+	cfg := &listener.ListenCfg{
+		PreserveHost: true,
+		ProxyAddr:    "127.0.0.1:8080",
+	}
+
+	ChangeHead(cfg, ev)
+
+	if got := req.GetHeader("Content-Length"); got != "5" {
+		t.Fatalf("Content-Length stripped by Connection header: got %q, want 5", got)
+	}
+	if got := req.GetHeader("Host"); got != "app.example" {
+		t.Fatalf("Host stripped by Connection header: got %q, want app.example", got)
+	}
+	if got := req.GetHeader("X-Forwarded-For"); got != "198.51.100.10" {
+		t.Fatalf("X-Forwarded-For stripped by Connection header: got %q, want 198.51.100.10", got)
+	}
+	if got := req.GetHeader("X-Custom-Hop"); got != "" {
+		t.Fatalf("custom hop header should still be stripped, got %q", got)
+	}
+}
+
+type nopRemoteConn struct{ addr string }
+
+func (n *nopRemoteConn) Read([]byte) (int, error)         { return 0, nil }
+func (n *nopRemoteConn) Write(p []byte) (int, error)      { return len(p), nil }
+func (n *nopRemoteConn) Close() error                     { return nil }
+func (n *nopRemoteConn) LocalAddr() net.Addr              { return nopAddr(n.addr) }
+func (n *nopRemoteConn) RemoteAddr() net.Addr             { return nopAddr(n.addr) }
+func (n *nopRemoteConn) SetDeadline(time.Time) error      { return nil }
+func (n *nopRemoteConn) SetReadDeadline(time.Time) error  { return nil }
+func (n *nopRemoteConn) SetWriteDeadline(time.Time) error { return nil }
+
+type nopAddr string
+
+func (a nopAddr) Network() string { return "tcp" }
+func (a nopAddr) String() string  { return string(a) }

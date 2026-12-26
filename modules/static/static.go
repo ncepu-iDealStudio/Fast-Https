@@ -419,7 +419,7 @@ func parseRange(spec string, size int64) (int64, int64, int) {
 
 	if startStr == "" { // 后缀范围：-N 取最后 N 字节
 		n, err := strconv.ParseInt(endStr, 10, 64)
-		if err != nil || n <= 0 {
+		if err != nil || n <= 0 || size <= 0 {
 			return 0, 0, -1
 		}
 		if n > size {

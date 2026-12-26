@@ -52,10 +52,12 @@ const (
 type CacheContainer struct {
 	Index *CacheIndex
 
-	mu        sync.Mutex
-	sizes     map[string]int
-	totalSize int
-	warned    bool
+	mu         sync.Mutex
+	sizes      map[string]int
+	zones      map[string]string
+	zoneTotals map[string]int
+	totalSize  int
+	warned     bool
 
 	// hot 是磁盘条目的内存副本：命中不再开文件 + gob 解码。
 	// hotOrder 前端是最近使用的，超限从尾部淘汰。
@@ -102,6 +104,8 @@ func newCacheContainerWithCaps(hotEntries, hotBytes int) *CacheContainer {
 	return &CacheContainer{
 		Index:      NewCacheIndex(),
 		sizes:      make(map[string]int),
+		zones:      make(map[string]string),
+		zoneTotals: make(map[string]int),
 		hot:        make(map[string]*hotEntry),
 		hotOrder:   list.New(),
 		hotCap:     hotEntries,
@@ -239,7 +243,7 @@ func (CC *CacheContainer) LoadCache() {
 			}
 			node := CacheNode(head)
 			CC.Index.Set(&node)
-			CC.admit(node.Md5, size, 0)
+			CC.admitZone(node.Md5, zone.Path, size, 0)
 		}
 	}
 }
@@ -256,7 +260,7 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 		return
 	}
 
-	admitted, prevSize, hadPrev := CC.admitWithPrev(key, len(entry.Data), maxSize)
+	admitted, prevSize, hadPrev := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
 	if !admitted {
 		return
 	}
@@ -396,16 +400,35 @@ func (CC *CacheContainer) hotRemove(key string) {
 
 // admit 做容量记账，返回是否允许写入。
 func (CC *CacheContainer) admit(key string, size, maxSize int) bool {
-	ok, _, _ := CC.admitWithPrev(key, size, maxSize)
+	return CC.admitZone(key, "", size, maxSize)
+}
+
+func (CC *CacheContainer) admitZone(key, zone string, size, maxSize int) bool {
+	ok, _, _ := CC.admitWithPrevZone(key, zone, size, maxSize)
 	return ok
 }
 
-func (CC *CacheContainer) admitWithPrev(key string, size, maxSize int) (bool, int, bool) {
+func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, int, bool) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
 
+	if CC.zones == nil {
+		CC.zones = make(map[string]string)
+	}
+	if CC.zoneTotals == nil {
+		CC.zoneTotals = make(map[string]int)
+	}
 	previous, hadPrev := CC.sizes[key]
-	if maxSize > 0 && CC.totalSize-previous+size > maxSize {
+	prevZone := CC.zones[key]
+	curTotal := CC.totalSize
+	if zone != "" {
+		curTotal = CC.zoneTotals[zone]
+	}
+	effectivePrev := previous
+	if zone != "" && prevZone != zone {
+		effectivePrev = 0
+	}
+	if maxSize > 0 && curTotal-effectivePrev+size > maxSize {
 		if !CC.warned {
 			CC.warned = true
 			logging.PrintWarn("proxy cache reached max_size, new entries are not cached until space is reclaimed")
@@ -413,7 +436,14 @@ func (CC *CacheContainer) admitWithPrev(key string, size, maxSize int) (bool, in
 		return false, 0, false
 	}
 	CC.warned = false
+	if hadPrev && prevZone != "" {
+		CC.zoneTotals[prevZone] -= previous
+	}
 	CC.sizes[key] = size
+	CC.zones[key] = zone
+	if zone != "" {
+		CC.zoneTotals[zone] += size
+	}
 	CC.totalSize += size - previous
 	return true, previous, hadPrev
 }
@@ -422,12 +452,20 @@ func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) 
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
 	if cur, ok := CC.sizes[key]; ok {
+		z := CC.zones[key]
 		CC.totalSize -= cur
+		if z != "" {
+			CC.zoneTotals[z] -= cur
+		}
 		if hadPrev {
 			CC.sizes[key] = prevSize
 			CC.totalSize += prevSize
+			if z != "" {
+				CC.zoneTotals[z] += prevSize
+			}
 		} else {
 			delete(CC.sizes, key)
+			delete(CC.zones, key)
 		}
 	}
 }
@@ -438,7 +476,11 @@ func (CC *CacheContainer) release(key string) {
 	defer CC.mu.Unlock()
 	if size, ok := CC.sizes[key]; ok {
 		CC.totalSize -= size
+		if z := CC.zones[key]; z != "" {
+			CC.zoneTotals[z] -= size
+		}
 		delete(CC.sizes, key)
+		delete(CC.zones, key)
 	}
 }
 

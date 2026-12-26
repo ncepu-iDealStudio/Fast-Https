@@ -37,6 +37,10 @@ type ReadKeepAlive struct {
 	// trailingBytes 表示空 body 响应的头部之后还读到了字节。上游违约时
 	// 连接不能复用，否则残留字节会污染下一个请求。
 	trailingBytes bool
+	// readEOF 表示该响应走 readUntilEOF，无显式帧长度，连接不可复用。
+	readEOF bool
+	// gotBytes 表示已从上游读到至少 1 字节。
+	gotBytes bool
 }
 
 /*
@@ -62,7 +66,9 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	}
 
 	res := response.ResponseInit()
-	res.HttpResParse(string(tmpData))
+	if err := res.HttpResParse(string(tmpData)); err != nil && err != response.ResponseOk {
+		return upstreamBadFraming
+	}
 	rka.res = res
 	rka.bodyPosition = i + 4
 
@@ -97,7 +103,11 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 		return 0
 	}
 
-	if clStr := res.GetHeader("Content-Length"); clStr != "" {
+	// RFC 9112 §6.3 规则 3：Transfer-Encoding 与 Content-Length 同时存在时优先按 Transfer-Encoding 解码。
+	if request.HasTransferEncodingToken(res.GetHeader("Transfer-Encoding"), "chunked") {
+		rka.body = tmpData[i+4:]
+		return -3
+	} else if clStr := res.GetHeader("Content-Length"); clStr != "" {
 		contentLength, err := strconv.Atoi(strings.TrimSpace(clStr))
 		if err != nil || contentLength < 0 {
 			return upstreamBadFraming
@@ -116,13 +126,11 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 		}
 		rka.body = tmpData[i+4:]
 		return NeedRead
-	} else if request.HasTransferEncodingToken(res.GetHeader("Transfer-Encoding"), "chunked") {
-		rka.body = tmpData[i+4:]
-		return -3
 	} else {
 		// HTTP/1.0 风格「靠关闭连接表示响应结束」，只能读到 EOF，
 		// 且这条连接不进入复用池。
 		rka.body = tmpData[i+4:]
+		rka.readEOF = true
 		return -4
 	}
 }
@@ -324,6 +332,7 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 		if lenOnce == 0 {
 			return nil
 		}
+		rka.gotBytes = true
 		rka.finalStr = append(rka.finalStr, tmpByte[:lenOnce]...)
 	}
 }

@@ -23,6 +23,16 @@ var hopByHopHeaders = []string{
 	"Upgrade",
 }
 
+// protectedEndToEndHeaders 禁止被客户端 Connection 头点名剥离的帧描述或代理路由关键头，
+// 防止客户端通过 "Connection: Content-Length, X-Forwarded-For, Host" 触发请求走私或 IP 伪造。
+func isProtectedHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "content-length", "host", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip":
+		return true
+	}
+	return false
+}
+
 // stripHopByHop 删除单跳头，以及 Connection 里点名的扩展头。
 //
 // websocket 升级是唯一例外：代理要完成 101 握手，必须把
@@ -36,7 +46,7 @@ func stripHopByHop(req *request.Request, upgrade string, cfg *listener.ListenCfg
 	}
 	for _, token := range strings.Split(connection, ",") {
 		token = strings.TrimSpace(token)
-		if token == "" || strings.EqualFold(token, "upgrade") {
+		if token == "" || strings.EqualFold(token, "upgrade") || isProtectedHeader(token) {
 			continue
 		}
 		req.DelHeader(token)
