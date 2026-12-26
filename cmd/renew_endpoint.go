@@ -197,6 +197,8 @@ func serveRenew(w http.ResponseWriter, r *http.Request) {
 		writeRenew(w, http.StatusConflict, renewStages{})
 		return
 	}
+	// 执行结束后释放内存中的并发占位，避免长期运行内存泄漏以及 7 天 TTL 后复用 request_id 永久 409。
+	defer renewClaims.Delete(requestID)
 	stages, callErr := renewDomain(r.Context(), domain)
 	if callErr != nil {
 		// 不记录 callErr 的文本：续期失败原因可能夹带密钥材料。
@@ -211,12 +213,17 @@ func serveRenew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renewStoreMu.Lock()
-	_, _ = store.Finish(rec, operation.StatusSucceeded, "reloaded", map[string]any{
+	_, finishErr := store.Finish(rec, operation.StatusSucceeded, "reloaded", map[string]any{
 		"obtained": stages.Obtained,
 		"written":  stages.Written,
 		"reloaded": stages.Reloaded,
 	}, nil)
 	renewStoreMu.Unlock()
+	if finishErr != nil {
+		logging.ConsoleLog.Error().Msgf("cert renew %s: operation finish failed", domain)
+		writeRenew(w, http.StatusInternalServerError, stages)
+		return
+	}
 	logging.ConsoleLog.Info().Msgf("cert renew %s obtained=%t written=%t reloaded=%t",
 		domain, stages.Obtained, stages.Written, stages.Reloaded)
 	writeRenew(w, http.StatusOK, stages)

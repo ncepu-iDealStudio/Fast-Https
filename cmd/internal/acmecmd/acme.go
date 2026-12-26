@@ -263,8 +263,6 @@ func promptACME(answers *acmeAnswers, opts acmeOptions) error {
 			Value(&answers.CA)),
 	)
 
-	extra := extraACMEForm(answers)
-
 	advanced := huh.NewForm(
 		huh.NewGroup(huh.NewSelect[string]().
 			Title("挑战方式").
@@ -290,11 +288,13 @@ func promptACME(answers *acmeAnswers, opts acmeOptions) error {
 			Value(&answers.Fallback)),
 	)
 
-	// 顺序很关键：摘要必须等前三段答完再生成。
-	// huh 的 Note Description 是创建表单时就求值的静态字符串，
-	// 提前构造 confirm 会把打开向导前的旧值写进"即将写入"，
-	// 用户明明填了邮箱，摘要里却还是空的。
-	for _, form := range []*huh.Form{basic, extra, advanced} {
+	// 顺序很关键：必须先运行 basic 拿到用户选择的 CA，再按 answers.CA 构造 extra 表单
+	// （如 ZeroSSL 的 EAB 凭据或 custom 目录地址），最后再跑 advanced 和摘要确认。
+	if err := runACMEForm(basic, opts); err != nil {
+		return err
+	}
+	extra := extraACMEForm(answers)
+	for _, form := range []*huh.Form{extra, advanced} {
 		if form == nil {
 			continue
 		}

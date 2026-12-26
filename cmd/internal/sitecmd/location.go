@@ -7,6 +7,7 @@ import (
 
 	"fast-https/cmd/internal/cli"
 	"fast-https/config"
+	"fast-https/management/redact"
 	"fast-https/management/siteops"
 
 	"github.com/spf13/cobra"
@@ -159,7 +160,16 @@ func runLocationList(cmd *cobra.Command, args []string) error {
 		return cli.FromSiteopsError("site.location.list", err)
 	}
 	if cli.JSONMode(cmd) {
-		return cli.EmitOK(cmd, "site.location.list", map[string]any{"site": name, "locations": locs}, nil)
+		safeLocs := make([]config.SiteLocation, len(locs))
+		for i, loc := range locs {
+			if loc.Auth != nil && loc.Auth.Pswd != "" {
+				cp := *loc.Auth
+				cp.Pswd = redact.Mask
+				loc.Auth = &cp
+			}
+			safeLocs[i] = loc
+		}
+		return cli.EmitOK(cmd, "site.location.list", map[string]any{"site": name, "locations": safeLocs}, nil)
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "%-16s %-8s %s\n", "URL", "TYPE", "TARGET")

@@ -102,7 +102,11 @@ func runUpstreamDrain(cmd *cobra.Command, commandID string, drain bool, addr str
 		return cli.FromStateError(commandID, err)
 	}
 	if rec.Status == operation.StatusSucceeded {
-		return cli.EmitOK(cmd, commandID, map[string]any{"idempotent": true, "address": host, "operation_id": rec.ID}, nil)
+		if cli.JSONMode(cmd) {
+			return cli.EmitOK(cmd, commandID, map[string]any{"idempotent": true, "address": host, "operation_id": rec.ID}, nil)
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", commandID, host)
+		return nil
 	}
 	if err := proxy.SaveDrained(next); err != nil {
 		_, _ = store.Finish(rec, operation.StatusFailed, "failed", nil, &operation.ErrorBody{Message: err.Error()})

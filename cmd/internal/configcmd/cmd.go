@@ -455,6 +455,10 @@ func runConfigRollback(cmd *cobra.Command, _ []string) error {
 		}
 		ver = v
 	}
+	ver = strings.TrimSpace(ver)
+	if !cfgver.IsVersionName(ver) {
+		return &cli.CLIError{Code: cli.CodeUsage, Command: "config.rollback", Message: "invalid version name: " + ver}
+	}
 	root := cfgver.VersionDir(cli.StateDir(), ver)
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return &cli.CLIError{Code: cli.CodeNotFound, Command: "config.rollback", Message: "version not found: " + ver}
