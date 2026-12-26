@@ -28,7 +28,7 @@
 | [config-autoreload-plan.md](plans/config-autoreload-plan.md) | 配置文件自动重载：watch + 防抖 + 复用 reload 链路（R7，暂缓） |
 | [cli-monitor-followup.md](plans/cli-monitor-followup.md) | CLI 与 Monitor 改造计划落地后的遗留：未跑的验收、文档过时、可选的 `cert renew` |
 | [agent-monitoring-recovery-plan.md](plans/agent-monitoring-recovery-plan.md) | AI Agent 实时监控、崩溃/卡死恢复、负载告警与资源管理阶段计划（任务 1–8 已完成；剩余任务 0 Linux 系统级装包验收与任务 9） |
-| [智能运维 Agent 开发计划（9A–9F）](plans/agent-task-9-desktop-plan.md) | 桌面启用、监控趋势、故障与审批、AI 分析、人工调节与撤销、维护模式和受控自动化，含分阶段验收清单 |
+| [智能运维 Agent 开发计划（9A–9F）](plans/agent-task-9-desktop-plan.md) | 桌面启用、站点级监控、后端主动健康检查、故障审批、AI 分析、调节与撤销、维护和受控自动化，含多站点验收与用户试用流程 |
 
 ### 已实施的方案（archive/）
 
