@@ -1,5 +1,11 @@
 # Fast-Https Web 应用防火墙安全防护体系设计、实现与验证报告
 
+**作者**：马曦晨　　**文档版本**：2.0　　**更新日期**：2026-12-26
+
+**第二阶段 Git 基线**：develop / 9d5778b222fb7397ecfc79a42e8cd5bc18b0be2b　　**当前评审**：[草稿 PR #21](https://github.com/ncepu-iDealStudio/Fast-Https/pull/21)
+
+**阅读口径**：2026-12-24 母版章节保留当时审计、选型及测试记录，按历史证据阅读，不代表当前仍有该缺陷。第二阶段结果和验收边界见第 22.1–22.6 节。
+
 **文档正式名称**：《Fast-Https Web 应用防火墙安全防护体系设计、实现与验证报告》  
 **负责人**：马曦晨（ncepu-iDealStudio / 竞品调研与 WAF 负责人）  
 **日期**：2026-12-24  
@@ -29,19 +35,14 @@ Fast-Https 是由 ncepu-iDealStudio 研发的轻量级 Go 语言 Web 服务器�
 
 Fast-Https 采用分层解耦架构，`runtime/` 与 `core/` 不反向依赖具体安全模块，全部安全检查通过 `cmd/internal/servicecmd/handlers.go` 装配的 `core.Services` 钩子注入：
 
-```mermaid
-flowchart LR
-    C["客户端连接"] --> CF["ConnFilter: 黑名单 + per-IP 令牌桶"]
-    CF --> PARSE["HTTP/1.1 或 HTTP/2 解析与规范化"]
-    PARSE --> RECHECK["keep-alive / H2 后续请求复检 ConnFilter (S-12b)"]
-    RECHECK --> HOST["Host 校验 (off/warn/enforce)"]
-    HOST --> LOC["Location 路由匹配"]
-    LOC --> LOCLIM["Location 计数限流 (fail-closed, S-12a)"]
-    LOCLIM --> METH["AllowMethods 方法校验"]
-    METH --> AUTH["Basic 认证"]
-    AUTH --> WAF["AppFirewall (GuardianWAF v0.7.0, Per-Policy 隔离)"]
-    WAF --> HANDLER["业务处理器 (Static / Proxy / Rewrite)"]
-    HANDLER --> RESP["响应写出 + 安全响应头 + 访问/安全日志"]
+```diagram
+防护链路：连接、协议与应用检查
+连接准入：黑名单 / 令牌桶
+HTTP/1.1 或 HTTP/2 解析与规范化
+复用连接按请求或流复查
+Host / 路由 / Location 限流 / 认证
+GuardianWAF 策略检查
+静态 / 代理 / 重写及日志
 ```
 
 ## 4. 安全技术与竞品对比
@@ -150,14 +151,14 @@ HTTP/1.1（`events.go`）与 HTTP/2（`events_h2.go`）均通过统一的 `Event
 - **HTTP 协议安全**：`runtime/request/security_hardening_test.go`、`runtime/events/security_hardening_test.go`。
 - **配置/CLI/桌面端**：`config/internal/model/waf_test.go`、`cmd/internal/configcmd/waf_test.go`、`desktop/internal/configops/editor_test.go`、`npm run i18n:check`。
 
-## 16. 安全验证结果
+## 16. 安全验证结果（第一阶段留档）
 
 - `go build ./...`、`go vet ./...`、`go vet -tags=rpm ./...`：全部通过（0 警告/错误）。
-- `-race` 竞态验证：`modules/appfirewall`、`modules/safe`、`runtime/...`、`config/...`、`cmd/internal/configcmd`、`tests/packaging`、`tests/arch`、`tools/manpage`、`tools/docgen` 全部 PASS。
+- `-race` 竞态验证：`modules/appfirewall`、`modules/safe`、`runtime/...`、`config/...`、`cmd/internal/configcmd`、`tests/packaging`、`tests/arch`、`tools/manpage`、`tools/docgen` 在首轮指定目标包中通过，不代表第二阶段全量通过。
 - 端到端集成测试（`TestWAFEndToEndStaticAndProxyModes`）：验证静态资源与反向代理均受 WAF 保护；正常中文 JSON 与表单请求 100% 放行（0 误报）；SQLi/XSS 在 `enforce` 下 403 阻断且 0 穿透后端；热重载切至 `monitor` 后 200 放行且 `safe.log` 准确记录、敏感 query 参数 `TOPSECRET`/`SHOULD_NOT_LOG` 零泄露。
 - 桌面端验证：`desktop/internal/...` 全 7 个包 PASS；`npm run i18n:check` 通过（中英字典各 829 键，100% 对齐）。
 
-## 17. 性能测试结果
+## 17. 性能测试结果（第一阶段留档）
 
 **测试环境**：Linux x86_64，13th Gen Intel(R) Core(TM) i7-13650HX（20 线程），23 GiB RAM，`go1.27.5 linux/amd64`。
 
@@ -176,7 +177,7 @@ HTTP/1.1（`events.go`）与 HTTP/2（`events_h2.go`）均通过统一的 `Event
 | `waf_6_detectors`（6 核心检测器） | 143 ms | 67,040.0 | 222.21 µs | 137.06 µs | 642.20 µs | 1.30 ms | 0% |
 | `waf_13_detectors`（全部 13 检测器） | 148 ms | 64,719.0 | 228.19 µs | 158.47 µs | 600.64 µs | 1.13 ms | 0% |
 
-结论：开启 6 类或全部 13 类检测器仅增加约 **51–57 µs** 平均单请求延迟，P99 延迟稳定在 ~1.13–1.30 ms 区间，单机仍保持 **6.4 万+ QPS**，完全满足轻量高性能定位。
+结论：开启 6 类或全部 13 类检测器仅增加约 **51–57 µs** 平均单请求延迟，P99 延迟稳定在 ~1.13–1.30 ms 区间，单机仍保持 **6.4 万+ QPS**，仅代表首轮指定环境和样本，第二阶段不复用这些数值作为验收结果。
 
 ## 18. 部署和运维指南
 
@@ -212,3 +213,73 @@ HTTP/1.1（`events.go`）与 HTTP/2（`events_h2.go`）均通过统一的 `Event
 ## 22. 对应 Git Commit、PR 与验收证据
 
 本轮全部代码、测试与文档改动按功能拆分为独立原子提交，推送至远端分支 `feat/maxichen-waf-security-hardening` 并向 `develop` 发起 GitHub Pull Request（具体 Commit SHA、PR 编号及 CI 运行结果见最终交付反馈与 `WAF_TASK_MATRIX.md`）。
+
+
+### 22.1 第二阶段：基线、职责与证据口径
+
+远端 develop 基线为 9d5778b222fb7397ecfc79a42e8cd5bc18b0be2b；旧分支头 f2d656034347d9ab0746ffa412d10010979daa82 已通过 [PR #18](https://github.com/ncepu-iDealStudio/Fast-Https/pull/18) 合入（合并提交 ba8db6c4d906d6daea6c144fec965e5da9a31670，北京时间 2026-12-25 17:00；接口未返回检查项）。从 develop 新开 feat/maxichen-phase2-waf-evidence，不改旧分支。2026-12-19 组会纪要将核心协议/反代交叶广棠统筹、竞品/WAF 交马曦晨统筹。跨模块未闭环的问题单列。前 22 章母版中的“本轮”和“已验收”指 2026-12-24，不是本次结论。
+
+### 22.2 漏洞情报入口与维护规则
+
+| 层次 | 来源 | 用途 |
+| --- | --- | --- |
+| 公共披露与赏金 | [HackerOne Hacktivity](https://hackerone.com/hacktivity)、[Bugcrowd](https://www.bugcrowd.com/)、[ZDI 公告](https://www.zerodayinitiative.com/advisories/published/)、[Immunefi](https://immunefi.com/) | 只收公开且涉及 HTTP/代理/WAF 的报告。HackerOne 入口要求 JS，未据此入库；Bugcrowd/Immunefi 是发现入口，主页不是案例；ZDI 公开目录可读，但入库优先采用厂商原始公告。 |
+| 数据库与协调 | [CVE](https://www.cve.org/)、[NVD](https://nvd.nist.gov/)、[CISA KEV 公共数据](https://github.com/cisagov/kev-data)、[GHSA](https://github.com/advisories)、[OSV](https://osv.dev/)、[Go 漏洞库](https://vuln.go.dev/)、[CERT/CC](https://www.kb.cert.org/vuls/) | CVE/GHSA 去重；KEV 只作优先级线索；Go/OSV 核版本及可达性；源访问失败查官方替代。 |
+| 专业研究 | [PortSwigger](https://portswigger.net/research)、[Project Zero](https://projectzero.google/)、[OWASP](https://owasp.org/)、[MSRC](https://msrc.microsoft.com/)、[Cloudflare](https://blog.cloudflare.com/tag/security/)、[Google Security](https://blog.google/security/)、[Akamai](https://www.akamai.com/blog/security-research)、[Trail of Bits](https://blog.trailofbits.com/)、[GitHub Security Lab](https://securitylab.github.com/) | 用于边界和风险分类；不是 Fast-Https 验证结果。 |
+| 厂商公告 | [NGINX](https://nginx.org/en/security_advisories.html)、[Apache](https://httpd.apache.org/security/vulnerabilities_24.html)、[HAProxy](https://www.haproxy.org/bugs/)、[OpenResty](https://openresty.org/en/download.html)、[LiteSpeed](https://docs.litespeedtech.com/)；其他产品见竞品报告第 16.6 节 | 确认受影响版本、修复版本、披露时间和适用条件；区分产品、引擎、规则、连接器和传递依赖。 |
+
+每周核查公告游标；按 CVE/GHSA 别名去重，判断关联的是哪一防护层，绑定源码和可验证证据。只有本地验证及提交可支持“已防护”或“已修复”。本次不产出漏洞复现程序、可用载荷或扫描流程，不在第三方目标运行测试；验证以良性业务、不变量及已有防护回归为主。
+
+### 22.3 公开案例与防护覆盖映射
+
+[逐项防护映射 CSV](./Fast-Https-公开漏洞防护映射.csv) 共 50 个唯一公告编号、9 个产品/项目，按各行注明的日期口径近三年 48 项、历史 2 项。**待进一步验证 24，部分防护 14，超出 WAF 能力边界 9，不适用 3**。这不是拦截数。未公布的 CWE、无验证或修复证据的项保持明确标记。
+
+```casemix
+```
+
+| 检查面 | 项目证据与有效行为 | 边界 |
+| --- | --- | --- |
+| H1/H2 | runtime/request/parse.go、runtime/events/events_h2.go：现有边界检查、H2 适配及连接复查 | 分帧、头部解码与连接资源责任不归 WAF |
+| 内容与 Location | modules/appfirewall/waf.go：Allowed/engineFor，共享检查入口和策略隔离 | 只对进入 WAF 的 HTTP 请求评分，不能代替鉴权或后端校验 |
+| 来源和上游 TLS | adapter.go:clientIP 只在直连可信时解释转发链；modules/proxy/tls.go:buildUpstreamTLSConfig 有上游证书校验和显式跳过选项 | “上游 HTTPS 尚无校验”是组会历史状态；生产配置与来源语义仍须单审 |
+| 资源与并发 | modules/safe/counts.go、readH2Body 和 WAF 引擎引用计数 | 集成及竞态只覆盖已运行场景；不宣称所有资源耗尽都有防护 |
+| 管理及日志 | servicecmd/runtime_endpoint.go 只读回环快照；WAF 安全日志字段独立处理 | 路径脱敏不等于通用日志、遥测与管理 API 的完整安全保证 |
+
+### 22.4 修复与回退
+
+1. **WAF 安全日志路径**：原实现按字节切断中文，标记额外占 3 字节，且未处理 Unicode 行分隔符和无效 UTF-8。37312d1 确保路径字段有效 UTF-8、总长至多 256 字节（含标记），去掉查询串并替换控制字符和行分隔符。原实现 4 子例失败，候选 8 子例通过。与 Envoy 公告属同类防御检查点，不是该 CVE 项目复现或补丁。
+2. **依赖**：[GO-2026-7051 / CVE-2026-97044](https://pkg.go.dev/vuln/GO-2026-7051) 在 x/net v0.61.0 扫描为存在可达调用（退出 3）。d33805d 将 x/net 升至修复版本 v0.64.0，主模块最低 Go 版本为 1.27.5；连带 x/crypto、x/sync、x/sys、x/text 调整。候选扫描退出 0，另有 2 项仅模块级告警、无项目调用证据；不外推其他平台和构建标签。
+3. **本地健康摘要**：0f2f113 的开发工具只处理已保存的 /runtime 快照（stdin/stdout，1 MiB 上限，无网络、配置写入或请求持久化）。识别模式但不能评定保护效果；计数为进程累计。未作为正式 CLI 或桌面功能发布。
+4. **回退**：用独立临时目录运行交付脚本，逐文件比对还原哈希。上线应在评审工作树按原子提交处理回退，不建议回滚已修复依赖后重新部署。本轮未改现有运行配置。
+
+### 22.5 两协议、误报、Fuzz 与当前门禁
+
+- f4521e4：3 个模式 × 17 个协议表示，共 51 次（中文 JSON、表单、HTML 富文本、Markdown、API、multipart、Webhook、H1 WebSocket 握手等）。enforce 17 例、monitor 17 例均零阻断、零检测命中；disabled 无检查。原方法、路径、正文不变。是合成样本和内存适配层结果，不是生产误报率，也不是 H2 线协议或扩展 CONNECT 验证。
+- FuzzWAFLogPathInvariants 只检查路径输出的 UTF-8、长度、查询串和单行，不是 HTTP Parser Fuzz。传输层由已有单元/集成用例负责。具体执行结果见交付验证记录。
+- 许可证扫描保留警告与 Unknown：桌面内部包未识别元数据，主模块另看 LICENSE；不将工具退出码解释为法律结论。完整 Wails 构建、Windows 实机、生产误报与大规模压力未验收。
+
+- 最终构建：Linux 主模块及 Windows 主模块交叉编译通过；go vet 两种布局、RPM 路径守卫、定向 race 通过。路径 Fuzz 最终跑 10 秒、210,884 次执行，未发现违反不变量。全量 Go 单测及全量 race 均退出 1；cachecmd、sitecmd、static 的失败基线也出现，proxy/server 的失败也在未改动的基线定向竞态中出现。未将它们消音或记成通过。远端接口未返回 GitHub 检查项，仓库现有 .workflow 仅配置 master/main。[草稿 PR #21](https://github.com/ncepu-iDealStudio/Fast-Https/pull/21) 保持草稿。
+- 语句覆盖率（所列测试包、配置/平台特定）：modules/appfirewall：81.1%、modules/safe：93.6%、runtime/request：84.7%、runtime/events：81.2%、tools/wafhealth：80.0%。不等于漏洞检出率。
+
+
+### 22.6 同机性能复验
+
+第一次顺序运行中，候选完成依赖更新后的各档 QPS 均低于先前基线，不据此归因。随后预编译两版测试二进制，在同一 Linux/amd64、Go 1.27.5、i7-13650HX 上绑定相同 2 个逻辑 CPU，交错重跑。基线为 9d5778b，候选代码为 d33805d。每版 5 轮，一个轮次分别跑 WAF 关闭、6 类和 13 类；每档 16 并发 × 600 = 9,600 个 HTTP/1.1 正常请求（另有有限预热），测试 20 秒超时、外层 30 秒截止、GOMEMLIMIT=256 MiB 为软限制（非进程硬内存上限）。测量仅限回环、静态响应，不含生产流量、独立上游、异常日志风暴或热重载性能。
+
+| 档位 | 版本 | QPS 中位数 | QPS 最小–最大 | P50 / P95 / P99（ms） | 错误数（5 轮） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 关闭 | 基线 | 29,766 | 28,426–31,091 | 0.478 / 0.942 / 2.103 | 0 |
+| 关闭 | 候选 | 30,285 | 28,992–31,396 | 0.467 / 0.990 / 2.092 | 0 |
+| 6 类 | 基线 | 14,586 | 13,592–15,000 | 0.947 / 2.421 / 3.662 | 0 |
+| 6 类 | 候选 | 14,631 | 14,157–15,243 | 0.941 / 2.461 / 3.725 | 0 |
+| 13 类 | 基线 | 12,851 | 12,401–13,298 | 1.103 / 2.615 / 4.051 | 0 |
+| 13 类 | 候选 | 12,916 | 12,839–13,322 | 1.092 / 2.602 / 3.929 | 0 |
+
+各模式候选 QPS 变化率（相对基线）：关闭 +1.7%；6 类 +0.3%；13 类 +0.5%。百分位为逐轮值的中位数，不是合并样本的分位数。
+- 基线微基准（关闭 / 6 类）：2.620 ns/op/0 B/op/0 allocs/op；25291.000 ns/op/16,434 B/op/96 allocs/op。整次测试进程 RSS 峰值的中位数：38,672 KiB；CPU 利用率中位数 193%（两个逻辑 CPU，可大于 100%）。
+- 候选微基准（关闭 / 6 类）：2.636 ns/op/0 B/op/0 allocs/op；25353.000 ns/op/16,432 B/op/96 allocs/op。整次测试进程 RSS 峰值的中位数：39,684 KiB；CPU 利用率中位数 193%（两个逻辑 CPU，可大于 100%）。
+
+```perfchart
+```
+
+交错复验没有重现先前的明显吞吐下降，三档 QPS 范围重叠；不可据这五轮判断提速或覆盖生产场景。RSS 是整个测试进程峰值，包括回环客户端，并非独立 server RSS；单次分配来自微基准。交付附 [端到端](./Fast-Https-端到端-逐轮测量.csv)、[微基准](./Fast-Https-微基准-逐轮测量.csv) 和 [进程资源](./Fast-Https-进程资源-逐轮测量.csv) 三种逐轮数据；验证记录含命令和退出状态。

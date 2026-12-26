@@ -1,0 +1,13 @@
+﻿revision,scenario,ns/op,B/op,allocs/op
+baseline,disabled,2.716,0,0
+baseline,6_detectors,25790,16445,96
+candidate,disabled,2.598,0,0
+candidate,6_detectors,25058,16432,96
+candidate,disabled,2.653,0,0
+candidate,6_detectors,25353,16436,96
+baseline,disabled,2.620,0,0
+baseline,6_detectors,25291,16434,96
+baseline,disabled,2.615,0,0
+baseline,6_detectors,25138,16418,96
+candidate,disabled,2.636,0,0
+candidate,6_detectors,25643,16412,96
