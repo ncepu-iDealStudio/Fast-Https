@@ -29,6 +29,7 @@ type Runner struct {
 	lastEventAt       string
 	confirmedIdentity string
 	previous          Snapshot
+	admissionWindows  int
 	lastSuccess       string
 	lastObserved      time.Time
 	lastServer        ServerInfo

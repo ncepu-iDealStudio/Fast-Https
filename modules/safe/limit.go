@@ -25,11 +25,12 @@ const (
 // 此前全进程共用一个 rate.Limiter，一个慢客户端就能把 burst 消耗光，
 // 拒掉所有人；按 IP 分桶后各客户端互不影响。
 type ipLimiters struct {
-	mu        sync.Mutex
-	limiters  map[string]*ipLimiter
-	rate      rate.Limit
-	burst     int
-	lastSweep time.Time
+	tokenRejected int64
+	mu            sync.Mutex
+	limiters      map[string]*ipLimiter
+	rate          rate.Limit
+	burst         int
+	lastSweep     time.Time
 }
 
 type ipLimiter struct {
@@ -85,14 +86,15 @@ func (il *ipLimiters) state() RateLimitState {
 	if il.rate > 0 && il.rate != rate.Inf {
 		r = int(il.rate)
 	}
-	return RateLimitState{Rate: r, Burst: il.burst, Buckets: len(il.limiters)}
+	return RateLimitState{Rate: r, Burst: il.burst, Buckets: len(il.limiters), TokenRejected: il.tokenRejected}
 }
 
 // RateLimitState 是全局 per-IP 限流的状态采样。
 type RateLimitState struct {
-	Rate    int `json:"rate"`    // 每秒请求数；0 表示不限
-	Burst   int `json:"burst"`   // 桶容量
-	Buckets int `json:"buckets"` // 活跃 IP 桶数
+	TokenRejected int64 `json:"-"`
+	Rate          int   `json:"rate"`    // 每秒请求数；0 表示不限
+	Burst         int   `json:"burst"`   // 桶容量
+	Buckets       int   `json:"buckets"` // 活跃 IP 桶数
 }
 
 // allow 报告该 IP 是否还能立即获得一个令牌。
@@ -121,7 +123,12 @@ func (il *ipLimiters) allow(ip string) bool {
 		il.limiters[ip] = l
 	}
 	l.lastSeen = now
-	return l.lim.Allow()
+	if l.lim.Allow() {
+		return true
+	}
+	// 与既有总拒绝数分开，桶表容量不足不能通过降低单个 IP 速率缓解。
+	il.tokenRejected++
+	return false
 }
 
 // sweepLocked 删除长时间不活跃的 IP 桶，调用方必须已持锁。

@@ -33,6 +33,10 @@
 - **关闭**：弹窗里的「隐藏到后台」把窗口收进托盘，托盘图标可恢复；「直接退出」或托盘右键「退出」才结束桌面端进程。`fast-https` 服务由主程序独立管理，不受桌面端退出影响。
 - **外观与语言**：亮色／暗色、五档中性色、界面语言（简体中文 / English，可扩展），偏好存在本机 `localStorage`；「帮助文档」在应用内弹窗展示（中英双语、命令输出实测），弹窗底部才用浏览器打开完整命令手册 `docs/usage.html`。
 
+监控中心的「Agent 资源监控」使用 `agent metrics --json` 和 `agent metrics history --json`。每 5 秒刷新一次，显示进程 CPU、驻留内存、系统 CPU 和内存使用率。可切换最近 30、60 或 180 条记录。曲线按采样顺序绘制，缺值、实例切换和缺口处断开。无实时读数时仍可查看已有历史。
+
+有试验建议时，展开条目核对范围、风险和撤销条件。界面只读，不会启动 Agent，也不提供执行按钮。参见[调节建议与窗口对照](22-ai-agent.md#调节建议与窗口对照)。
+
 ## 实现方案（desktop/）
 
 - **独立 module**：`fast-https-desktop` 不 import 主项目的 `config` 包，主项目 `go.mod` 不受影响。Wails v3 把 Go 方法暴露为 `DesktopService` bindings，前端是 Vanilla JS + Vite，产物编译期 embed 进单文件可执行程序。

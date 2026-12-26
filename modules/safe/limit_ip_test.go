@@ -1,6 +1,7 @@
 package safe
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -20,6 +21,20 @@ func TestIPLimitersAreIndependent(t *testing.T) {
 	}
 	if !il.allow("2.2.2.2") {
 		t.Error("another IP should not be affected by 1.1.1.1's exhausted bucket")
+	}
+}
+
+func TestTokenRejectsExcludeTableCapacity(t *testing.T) {
+	il := &ipLimiters{limiters: make(map[string]*ipLimiter), rate: 1, burst: 1}
+	if !il.allow("a") || il.allow("a") || il.state().TokenRejected != 1 {
+		t.Fatal("token counter")
+	}
+	l := il.limiters["a"]
+	for i := 1; i < maxIPBuckets; i++ {
+		il.limiters[strconv.Itoa(i)] = l
+	}
+	if il.allow("new") || il.state().TokenRejected != 1 {
+		t.Fatal("table capacity counted as token rejection")
 	}
 }
 

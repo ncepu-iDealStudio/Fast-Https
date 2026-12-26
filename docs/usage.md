@@ -719,6 +719,8 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `agent status` | 只读 Agent 状态库。没有库或没有心跳时 `status` 为 `unknown`，心跳超过 30 秒为 `offline`，30 秒内为 `online`（退出码 0）。不启动 Agent，不创建任务 |
 | `agent metrics` | 只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率与 5xx 比例。达到三个采样周期时显示 `stale`，独立检查进程与系统读数的时效 |
 | `agent metrics history` | 按 RFC3339 时间范围 `--since` 与 `--until` 查询历史摘要、有效样本数、实例分段和缺口。`--limit` 默认 100，范围 1–1000。详见 [Agent 历史指标](feature/22-ai-agent.md#查询历史指标) |
+| `agent tuning` | 只读查看建议、当前值、试验值、风险和撤销条件。桌面端在监控中心的「Agent 资源监控」显示同一份建议和历史曲线。不会修改配置 |
+| `agent tuning compare` | 对比最近两组窗口的完成吞吐、每秒限流拒绝数、窗口 P95 上界和 5xx 比例。`--windows` 每组默认 5 条，`--until` 指定最后采样时间上限。详见 [调节建议与窗口对照](feature/22-ai-agent.md#调节建议与窗口对照) |
 | `agent tasks` / `agent task get` / `agent approvals` | 只读任务、一条任务的诊断与计划、以及待审批、执行中和待复核计划。审批原因会脱敏 |
 | `agent audit` | 查询审计，按 `--event-id`、`--task-id`、`--resource`、`--action`、`--kind` 或时间范围筛选。默认 100 条，可用 `--before-id` 翻页 |
 | `agent escalations` | 列出需要人工介入的任务、故障证据、风险和待批步骤 |
@@ -758,7 +760,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文
 
 ### 10.2 机器可读输出与退出码
 
-根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
+根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tuning`、`agent tuning compare`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
 
 `--json` 下标准输出只有一个 JSON 文档，控制台日志改到标准错误。采用封套的命令输出如下格式：
 

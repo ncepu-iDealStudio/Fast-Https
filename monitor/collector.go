@@ -51,6 +51,7 @@ func (k FailKind) String() string {
 // Snapshot 是 Monitor 侧对 /runtime 的最小复制。
 // 它只声明自己要用的字段，不依赖 runtime/metrics，也不跟着 Server 的结构体走。
 type Snapshot struct {
+	Admission     *Admission      `json:"-"`
 	Go            *GoSample       `json:"go_runtime,omitempty"`
 	SchemaVersion string          `json:"schema_version"`
 	ObservedAt    string          `json:"observed_at"`
@@ -69,10 +70,11 @@ type Snapshot struct {
 
 // ServerInfo 是快照里的 server 对象中 Monitor 用到的部分。
 type ServerInfo struct {
-	State     string `json:"state"`
-	PID       int    `json:"pid"`
-	Version   string `json:"version"`
-	StartedAt string `json:"started_at"`
+	Generation *uint64 `json:"config_generation,omitempty"`
+	State      string  `json:"state"`
+	PID        int     `json:"pid"`
+	Version    string  `json:"version"`
+	StartedAt  string  `json:"started_at"`
 }
 
 // RequestsInfo 是请求计数的两个值：累计用于规则，活动数用于疑似卡死提示。
@@ -153,7 +155,12 @@ func (c *Collector) Collect(ctx context.Context, at time.Time) Observation {
 	var wire struct {
 		Snapshot
 		OptionalGo json.RawMessage `json:"go_runtime"`
-		Requests   struct {
+		Admission  json.RawMessage `json:"admission"`
+		Server     struct {
+			ServerInfo
+			Generation json.RawMessage `json:"config_generation"`
+		} `json:"server"`
+		Requests struct {
 			Active int64   `json:"active"`
 			Total  *uint64 `json:"total"`
 		} `json:"requests"`
@@ -168,6 +175,12 @@ func (c *Collector) Collect(ctx context.Context, at time.Time) Observation {
 		return obs
 	}
 	snap := wire.Snapshot
+	snap.Server = wire.Server.ServerInfo
+	var generation *uint64
+	if json.Unmarshal(wire.Server.Generation, &generation) == nil {
+		snap.Server.Generation = generation
+	}
+	snap.Admission = parseAdmission(wire.Admission)
 	// 可选的运行时字段不参与健康判定，兼容旧版和不同版本的 Server。
 	var goStats GoSample
 	if json.Unmarshal(wire.OptionalGo, &goStats) == nil && (goStats.Goroutines != nil || goStats.HeapInUseBytes != nil || goStats.GCCount != nil || goStats.PauseNS != nil) {

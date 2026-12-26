@@ -11,13 +11,14 @@ type Traffic struct {
 }
 
 type Rates struct {
-	Completed  uint64         `json:"completed_responses"`
-	Latency    *WindowLatency `json:"latency,omitempty"`
-	Seconds    float64        `json:"window_seconds"`
-	QPS        float64        `json:"qps"`
-	InBPS      *float64       `json:"in_bytes_per_second,omitempty"`
-	OutBPS     *float64       `json:"out_bytes_per_second,omitempty"`
-	ErrorRatio *float64       `json:"http_5xx_ratio,omitempty"`
+	RateRejected *int64         `json:"rate_rejected,omitempty"`
+	Completed    uint64         `json:"completed_responses"`
+	Latency      *WindowLatency `json:"latency,omitempty"`
+	Seconds      float64        `json:"window_seconds"`
+	QPS          float64        `json:"qps"`
+	InBPS        *float64       `json:"in_bytes_per_second,omitempty"`
+	OutBPS       *float64       `json:"out_bytes_per_second,omitempty"`
+	ErrorRatio   *float64       `json:"http_5xx_ratio,omitempty"`
 }
 
 // 只比较同一实例连续的成功采样。没有完成的响应时，错误率未知。
@@ -36,6 +37,9 @@ func deriveRates(a, b Snapshot, interval time.Duration) *Rates {
 	}
 	seconds := elapsed.Seconds()
 	rates := &Rates{Seconds: seconds, QPS: float64(b.Requests.Total-a.Requests.Total) / seconds}
+	if elapsed-interval <= interval/2 {
+		rates.RateRejected = admissionDelta(a, b)
+	}
 	if a.Traffic != nil && b.Traffic != nil {
 		if b.Traffic.InBytes < a.Traffic.InBytes || b.Traffic.OutBytes < a.Traffic.OutBytes {
 			return nil

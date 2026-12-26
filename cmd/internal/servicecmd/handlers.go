@@ -48,7 +48,7 @@ func RegisterServices(stopRenewEndpoint func()) {
 			certmanager.ReconcileHooks()
 			cache.GCacheContainer.EnsureDirs()
 		},
-		AfterListen:        afterListen,
+		AfterListen: afterListen,
 		AfterStop: func() {
 			StopRuntimeEndpoint()
 			stopRenewEndpoint()
@@ -58,6 +58,9 @@ func RegisterServices(stopRenewEndpoint func()) {
 	// 按启动时的配置挂上 ACME 钩子。未启用时不挂任何钩子，
 	// 请求热路径保持不变。
 	certmanager.ReconcileHooks()
+	metrics.RegisterSection("admission", func() (any, bool) {
+		return safe.Admission(), true
+	})
 	metrics.RegisterSection("upstream", func() (any, bool) {
 		return proxy.Snapshot()
 	})

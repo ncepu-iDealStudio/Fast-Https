@@ -26,6 +26,8 @@ Invoke-RestMethod http://127.0.0.1:9088/runtime | ConvertTo-Json -Depth 5
 
 `go_runtime` 提供当前 goroutine 数 `goroutines`、堆在用字节 `heap_inuse_bytes`、进程启动以来的 GC 次数 `gc_cycles_total` 和累计暂停纳秒 `gc_pause_ns_total`。堆在用量包含已分配给堆对象但尚未使用的空间，与进程驻留内存的统计范围不同。窗口变化见 [Agent 指标](22-ai-agent.md)。
 
+`admission` 报告正在生效的每 IP 限额 `rate`、桶容量 `burst` 和累计令牌不足次数 `rejected_total`。IP 桶表容量耗尽导致的新 IP 拒绝只计入原有总拒绝统计。该分段不包含 IP、黑名单或请求内容。`server.config_generation` 是当前进程成功重载的次数，从 0 开始。
+
 ## 实现方案
 
 - 计数与状态在 `runtime/metrics`：生命周期、连接、请求、状态码、耗时直方图、reload 生成号、监听端口原子副本。Go 指标来自 `runtime`、`runtime/metrics` 和 `runtime/debug`。快照不持 `Server.mu`，也不读无锁的 `Server.Listens`。

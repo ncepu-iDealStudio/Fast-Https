@@ -85,6 +85,7 @@
 | `monitor events` | `monitor.events` | 已实现 |
 | `upstream drain` / `upstream undrain` | `upstream.drain` / `upstream.undrain` | 已实现（需 `--yes`，写摘除名单与 operation） |
 | `agent status` / `agent metrics` / `agent metrics history` | `agent.status` / `agent.metrics` / `agent.metrics.history` | 已实现（只读 `agent.db` 与 `metrics.db`） |
+| `agent tuning` / `agent tuning compare` | `agent.tuning` / `agent.tuning.compare` | 只读调节建议与连续窗口对照，支持 `--state-dir` 和 `--json`。对照支持 `--windows 3..100` 和 `--until RFC3339` |
 | `agent tasks` / `agent task get` / `agent approvals` | `agent.tasks` / `agent.task.get` / `agent.approvals` | 已实现（只读任务与待审批计划） |
 | `agent approve` / `agent reconcile` / `agent reject` | `agent.approve` / `agent.reconcile` / `agent.reject` | 已实现（需 `--yes`，审批执行/核对/拒绝上游摘除或恢复） |
 | `agent audit` / `agent escalations` / `agent resolve` | `agent.audit` / `agent.escalations` / `agent.resolve` | 已实现（审计查询、待人工处理清单与人工结案） |

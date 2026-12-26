@@ -9,24 +9,31 @@ import (
 )
 
 type HistorySample struct {
-	At         time.Time `json:"sampled_at"`
-	Segment    int       `json:"segment"`
-	Gap        bool      `json:"gap_before,omitempty"`
-	Interval   int64     `json:"interval_ms"`
-	Instance   string    `json:"instance,omitempty"`
-	RuntimeOK  bool      `json:"runtime_ok"`
-	CPU        *float64  `json:"cpu_cores,omitempty"`
-	RSS        *uint64   `json:"memory_bytes,omitempty"`
-	HostCPU    *float64  `json:"cpu_busy_ratio,omitempty"`
-	HostMemory *float64  `json:"memory_used_ratio,omitempty"`
-	LogDisk    *float64  `json:"log_disk_used_ratio,omitempty"`
-	StateDisk  *float64  `json:"state_disk_used_ratio,omitempty"`
-	Heap       *uint64   `json:"heap_inuse_bytes,omitempty"`
-	Goroutines *uint64   `json:"goroutines,omitempty"`
-	GCRate     *float64  `json:"gc_cycles_per_second,omitempty"`
-	GCPause    *float64  `json:"gc_pause_ratio,omitempty"`
-	QPS        *float64  `json:"qps,omitempty"`
-	ErrorRatio *float64  `json:"http_5xx_ratio,omitempty"`
+	Generation   *uint64   `json:"config_generation,omitempty"`
+	RateLimit    *int64    `json:"rate_limit,omitempty"`
+	Burst        *int64    `json:"burst,omitempty"`
+	Seconds      *float64  `json:"window_seconds,omitempty"`
+	Completed    *uint64   `json:"completed_responses,omitempty"`
+	RateRejected *int64    `json:"rate_rejected,omitempty"`
+	P95          *float64  `json:"p95_le_ms,omitempty"`
+	At           time.Time `json:"sampled_at"`
+	Segment      int       `json:"segment"`
+	Gap          bool      `json:"gap_before,omitempty"`
+	Interval     int64     `json:"interval_ms"`
+	Instance     string    `json:"instance,omitempty"`
+	RuntimeOK    bool      `json:"runtime_ok"`
+	CPU          *float64  `json:"cpu_cores,omitempty"`
+	RSS          *uint64   `json:"memory_bytes,omitempty"`
+	HostCPU      *float64  `json:"cpu_busy_ratio,omitempty"`
+	HostMemory   *float64  `json:"memory_used_ratio,omitempty"`
+	LogDisk      *float64  `json:"log_disk_used_ratio,omitempty"`
+	StateDisk    *float64  `json:"state_disk_used_ratio,omitempty"`
+	Heap         *uint64   `json:"heap_inuse_bytes,omitempty"`
+	Goroutines   *uint64   `json:"goroutines,omitempty"`
+	GCRate       *float64  `json:"gc_cycles_per_second,omitempty"`
+	GCPause      *float64  `json:"gc_pause_ratio,omitempty"`
+	QPS          *float64  `json:"qps,omitempty"`
+	ErrorRatio   *float64  `json:"http_5xx_ratio,omitempty"`
 }
 type MetricHistory struct {
 	Samples        []HistorySample `json:"samples"`
@@ -100,6 +107,7 @@ func ReadMetricHistory(dir string, since, until time.Time, limit int) (MetricHis
 				out.Gaps++
 				// 缺口后保留瞬时量，禁止把跨缺口的增量当作连续窗口。
 				p.CPU, p.HostCPU, p.GCRate, p.GCPause, p.QPS, p.ErrorRatio = nil, nil, nil, nil, nil, nil
+				p.Seconds, p.Completed, p.RateRejected, p.P95 = nil, nil, nil, nil
 			}
 			if p.Gap || p.Instance != prev.Instance || p.Instance == "" || p.RuntimeOK != prev.RuntimeOK {
 				segment++

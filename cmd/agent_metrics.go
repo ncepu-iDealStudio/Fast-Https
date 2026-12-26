@@ -21,7 +21,11 @@ func newAgentMetricsCmd() *cobra.Command {
 				return &cli.CLIError{Command: "agent.metrics", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
 			if cli.JSONMode(cmd) {
-				return cli.EmitOK(cmd, "agent.metrics", m, nil)
+				data := struct {
+					agentview.Metrics
+					Tuning agentview.Tuning `json:"tuning"`
+				}{m, agentview.Recommend(m)}
+				return cli.EmitOK(cmd, "agent.metrics", data, nil)
 			}
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "agent: %s  monitor: %s  service: %s\n", m.AgentStatus, m.MonitorStatus, m.ServiceState)

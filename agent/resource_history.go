@@ -19,21 +19,28 @@ const (
 
 // 仅归档数值和已校验的实例标识。事件、URL、路径、模型输出不进入历史库。
 type historyPoint struct {
-	Interval   int64    `json:"interval_ms"`
-	Instance   string   `json:"instance,omitempty"`
-	RuntimeOK  bool     `json:"runtime_ok"`
-	CPU        *float64 `json:"cpu_cores,omitempty"`
-	RSS        *uint64  `json:"memory_bytes,omitempty"`
-	HostCPU    *float64 `json:"cpu_busy_ratio,omitempty"`
-	HostMemory *float64 `json:"memory_used_ratio,omitempty"`
-	LogDisk    *float64 `json:"log_disk_used_ratio,omitempty"`
-	StateDisk  *float64 `json:"state_disk_used_ratio,omitempty"`
-	Heap       *uint64  `json:"heap_inuse_bytes,omitempty"`
-	Goroutines *uint64  `json:"goroutines,omitempty"`
-	GCRate     *float64 `json:"gc_cycles_per_second,omitempty"`
-	GCPause    *float64 `json:"gc_pause_ratio,omitempty"`
-	QPS        *float64 `json:"qps,omitempty"`
-	ErrorRatio *float64 `json:"http_5xx_ratio,omitempty"`
+	Generation   *uint64  `json:"config_generation,omitempty"`
+	RateLimit    *int64   `json:"rate_limit,omitempty"`
+	Burst        *int64   `json:"burst,omitempty"`
+	Seconds      *float64 `json:"window_seconds,omitempty"`
+	Completed    *uint64  `json:"completed_responses,omitempty"`
+	RateRejected *int64   `json:"rate_rejected,omitempty"`
+	P95          *float64 `json:"p95_le_ms,omitempty"`
+	Interval     int64    `json:"interval_ms"`
+	Instance     string   `json:"instance,omitempty"`
+	RuntimeOK    bool     `json:"runtime_ok"`
+	CPU          *float64 `json:"cpu_cores,omitempty"`
+	RSS          *uint64  `json:"memory_bytes,omitempty"`
+	HostCPU      *float64 `json:"cpu_busy_ratio,omitempty"`
+	HostMemory   *float64 `json:"memory_used_ratio,omitempty"`
+	LogDisk      *float64 `json:"log_disk_used_ratio,omitempty"`
+	StateDisk    *float64 `json:"state_disk_used_ratio,omitempty"`
+	Heap         *uint64  `json:"heap_inuse_bytes,omitempty"`
+	Goroutines   *uint64  `json:"goroutines,omitempty"`
+	GCRate       *float64 `json:"gc_cycles_per_second,omitempty"`
+	GCPause      *float64 `json:"gc_pause_ratio,omitempty"`
+	QPS          *float64 `json:"qps,omitempty"`
+	ErrorRatio   *float64 `json:"http_5xx_ratio,omitempty"`
 }
 type historyRecord struct {
 	at    int64
@@ -63,8 +70,24 @@ func summarize(s *liveSample) (historyRecord, bool) {
 			Heap       *uint64 `json:"heap_inuse_bytes"`
 			Goroutines *uint64 `json:"goroutines"`
 		} `json:"go_runtime"`
-		GC    historyPoint `json:"gc_window"`
-		Rates historyPoint `json:"rates"`
+		GC     historyPoint `json:"gc_window"`
+		Server struct {
+			Generation *uint64 `json:"config_generation"`
+		} `json:"server"`
+		Admission struct {
+			Rate  *int64 `json:"rate"`
+			Burst *int64 `json:"burst"`
+		} `json:"admission"`
+		Rates struct {
+			QPS          *float64 `json:"qps"`
+			ErrorRatio   *float64 `json:"http_5xx_ratio"`
+			Seconds      *float64 `json:"window_seconds"`
+			Completed    *uint64  `json:"completed_responses"`
+			RateRejected *int64   `json:"rate_rejected"`
+			Latency      struct {
+				P95 *float64 `json:"p95_le_ms"`
+			} `json:"latency"`
+		} `json:"rates"`
 	}
 	if json.Unmarshal(s.source, &v) != nil {
 		return historyRecord{}, false
@@ -73,6 +96,8 @@ func summarize(s *liveSample) (historyRecord, bool) {
 	p := historyPoint{Interval: s.Interval, RuntimeOK: s.Collection == "ok"}
 	if p.RuntimeOK {
 		p.QPS, p.ErrorRatio = v.Rates.QPS, v.Rates.ErrorRatio
+		p.Generation, p.RateLimit, p.Burst = v.Server.Generation, v.Admission.Rate, v.Admission.Burst
+		p.Seconds, p.Completed, p.RateRejected, p.P95 = v.Rates.Seconds, v.Rates.Completed, v.Rates.RateRejected, v.Rates.Latency.P95
 		if t, err := time.Parse(time.RFC3339Nano, s.Server.Start); err == nil {
 			p.Instance = fmt.Sprintf("%d@%s", s.Server.PID, t.UTC().Format(time.RFC3339Nano))
 		}

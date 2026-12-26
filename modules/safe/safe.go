@@ -44,6 +44,18 @@ type StatsSnapshot struct {
 	Blacklist                []BlacklistEntry `json:"blacklist"`
 }
 
+// AdmissionSnapshot 仅输出限流参数与拒绝计数，避免把黑名单和客户端信息带入运行快照。
+type AdmissionSnapshot struct {
+	Rate     int   `json:"rate"`
+	Burst    int   `json:"burst"`
+	Rejected int64 `json:"rejected_total"`
+}
+
+func Admission() AdmissionSnapshot {
+	rl := GetGlobalRateLimit()
+	return AdmissionSnapshot{Rate: rl.Rate, Burst: rl.Burst, Rejected: rl.TokenRejected}
+}
+
 // Snapshot 采样当前数据面状态。
 func Snapshot() StatsSnapshot {
 	rl := GetGlobalRateLimit()

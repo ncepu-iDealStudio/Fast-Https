@@ -65,10 +65,13 @@ type ProcessMetrics struct {
 }
 
 type ServiceMetrics struct {
-	Server struct {
-		PID       int    `json:"pid"`
-		State     string `json:"state"`
-		StartedAt string `json:"started_at"`
+	AdmissionWindows int        `json:"admission_windows,omitempty"`
+	Admission        *Admission `json:"admission,omitempty"`
+	Server           struct {
+		Generation *uint64 `json:"config_generation,omitempty"`
+		PID        int     `json:"pid"`
+		State      string  `json:"state"`
+		StartedAt  string  `json:"started_at"`
 	} `json:"server"`
 	Requests *struct {
 		Total  *uint64 `json:"total"`
@@ -88,8 +91,9 @@ type ServiceMetrics struct {
 		OutBytes uint64 `json:"out_bytes_total"`
 	} `json:"traffic,omitempty"`
 	Rates *struct {
-		Completed *uint64 `json:"completed_responses,omitempty"`
-		Latency   *struct {
+		Completed    *uint64 `json:"completed_responses,omitempty"`
+		RateRejected *int64  `json:"rate_rejected,omitempty"`
+		Latency      *struct {
 			Samples     uint64   `json:"samples"`
 			P50         *float64 `json:"p50_le_ms,omitempty"`
 			P95         *float64 `json:"p95_le_ms,omitempty"`

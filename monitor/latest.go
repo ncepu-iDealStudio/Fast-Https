@@ -59,26 +59,28 @@ func (u *UpstreamInfo) summary() *UpstreamSummary {
 
 // Latest 只包含本轮样本。采集失败时仍可单独报告已确认进程的内存。
 type Latest struct {
-	System        *SystemSample    `json:"system,omitempty"`
-	Go            *GoSample        `json:"go_runtime,omitempty"`
-	LastGo        string           `json:"go_last_success_at,omitempty"`
-	GC            *GCWindow        `json:"gc_window,omitempty"`
-	Overload      *OverloadStatus  `json:"overload,omitempty"`
-	Evidence      *Evidence        `json:"evidence,omitempty"`
-	SchemaVersion string           `json:"schema_version"`
-	SampledAt     time.Time        `json:"sampled_at"`
-	IntervalMS    int64            `json:"interval_ms"`
-	LastSuccess   string           `json:"last_success_at,omitempty"`
-	Collection    string           `json:"collection"`
-	Process       ProcessSample    `json:"process"`
-	Server        *ServerInfo      `json:"server,omitempty"`
-	Requests      *RequestsInfo    `json:"requests,omitempty"`
-	Connections   *ConnectionsInfo `json:"connections,omitempty"`
-	Listeners     []ListenerInfo   `json:"listeners,omitempty"`
-	Traffic       *Traffic         `json:"traffic,omitempty"`
-	Rates         *Rates           `json:"rates,omitempty"`
-	Duration      *Histogram       `json:"request_duration,omitempty"`
-	Upstream      *UpstreamSummary `json:"upstream,omitempty"`
+	AdmissionWindows int              `json:"admission_windows,omitempty"`
+	Admission        *Admission       `json:"admission,omitempty"`
+	System           *SystemSample    `json:"system,omitempty"`
+	Go               *GoSample        `json:"go_runtime,omitempty"`
+	LastGo           string           `json:"go_last_success_at,omitempty"`
+	GC               *GCWindow        `json:"gc_window,omitempty"`
+	Overload         *OverloadStatus  `json:"overload,omitempty"`
+	Evidence         *Evidence        `json:"evidence,omitempty"`
+	SchemaVersion    string           `json:"schema_version"`
+	SampledAt        time.Time        `json:"sampled_at"`
+	IntervalMS       int64            `json:"interval_ms"`
+	LastSuccess      string           `json:"last_success_at,omitempty"`
+	Collection       string           `json:"collection"`
+	Process          ProcessSample    `json:"process"`
+	Server           *ServerInfo      `json:"server,omitempty"`
+	Requests         *RequestsInfo    `json:"requests,omitempty"`
+	Connections      *ConnectionsInfo `json:"connections,omitempty"`
+	Listeners        []ListenerInfo   `json:"listeners,omitempty"`
+	Traffic          *Traffic         `json:"traffic,omitempty"`
+	Rates            *Rates           `json:"rates,omitempty"`
+	Duration         *Histogram       `json:"request_duration,omitempty"`
+	Upstream         *UpstreamSummary `json:"upstream,omitempty"`
 }
 
 func (r *Runner) latest(obs Observation) Latest {
@@ -87,14 +89,23 @@ func (r *Runner) latest(obs Observation) Latest {
 	s := obs.Snapshot
 	if obs.Kind != CollectOK {
 		r.previous = Snapshot{}
+		r.admissionWindows = 0
 		return l
 	}
 	l.Server = &s.Server
+	l.Admission = s.Admission
 	l.Requests = &s.Requests
 	l.Connections = &s.Connections
 	l.Listeners = s.Listeners
 	l.Traffic = s.Traffic
 	l.Rates = deriveRates(r.previous, s, r.cfg.Interval.D())
+	// 调节建议只采用同配置、同实例的窗口，独立于事故告警与恢复计数。
+	if l.Rates != nil && l.Rates.RateRejected != nil && s.Server.State == "running" && r.previous.Server.State == "running" {
+		r.admissionWindows++
+	} else {
+		r.admissionWindows = 0
+	}
+	l.AdmissionWindows = r.admissionWindows
 	if s.Go != nil {
 		l.Go = s.Go
 		r.lastGo = s.ObservedAt

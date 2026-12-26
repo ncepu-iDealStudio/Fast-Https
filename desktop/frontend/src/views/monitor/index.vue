@@ -16,6 +16,7 @@ import HeroCard from './components/HeroCard.vue';
 import MetricCards from './components/MetricCards.vue';
 import type { MetricCard } from './components/MetricCards.vue';
 import HealthPanel from './components/HealthPanel.vue';
+import AgentResources from './components/AgentResources.vue';
 import type { HealthCard } from './components/HealthPanel.vue';
 import DetailPanel from './components/DetailPanel.vue';
 import EventPanel from './components/EventPanel.vue';
@@ -179,6 +180,7 @@ usePolling(() => { void load(); }, 5000, computed(() => true));
       <span class="sec-head__note">{{ t('monitor.sectionHealthNote') }}</span>
     </div>
     <HealthPanel :cards="health" @go="go" />
+    <AgentResources />
 
     <div class="monitor-bottom">
       <DetailPanel

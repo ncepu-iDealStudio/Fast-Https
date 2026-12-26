@@ -116,6 +116,10 @@ func TestWindowsAgentHangE2E(t *testing.T) {
 			t.Fatalf("missing %s in %s", key, fresh)
 		}
 	}
+	tuning := waitFor(`"status":"observe"`, "agent", "tuning", "--json")
+	if !strings.Contains(tuning, `"rate_rejected":0`) || !strings.Contains(tuning, `"config_generation":0`) || strings.Contains(tuning, `"proposal":`) {
+		t.Fatal(tuning)
+	}
 	suspend := func() int {
 		t.Helper()
 		pid := getRuntimeSnapshot(t).Server.PID
@@ -153,6 +157,7 @@ func TestWindowsAgentHangE2E(t *testing.T) {
 		t.Fatal("unexpected restart")
 	}
 	offline := waitFor(`"cooldown"`, metrics...)
+	waitFor(`"status":"unavailable"`, "agent", "tuning", "--json")
 	if !strings.Contains(offline, `"cpu_cores":`) || !strings.Contains(offline, `"go_last_success_at":`) || strings.Contains(offline, `"go_runtime":`) {
 		t.Fatal(offline)
 	}
