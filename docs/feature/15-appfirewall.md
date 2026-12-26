@@ -29,7 +29,7 @@
 ## 实现方案（modules/appfirewall/）
 
 - **引擎封装与生命周期**（`waf.go`）：`BuildWAF` 按配置快照构建引擎（AfterListen 钩子，reload 幂等重建），按 location 检测器集合去重构建隔离的 `policyEngines` 防止跨 location 评分串扰；显式关闭与 `modules/safe` / `security.headers` 重复的上游内置层；通过引用计数保护在途请求，reload/shutdown 时待在途请求结束后再关闭旧引擎；非法配置或构建失败保留旧引擎。
-- **适配层与脱敏**（`adapter.go`）：把 `core.Event` 合成检测专用 `*http.Request`（body 只读零拷贝引用、绝不修改原始请求、不做破坏性 URL 解码）；日志路径自动剥离 query 与控制字符并截断，遵循 `proxy.trusted_proxies` 边界提取客户端 IP。
+- **适配层与脱敏**（`adapter.go`）：把 `core.Event` 合成检测专用 `*http.Request`（body 只读零拷贝引用、绝不修改原始请求、不做破坏性 URL 解码）；安全日志路径移除查询串，替换控制字符、行分隔符和无效 UTF-8，最多保留 256 字节（含截断标记，不切断多字节字符）；路径段内的业务标识仍可能出现，不应把凭据放在 URL 路径中。遵循 `proxy.trusted_proxies` 边界提取客户端 IP。
 - **配置映射与校验**（`mapping.go`、`config/internal/model/waf.go`、`config/internal/wafconf/`）：统一校验模式、阈值关系（`log_threshold < block_threshold`）、检测器名、灵敏度倍率 `(0, 5.0]` 及作用域排除规则（禁止根路径 `/` 全量免检）。
 - **统计与防日志洪水**（`stats.go`）：无锁原子计数（总检测、阻断、监控命中、审计记录、放行及固定 13 类检测器分布），经 `metrics.RegisterSection("waf", ...)` 暴露于 `/runtime`；内置每 IP+事件类型安全日志限频，避免攻击流量打爆磁盘。
 - **检查点**：`runtime/events/events.go` 中 location 匹配、限流、方法校验与认证之后，handler 分发之前，经 `core.Services.RejectWAF` 注入，HTTP/1.1 与 HTTP/2 共享同一入口。
