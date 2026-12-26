@@ -26,6 +26,7 @@
 | [security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md) | 安全漏洞与程序缺陷修复的遗留项：S-01 ~ S-30 复核后仍未闭环的 23 个子项（走私边界、缓存续期、限流放行、状态锁、权限、托盘退出、PID 校验等） |
 | [performance-followup.md](plans/performance-followup.md) | 精简与性能优化的遗留项：M0 基线、日志降本、HTTP/1 热路径、代理 I/O、并发与结构收敛 |
 | [upstream-failover-plan.md](plans/upstream-failover-plan.md) | 代理上游故障转移：多地址轮询与拨号故障转移已支持，后续范围见计划 |
+| [http1-stdlib-migration-plan.md](plans/http1-stdlib-migration-plan.md) | HTTP/1.1 协议栈替换为标准库 `net/http` 的实测评估、结构体盘点、功能影响分析与分阶段迁移路线（待评审） |
 | [config-autoreload-plan.md](plans/config-autoreload-plan.md) | 配置文件自动重载：watch + 防抖 + 复用 reload 链路（R7，暂缓） |
 | [cli-monitor-followup.md](plans/cli-monitor-followup.md) | CLI 与 Monitor 改造计划落地后的遗留：未跑的验收、文档过时、可选的 `cert renew` |
 | [agent-monitoring-recovery-plan.md](plans/agent-monitoring-recovery-plan.md) | AI Agent 实时监控、崩溃/卡死恢复、负载告警与资源管理阶段计划（任务 1–8 已完成；剩余任务 0 Linux 系统级装包验收与任务 9） |
