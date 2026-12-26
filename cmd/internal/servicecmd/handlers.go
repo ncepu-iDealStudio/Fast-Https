@@ -4,6 +4,7 @@ import (
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/logging"
+	initialization "fast-https/init"
 	"fast-https/modules/appfirewall"
 	"fast-https/modules/auth"
 	"fast-https/modules/cache"
@@ -90,6 +91,7 @@ func afterListen() {
 
 func afterStop() {
 	proxy.StopActiveProbes()
+	initialization.StopCacheManager()
 	certmanager.Stop()
 	appfirewall.ShutdownWAF()
 	logging.CloseLogFiles()

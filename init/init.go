@@ -2,9 +2,11 @@
 package init
 
 import (
+	"context"
 	"fast-https/config"
 	"fast-https/infra/logging"
 	"fast-https/modules/cache"
+	"sync"
 	"time"
 )
 
@@ -37,12 +39,54 @@ func InitSystem() {
 	logging.ConsoleLog.Info().Msg("cache manager initialization finished")
 }
 
+var (
+	cacheMgrMu     sync.Mutex
+	cacheMgrCancel context.CancelFunc
+	cacheMgrDone   chan struct{}
+)
+
 // CacheManagerInit 启动缓存过期清理协程。
+// 若已有运行中的清理协程，先停止旧实例再重启，避免重复调用导致协程泄漏。
 func CacheManagerInit() {
+	cacheMgrMu.Lock()
+	defer cacheMgrMu.Unlock()
+
+	stopCacheManagerLocked()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	cacheMgrCancel = cancel
+	cacheMgrDone = done
+
 	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
 		for {
 			cache.GCacheContainer.ExpireCache()
-			time.Sleep(time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 		}
 	}()
+}
+
+// StopCacheManager 停止缓存过期清理协程并等待其退出。可重复调用。
+func StopCacheManager() {
+	cacheMgrMu.Lock()
+	defer cacheMgrMu.Unlock()
+	stopCacheManagerLocked()
+}
+
+func stopCacheManagerLocked() {
+	if cacheMgrCancel != nil {
+		cacheMgrCancel()
+		cacheMgrCancel = nil
+	}
+	if cacheMgrDone != nil {
+		<-cacheMgrDone
+		cacheMgrDone = nil
+	}
 }
