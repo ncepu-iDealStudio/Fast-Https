@@ -454,7 +454,6 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	return status, nil
 }
 
-/*  ====  这两个函数可以用 event ===== */
 func (p *Proxy) proxyNeedCache(cfg *listener.ListenCfg, pc *ProxyCache, req_data []byte, ev *core.Event) {
 	if status, ok := pc.Serve(ev); ok {
 		// 命中缓存：借来的上游连接没被使用，直接归还
@@ -674,9 +673,6 @@ func ChangeHead(cfg *listener.ListenCfg, ev *core.Event) {
 		ev.RR.Req.SetHeader(key,
 			ev.GetCommandParsedStr(item.HeaderValue), cfg)
 	}
-	// ev.RR.Req_.SetHeader("Host", cfg.Proxy_addr, cfg)
-	// ev.RR.Req_.SetHeader("Connection", "close", cfg)
-	// ev.RR.Req.SetHeader("Accept-Encoding", "", cfg)
 }
 
 // upstreamHost 从 proxy_pass 地址取 host:port，用于 preserve_host=false。

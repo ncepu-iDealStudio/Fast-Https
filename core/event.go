@@ -58,7 +58,6 @@ type Event struct {
 	Conn    net.Conn
 	Stream  interface{}
 	LisInfo *listener.Listener
-	// Log     Logger
 	Type    uint16
 	Upgrade string
 	RR      RRcircle
@@ -78,7 +77,6 @@ func NewEvent(l *listener.Listener, conn net.Conn) *Event {
 		Conn:    conn,
 		LisInfo: l,
 		Reuse:   false,
-		// Log:     *NewLogger(),
 
 		IsClose:    false, // not close
 		ReadReady:  true,  // need read
@@ -99,17 +97,10 @@ func NewEvent(l *listener.Listener, conn net.Conn) *Event {
 }
 
 func (ev *Event) CheckIfTimeOut(err error) bool {
-	// opErr := (*net.OpError)(unsafe.Pointer(reflect.ValueOf(err).Pointer()))
-	// if opErr.Err.Error() == "i/o timeout" {
-	// 	return true
-	// } else {
-	// 	return false
-	// }
 	if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
 		return true
-	} else {
-		return false
 	}
+	return false
 }
 
 // readBufPool 复用热路径上的读缓冲。每个请求一次的 4KB 分配

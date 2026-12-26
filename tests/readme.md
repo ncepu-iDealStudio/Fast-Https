@@ -34,7 +34,6 @@ tests/
 │   ├── dev-test.ps1
 │   └── static-regression.sh         # 静态资源 curl 回归，见 1.3
 ├── single/                          # 手工样例，不进入 go test
-│   ├── workloop.go
 │   └── httpclient/main.go           # 手工 HTTP/HTTPS 客户端
 ├── client_test/                     # 子进程集成测试
 │   ├── proxy_e2e_test.go

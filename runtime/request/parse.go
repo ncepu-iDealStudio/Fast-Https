@@ -11,17 +11,6 @@ import (
 	"strings"
 )
 
-// const (
-// 	REQUEST_OK             = 0
-// 	NONE                   = 1
-// 	UNKNOW_INVALID         = 2
-// 	FIRST_LINE_INVALID     = 3
-// 	METHOD_INVALID         = 4
-// 	REQUEST_NEED_READ_MORE = 5
-
-// 	INVALID_HEADERS = 6
-// )
-
 type RequestError struct {
 	Code    int
 	Message string
@@ -109,11 +98,7 @@ func (r *Request) parseQueryParams() {
 			valStr := param[valIndex+1:]
 			r.Query[key] = valStr
 		}
-
 	}
-
-	//r.Query["44"] = `<a onblur="alert(secret)" href="http://www.google.com">Google</a>`
-
 }
 
 // parse Host
@@ -141,42 +126,18 @@ func hostHasPort(host string) bool {
 	return strings.IndexByte(host, ':') >= 0
 }
 
-// reset request's header
+// SetHeader sets a request header value.
 func (r *Request) SetHeader(key string, val string, cfg *listener.ListenCfg) {
-
 	r.Headers[key] = val
-
-	// _, ref := r.Headers["Referer"]
-	// if ref {
-	// 	ori := r.Headers["Referer"]
-	// 	after := strings.Replace(ori, cfg.ServerName, r.Headers["Host"], -1)
-	// 	r.Headers["Referer"] = after
-	// }
-
-	// _, ori := r.Headers["Origin"]
-	// if ori {
-	// 	if cfg.Type == 1 {
-	// 		r.Headers["Origin"] = "http://" + cfg.ProxyAddr
-	// 	} else if cfg.Type == 2 {
-	// 		r.Headers["Origin"] = "https://" + cfg.ProxyAddr
-	// 	} else {
-	// 		fmt.Println("SET header error...")
-	// 	}
-	// }
 }
 
-// delHeaderFold 按头名忽略大小写删除，避免非 canonical 写法的残留。
-func (r *Request) delHeaderFold(key string) {
+// DelHeader 删除一个请求头（忽略大小写，不存在时为空操作）。
+func (r *Request) DelHeader(key string) {
 	for k := range r.Headers {
 		if strings.EqualFold(k, key) {
 			delete(r.Headers, k)
 		}
 	}
-}
-
-// DelHeader 删除一个请求头（忽略大小写，不存在时为空操作）。
-func (r *Request) DelHeader(key string) {
-	r.delHeaderFold(key)
 }
 
 // FixRequestFraming 按 Body 的实际长度重写帧描述头：删除
@@ -195,8 +156,8 @@ func (r *Request) DelHeader(key string) {
 // RFC 9112 §6.1：TE 与 CL 同存时以 TE 为准，转发方必须移除 CL。解码完
 // 后统一改成自洽的 Content-Length 是对上游最友好、也无法被歧义解析的形式。
 func (r *Request) FixRequestFraming() {
-	r.delHeaderFold("Transfer-Encoding")
-	r.delHeaderFold("Content-Length")
+	r.DelHeader("Transfer-Encoding")
+	r.DelHeader("Content-Length")
 	r.Headers["Content-Length"] = strconv.Itoa(r.Body.Len())
 	r.BodyLen = r.Body.Len()
 }
@@ -716,6 +677,5 @@ func extractMultipartBoundary(contentType string) string {
 }
 
 func (r *Request) TryFixBody(other []byte) {
-	// r.Body = append(r.Body, other...)
 	r.Body.Write(other)
 }

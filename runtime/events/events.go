@@ -126,7 +126,6 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 
 	cfg, ok := fif.Fif.RequestFilter(ev)
 	if !ok {
-		// dynlog.Log(&ev.Log, ev, "")
 		ev.RR.Res = response.DefaultNotFound()
 		ev.WriteResponseClose(nil)
 		return
@@ -320,7 +319,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 		return 0
 	}
 
-	// headerOtherData := make([]byte, core.READ_BODY_BUF_LEN)
 	for {
 		if rr.Req.RequestBodyValid() {
 			break

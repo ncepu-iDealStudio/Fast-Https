@@ -243,7 +243,7 @@ func (CC *CacheContainer) LoadCache() {
 			}
 			node := CacheNode(head)
 			CC.Index.Set(&node)
-			CC.admitZone(node.Md5, zone.Path, size, 0)
+			CC.admitWithPrevZone(node.Md5, zone.Path, size, 0)
 		}
 	}
 }
@@ -398,16 +398,7 @@ func (CC *CacheContainer) hotRemove(key string) {
 	CC.hotBytes -= hotSize(he)
 }
 
-// admit 做容量记账，返回是否允许写入。
-func (CC *CacheContainer) admit(key string, size, maxSize int) bool {
-	return CC.admitZone(key, "", size, maxSize)
-}
-
-func (CC *CacheContainer) admitZone(key, zone string, size, maxSize int) bool {
-	ok, _, _ := CC.admitWithPrevZone(key, zone, size, maxSize)
-	return ok
-}
-
+// admitWithPrevZone 按缓存区独立做容量记账，返回是否允许写入及旧占用。
 func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, int, bool) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()

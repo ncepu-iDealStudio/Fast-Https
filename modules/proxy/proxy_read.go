@@ -52,10 +52,8 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 
 	tmpLen := len(tmpData)
 	if tmpLen < 4 {
-		// str is too short
-		return -1 // parse failed!
+		return -1
 	}
-	// fmt.Println(tmpData)
 
 	i := strings.Index(string(tmpData), "\r\n\r\n")
 	if i == -1 {
@@ -254,7 +252,6 @@ func proxyAddrOf(rka *ReadKeepAlive) string {
 // 落进缓存）等于投毒；超时同样按错误处理而不是交付半截 body。
 func (rka *ReadKeepAlive) ReadBytes(size int) error {
 	totalLen := size
-	//ro.ProxyConn.SetReadDeadline(time.Now().Add(time.Second * 100))
 	for totalLen > 0 {
 		readLen := READ_BODY_BYTES_LEN
 		if totalLen < READ_BODY_BYTES_LEN {
