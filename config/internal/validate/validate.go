@@ -453,6 +453,11 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 		if _, err := regexp.Compile(loc.URL); err != nil {
 			return fmt.Errorf("%s: location[%d].url is not a valid pattern: %v", where, i, err)
 		}
+		for k, item := range loc.Try {
+			if _, err := regexp.Compile(item.Uri); err != nil {
+				return fmt.Errorf("%s: location[%d].try[%d].uri is not a valid pattern: %v", where, i, k, err)
+			}
+		}
 
 		if loc.ZipMinLength < 0 {
 			return fmt.Errorf("%s: location[%d].zip_min_length must be >= 0: %d", where, i, loc.ZipMinLength)

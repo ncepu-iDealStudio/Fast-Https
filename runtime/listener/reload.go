@@ -41,7 +41,7 @@ func getReloadAddedListeninfo(ports []string, currli *[]*Listener) []*Listener {
 // 另有一种必须重建的情况：tls.Config 的 NextProtos 建好后改不了，
 // 而它取决于建监听器时是否注册了 ACME 的 acme-tls/1 provider。开关
 // tls-alpn-01 后若继续复用旧 *Listener，新配置永远拿不到挑战证书。
-func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeChanged []*Listener) {
+func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeChanged []*Listener, failedPorts []string) {
 	var CurrLisinfoCommon []*Listener
 
 	// sort by port
@@ -80,10 +80,17 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 				old.Lfd.Close()
 				if err := each.tryOpenListener(); err != nil {
 					logging.ConsoleLog.Error().Msgf("reload failed to reopen port %s: %v", each.Port, err)
-					if reopenErr := old.tryOpenListener(); reopenErr == nil {
-						old.replaceCtx()
-						CurrLisinfoCommon[index] = old
-						typeChanged = append(typeChanged, old)
+					// 回滚必须构造新的 Listener 实例并放进 typeChanged，
+					// 避免 server.Reload 按 removedSet 关闭 oldListens 时把刚重开的同一指针立刻杀掉。
+					reopened := old.cloneForRollback()
+					if reopenErr := reopened.tryOpenListener(); reopenErr == nil {
+						reopened.replaceCtx()
+						CurrLisinfoCommon[index] = reopened
+						typeChanged = append(typeChanged, reopened)
+					} else {
+						logging.ConsoleLog.Error().Msgf("reload failed to rollback port %s: %v", each.Port, reopenErr)
+						CurrLisinfoCommon[index] = nil
+						failedPorts = append(failedPorts, old.Port)
 					}
 					break
 				}
@@ -98,10 +105,15 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 				old.Lfd.Close()
 				if err := each.tryOpenListener(); err != nil {
 					logging.ConsoleLog.Error().Msgf("reload failed to rebuild TLS listener on port %s: %v", each.Port, err)
-					if reopenErr := old.tryOpenListener(); reopenErr == nil {
-						old.replaceCtx()
-						CurrLisinfoCommon[index] = old
-						typeChanged = append(typeChanged, old)
+					reopened := old.cloneForRollback()
+					if reopenErr := reopened.tryOpenListener(); reopenErr == nil {
+						reopened.replaceCtx()
+						CurrLisinfoCommon[index] = reopened
+						typeChanged = append(typeChanged, reopened)
+					} else {
+						logging.ConsoleLog.Error().Msgf("reload failed to rollback TLS port %s: %v", each.Port, reopenErr)
+						CurrLisinfoCommon[index] = nil
+						failedPorts = append(failedPorts, old.Port)
 					}
 					break
 				}
@@ -112,9 +124,24 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 		}
 	}
 
-	*newLis = append(*newLis, CurrLisinfoCommon...)
+	for _, lis := range CurrLisinfoCommon {
+		if lis != nil {
+			*newLis = append(*newLis, lis)
+		}
+	}
 
 	return
+}
+
+// cloneForRollback 复制原监听器的静态配置用于重建回滚，保留原指针供 server.Reload 安全关停。
+func (l *Listener) cloneForRollback() *Listener {
+	return &Listener{
+		Port:             l.Port,
+		LisType:          l.LisType,
+		Cfg:              l.Cfgs(),
+		HostMap:          l.HostMap,
+		alpnACMESnapshot: l.alpnACMESnapshot,
+	}
 }
 
 // replaceCtx 给重建出来的监听器换一套新的 Ctx/Cancel 并发布配置快照。
@@ -164,13 +191,14 @@ func ReloadListenCfg() ([]*Listener, []*Listener, []string) {
 	old_ports := FindOldPorts()
 	added, removed, common := comparePorts(old_ports, new_ports)
 
-	typeChanged := updateCommonToNewLinster(common, &NewLisinfosAll)
+	typeChanged, failedPorts := updateCommonToNewLinster(common, &NewLisinfosAll)
 	ListeninfoAdded := getReloadAddedListeninfo(added, &NewLisinfosAll)
 	// 类型变化的端口按"新增"启动新监听器，按"移除"关闭旧监听器
 	ListeninfoAdded = append(ListeninfoAdded, typeChanged...)
 	for _, lis := range typeChanged {
 		removed = append(removed, lis.Port)
 	}
+	removed = append(removed, failedPorts...)
 
 	setListeners(NewLisinfosAll)
 	return NewLisinfosAll, ListeninfoAdded, removed

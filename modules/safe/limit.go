@@ -44,13 +44,16 @@ var g_ips = &ipLimiters{
 
 func limitInit() {
 	cfg := config.Current().Limit
+	r := cfg.Rate
+	b := cfg.Burst
+	if ovSet, ovRate, ovBurst := rateOverlayState(); ovSet {
+		r, b = ovRate, ovBurst
+	}
 	g_ips.mu.Lock()
-	g_ips.rate = everyFromRate(cfg.Rate)
-	g_ips.burst = cfg.Burst
+	g_ips.rate = everyFromRate(r)
+	g_ips.burst = b
 	g_ips.resetBucketsLocked()
 	g_ips.mu.Unlock()
-	// 控制面运行时调整过的参数以 overlay 形式存活，不被 reload 冲掉
-	applyRateOverlay()
 }
 
 // everyFromRate 把"每秒 rate 个请求"换算成 rate.Limit。

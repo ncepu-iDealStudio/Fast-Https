@@ -264,57 +264,61 @@ func FindOldPorts() []string {
 // sort confgure form "listen"
 // fill port and listen type
 func SortByPort(lisInfos *[]*Listener) {
-	var Ports []string
+	byPort := make(map[string]*Listener)
 	for _, each := range config.Current().Servers {
-
 		arr := strings.Split(each.Listen, " ")
-		if !slices.Contains(Ports, arr[0]) {
-			Ports = append(Ports, arr[0])
-
-			lis_temp := &Listener{
-				HostMap: make(map[string][]ListenCfg),
-				Port:    arr[0],
+		port := arr[0]
+		lisType := listenTypeOf(each.Listen)
+		if existing, ok := byPort[port]; ok {
+			// 同端口多 server 块：任一 ssl 站点启用 h2 时升级端口为 h2。
+			if existing.LisType == 1 && lisType == 10 {
+				existing.LisType = 10
 			}
-			if strings.Contains(each.Listen, "ssl") {
-				lis_temp.LisType = 1 // ssl
-				if strings.Contains(each.Listen, "h2") {
-					lis_temp.LisType = 10
-				}
-			} else if strings.Contains(each.Listen, "tcp") {
-				lis_temp.LisType = 2 // tcp proxy
-			} else {
-				lis_temp.LisType = 0
-			}
-			*lisInfos = append(*lisInfos, lis_temp)
+			continue
 		}
-
+		lis_temp := &Listener{
+			HostMap: make(map[string][]ListenCfg),
+			Port:    port,
+			LisType: lisType,
+		}
+		byPort[port] = lis_temp
+		*lisInfos = append(*lisInfos, lis_temp)
 	}
 }
 
 func SortBySpecificPorts(ports []string, lisInfos *[]*Listener) {
 	for _, port := range ports {
+		var lis *Listener
 		for _, each := range config.Current().Servers { // new config
-			if port == strings.Split(each.Listen, " ")[0] {
-				lis_temp := &Listener{
+			if port != strings.Split(each.Listen, " ")[0] {
+				continue
+			}
+			lisType := listenTypeOf(each.Listen)
+			if lis == nil {
+				lis = &Listener{
 					HostMap: make(map[string][]ListenCfg),
-					Port:    strings.Split(each.Listen, " ")[0],
+					Port:    port,
+					LisType: lisType,
 				}
-				if strings.Contains(each.Listen, "ssl") {
-					lis_temp.LisType = 1 // ssl
-					if strings.Contains(each.Listen, "h2") {
-						lis_temp.LisType = 10
-					}
-				} else if strings.Contains(each.Listen, "tcp") {
-					lis_temp.LisType = 2 // tcp proxy
-				} else {
-					lis_temp.LisType = 0
-				}
-				*lisInfos = append(*lisInfos, lis_temp)
-				break
+				*lisInfos = append(*lisInfos, lis)
+			} else if lis.LisType == 1 && lisType == 10 {
+				lis.LisType = 10
 			}
 		}
 	}
+}
 
+func listenTypeOf(listen string) uint8 {
+	if strings.Contains(listen, "ssl") {
+		if strings.Contains(listen, "h2") {
+			return 10
+		}
+		return 1
+	}
+	if strings.Contains(listen, "tcp") {
+		return 2
+	}
+	return 0
 }
 
 // sort configure from "path"

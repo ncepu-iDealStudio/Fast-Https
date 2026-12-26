@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fast-https/config"
 	"fast-https/core"
@@ -205,6 +206,22 @@ var serveConnHandler = dispatchConn
 
 func dispatchConn(lis *listener.Listener, conn net.Conn, ctx context.Context) {
 	if lis.LisType == 10 {
+		if tc, ok := conn.(*tls.Conn); ok {
+			_ = tc.SetDeadline(time.Now().Add(config.Current().Limit.ReadTimeoutDuration()))
+			err := tc.HandshakeContext(ctx)
+			_ = tc.SetDeadline(time.Time{})
+			if err != nil {
+				logging.ConsoleLog.Debug().Msgf("h2 tls handshake failed: %v", err)
+				_ = conn.Close()
+				return
+			}
+			// 客户端协商为 http/1.1（例如 wss:// WebSocket 升级或传统 TLS 客户端）时，
+			// 走 HTTP/1.1 事件循环，不再强行套进 HTTP/2。
+			if tc.ConnectionState().NegotiatedProtocol != "h2" {
+				events.HandleEvent(lis, conn, ctx)
+				return
+			}
+		}
 		events.H2HandleEvent(lis, conn, ctx)
 	} else {
 		events.HandleEvent(lis, conn, ctx)
@@ -355,10 +372,11 @@ func (s *Server) Reload() {
 	s.Listens = lisAll
 	s.mu.Unlock()
 
+	// 先完成限流表与 WAF 引擎重建，再放行新增监听器接流量。
+	initModules()
+
 	// 开启新增端口的监听协程开始处理事件
 	s.RunAdded(lisAdded)
-
-	initModules()
 	publishListeners(lisAll)
 	metrics.NoteReloadSuccess()
 
