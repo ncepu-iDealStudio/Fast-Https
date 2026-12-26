@@ -18,11 +18,8 @@ func getReloadAddedListeninfo(ports []string, currli *[]*Listener) []*Listener {
 			logging.ConsoleLog.Error().Msgf("reload failed to listen on added port %s: %v", each.Port, err)
 			continue
 		}
-		// added 端口需要新的 Ctx/Cancel
-		ctx, cancel := context.WithCancel(context.Background())
-		each.Ctx = ctx
-		each.Cancel = cancel
-		each.publish()
+		// added 端口在监听成功后再绑定新的 Ctx/Cancel 并发布快照
+		each.replaceCtx()
 		logging.ConsoleLog.Debug().Msgf("server current listen info added: %s", each.Port)
 		opened = append(opened, each)
 	}
@@ -144,9 +141,13 @@ func (l *Listener) cloneForRollback() *Listener {
 	}
 }
 
-// replaceCtx 给重建出来的监听器换一套新的 Ctx/Cancel 并发布配置快照。
-// 旧监听器的 Cancel 由 server.Reload 按 removed 列表调用。
+// replaceCtx 给监听器换一套新的 Ctx/Cancel 并发布配置快照。
+// 若当前实例此前已持有 Cancel，先取消旧上下文再替换，避免上下文泄漏。
+// 被替换掉的旧 *Listener 实例的 Cancel 由 server.Reload 按 removed 列表调用。
 func (l *Listener) replaceCtx() {
+	if l.Cancel != nil {
+		l.Cancel()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l.Ctx = ctx
 	l.Cancel = cancel
