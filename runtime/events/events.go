@@ -16,10 +16,7 @@ import (
 	"fast-https/runtime/response"
 	"net"
 	"strconv"
-<<<<<<< HEAD
-=======
 	"strings"
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	"time"
 )
 
@@ -193,9 +190,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 		rr.ReqBuf = make([]byte, core.READ_BODY_BUF_LEN)
 	} else {
 		rr.Req.Flush()
-<<<<<<< HEAD
-		resetEventState(ev)
-=======
 		// 响应对象同样按请求重建：静态层直接往 rr.Res.Headers 写头部，
 		// 不清会把上一请求的 Content-Encoding / Content-Range / Set-Cookie
 		// 原样带给下一个响应（keep-alive 下表现为「正文与编码对不上」）。
@@ -205,7 +199,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 		rr.ProxyConnInit = false
 		rr.CircleData = nil
 		ev.Upgrade = ""
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	}
 
 	// 读缓冲从池里取：byte_row 可能别名这段缓冲，但 parseRequest
@@ -221,11 +214,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	}
 
 	// 头可能分多次到达：读完整或判非法为止。
-<<<<<<< HEAD
-	// 超过头长度上限按 431 拒绝（R-11），畸形请求仍按 400，两者语义不同：
-	// 431 告诉客户端"头太长，改配置或精简 Cookie"，400 表示请求语法错误。
-=======
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	for {
 		parse := rr.Req.ParseHeader(byte_row)
 		if parse == request.RequestOk {
@@ -249,20 +237,10 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 			return 0
 		}
 		if len(byte_row) > maxHeaderSize() {
-<<<<<<< HEAD
-			logReject(ev, "header_too_large", "http.servers_limit.max_header_size")
-			ev.RR.Res = response.DefaultRequestHeaderFieldsTooLarge()
-			ev.WriteResponseClose(nil)
-			metrics.NoteParseError()
-			return 0
-		}
-		ev.Conn.SetReadDeadline(time.Now().Add(time.Second * 30))
-=======
 			rejectHeaderTooLarge(ev)
 			return 0
 		}
 		ev.Conn.SetReadDeadline(time.Now().Add(config.Current().Limit.ReadTimeoutDuration()))
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		n, err := ev.Conn.Read(rr.ReqBuf)
 		if err != nil || n == 0 {
 			metrics.NoteAborted()
@@ -278,30 +256,12 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	// parse host
 	rr.Req.ParseHost(ev.LisInfo)
 
-<<<<<<< HEAD
-	// R-13：声明长度已经超限就直接 413，不发 100 Continue，
-	// 让客户端在上传前就知道被拒，而不是先传完几 MB 再收到 413。
-	if limit := maxBodySize(); limit > 0 {
-		if cl := rr.Req.GetContentLength(); cl != "" {
-			if n, err := strconv.Atoi(cl); err == nil && n > limit {
-				logReject(ev, "body_too_large", "http.servers_limit.max_body_size")
-				ev.RR.Res = response.DefaultPayloadTooLarge()
-				ev.WriteResponseClose(nil)
-				metrics.NoteAborted()
-				return 0
-			}
-		}
-	}
-	// R-08：客户端要求 100-continue 且长度未超限时才回 100，再读 body。
-	writeContinueIfExpected(ev, rr.Req)
-=======
 	// Expect: 100-continue：客户端在收到 100 之前不会发正文，必须在读 body
 	// 前先回中间响应。声明的 Content-Length 已超限时直接 413、不发 100，
 	// 让客户端在上传前就知道会被拒绝。
 	if !handleExpectation(ev) {
 		return 0
 	}
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 
 	if err := rr.Req.ParseBody(byte_row); err != nil {
 		logging.ConsoleLog.Debug().Msgf("%s", color.Red(err.Error()))
@@ -354,16 +314,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	}
 	// 超过 max_body_size 必须回 413 再关闭，不能静默断连：客户端只看到连接
 	// 被重置时，分不清「服务端拒绝」和「网络故障」。
-<<<<<<< HEAD
-	rejectTooLarge := func() {
-		logging.ConsoleLog.Debug().Msgf("%s", color.Red("read body too big"))
-		logReject(ev, "body_too_large", "http.servers_limit.max_body_size")
-		ev.RR.Res = response.DefaultPayloadTooLarge()
-		ev.WriteResponseClose(nil)
-		metrics.NoteAborted()
-	}
-=======
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	if tooLarge() {
 		rejectTooLargeBody(ev)
 		return 0
@@ -409,55 +359,6 @@ func maxHeaderSize() int {
 	return config.DEFAULT_MAX_HEADER_SIZE
 }
 
-<<<<<<< HEAD
-// writeContinueIfExpected 在客户端声明 Expect: 100-continue 且长度未超限时
-// 先回一条 100 Continue，再进入 body 读取。HTTP/2 与 HTTP/1.0 不发：
-// 前者由协议层处理，后者没有 100-continue 语义。
-func writeContinueIfExpected(ev *core.Event, req *request.Request) {
-	if ev == nil || req == nil || req.H2 || req.Protocol != "HTTP/1.1" {
-		return
-	}
-	if !request.HasToken(req.HeaderFold("Expect"), "100-continue") {
-		return
-	}
-	ev.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, _ = ev.Conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
-}
-
-// resetEventState 清掉 keep-alive 复用连接上属于"上一个请求"的连接级状态。
-// 请求对象由 Request.Flush 清理，这里补 Event/RRcircle 上会被 handler 改写的字段，
-// 否则上一个请求的 Upgrade、代理连接标记、命令变量会串到下一个请求。
-func resetEventState(ev *core.Event) {
-	ev.Upgrade = ""
-	ev.Reuse = false
-	ev.RR.ProxyConnInit = false
-	ev.RR.CircleData = nil
-	ev.RR.OriginPath = ""
-	for k := range ev.RR.CircleCommandVal.Map {
-		delete(ev.RR.CircleCommandVal.Map, k)
-	}
-}
-
-// logReject 写一条结构化拒绝日志。
-// reject_reason 是新契约字段；reason 复用安全日志既有字段，
-// 这样 logs query --reason 不用改就能过滤到这些记录。
-func logReject(ev *core.Event, reason, rule string) {
-	ip := ""
-	if ev != nil && ev.Conn != nil {
-		addr := ev.Conn.RemoteAddr().String()
-		if host, _, err := net.SplitHostPort(addr); err == nil {
-			ip = host
-		} else {
-			ip = addr
-		}
-	}
-	logging.Safe().Warn().
-		Str("reject_reason", reason).
-		Str("reason", reason).
-		Str("rule", rule).
-		Str("remote_ip", ip).
-		Msg("request rejected")
-=======
 // headerLen 返回头部段长度（含前导 CRLF 与终止空行）；头还没读完时返回已读字节数。
 func headerLen(b []byte) int {
 	leading := 0
@@ -572,7 +473,6 @@ func writeContinue(ev *core.Event) bool {
 	ev.SetWriteTimeout()
 	_, err := ev.Conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
 	return err == nil
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 func EventWrite(ev *core.Event, _data []byte) error {

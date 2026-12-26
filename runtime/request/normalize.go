@@ -1,9 +1,6 @@
 package request
 
-import (
-	"runtime"
-	"strings"
-)
+import "strings"
 
 // MaxPathLength 是请求目标（路径 + 查询串）允许的最大长度。
 // 超过直接按 400 拒绝：location 正则会作用在整条路径上，超长输入
@@ -70,58 +67,15 @@ func NormalizePath(target string) (string, bool) {
 	if merged == "" {
 		merged = "/"
 	}
-<<<<<<< HEAD
-	// Windows 语义下 "file." 与 "file " 会被文件系统归一成 "file"，
-	// CON/NUL 这类保留名会被映射到设备。只在 Windows 上拒绝，
-	// 其他平台保持原样（这类名字是合法文件名）。
-	if runtime.GOOS == "windows" && !windowsPathSafe(merged) {
-		return "", false
-=======
 	merged = collapseDotSegments(merged)
 	// 原始 query 已在入口处按首个 '?' 切出；若 path 部分经 %3F 解码出现 '?'，
 	// 重新编码为 %3F，避免合并 query 后把路径段误切进查询串。
 	if strings.ContainsRune(merged, '?') {
 		merged = strings.ReplaceAll(merged, "?", "%3F")
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	}
 	return merged + query, true
 }
 
-<<<<<<< HEAD
-// windowsReservedNames 是 Windows 的设备保留名（不含扩展名时的判定基准）。
-var windowsReservedNames = func() map[string]struct{} {
-	names := []string{"CON", "PRN", "AUX", "NUL"}
-	for i := 1; i <= 9; i++ {
-		names = append(names, "COM"+string(rune('0'+i)), "LPT"+string(rune('0'+i)))
-	}
-	m := make(map[string]struct{}, len(names))
-	for _, n := range names {
-		m[n] = struct{}{}
-	}
-	return m
-}()
-
-// windowsPathSafe 逐段检查 Windows 下的危险名字：
-// 以点或空格结尾的段、以及 CON/NUL/COM1 这类保留设备名（含带扩展名的形式）。
-// "." 与 ".." 交给既有的路径逃逸检查处理，不在这里重复判。
-func windowsPathSafe(path string) bool {
-	for _, seg := range strings.Split(path, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			continue
-		}
-		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
-			return false
-		}
-		base := seg
-		if i := strings.IndexByte(base, '.'); i >= 0 {
-			base = base[:i]
-		}
-		if _, reserved := windowsReservedNames[strings.ToUpper(strings.TrimSpace(base))]; reserved {
-			return false
-		}
-	}
-	return true
-=======
 // extractAbsoluteURIPath 从 http:// 或 https:// 绝对 URI 中提取以 "/" 开头的路径部分。
 // 校验 authority 非空且不含空白、控制字符、反斜杠或 userinfo（@）。
 func extractAbsoluteURIPath(raw string) (string, bool) {
@@ -192,7 +146,6 @@ func collapseDotSegments(path string) string {
 		out += "/"
 	}
 	return out
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 // decodePercentOnce 解码一层百分号转义。非法转义（% 后面不是两位十六进制）

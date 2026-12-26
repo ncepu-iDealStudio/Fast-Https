@@ -141,28 +141,14 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	// 判定用请求路径而不是拼好的文件路径：站点根本身可能落在 .local 这类
 	// 带点目录下，拿文件路径判会把整个站点误杀。
 	if hiddenPathSegment(rr.Req.Path) {
-<<<<<<< HEAD
-		rejectStatic(ev, log, "hidden_path", "static.hidden_path_segment")
-=======
 		logReject(ev, "hidden_path", "hidden_path_segment")
 		log.Status(404)
 		log.Size(50)
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		return -1
 	}
 	// /../ 之类的逃逸路径按未找到处理，不读任何文件
 	cleanPath, inRoot := staticPathInRoot(lisdata.StaticRoot, realPath)
 	if !inRoot {
-<<<<<<< HEAD
-		rejectStatic(ev, log, "path_traversal", "static.root")
-		return -1
-	}
-	// R-01：reject 策略下，请求路径解析后（含符号链接）仍须落在站点根内，
-	// 且末段本身不能是符号链接。
-	if lisdata.SymlinkPolicy == config.SymlinkPolicyReject &&
-		symlinkRejected(lisdata.StaticRoot, realPath) {
-		rejectStatic(ev, log, "symlink_rejected", "location.symlink_policy")
-=======
 		reason, rule := "path_traversal", "static_root"
 		// Windows 上保留设备名、尾点/尾空格规范化后的空段不是“逃逸”，
 		// 用更准确的枚举，避免把 /CON 误报成路径穿越。
@@ -172,7 +158,6 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		logReject(ev, reason, rule)
 		log.Status(404)
 		log.Size(50)
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		return -1
 	}
 	realPath = cleanPath
@@ -274,23 +259,10 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	// 原样返回，避免为几字节的响应付出压缩成本或把已压缩内容再压一遍。
 	// 跳过原因写 debug 级拒绝日志：不改响应，但在排障时能定位是哪条配置。
 	if rngStart == -1 {
-<<<<<<< HEAD
-		encoding = encodingWanted(lisdata.Zip, acceptEncoding(ev))
-		if encoding != "" && !compressible(lisdata, name, file_size) {
-			encoding = ""
-		}
-		if encoding != "" {
-			raw, err := io.ReadAll(file)
-			file.Close()
-			file = nil
-			if err != nil {
-				return -10
-=======
 		if rule := compressibleReason(lisdata, contentType, file_size); rule != "" {
 			if lisdata.Zip != config.ZIP_NONE {
 				logger := logging.RejectDebug("compression_skipped", rule, logging.RemoteIP(ev.Conn))
 				logger.Msg("static response compression skipped by config")
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 			}
 		} else {
 			encoding = compress.Wanted(lisdata.Zip, acceptEncoding(ev))
@@ -313,13 +285,9 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 			}
 		}
 	}
-	// 压缩后 Content-Length 必须是压缩后的字节数：写成原始文件大小会让
-	// 客户端按错误的长度截断或一直等后续字节。
 	payloadLen := file_size
 	if rngStart >= 0 {
 		payloadLen = rngEnd - rngStart + 1
-	} else if !stream {
-		payloadLen = int64(len(payload))
 	}
 	if !stream {
 		// 压缩后正文长度变了，Content-Length 必须改用压缩体长度，
@@ -579,77 +547,6 @@ func staticPathInRoot(root, rooted string) (string, bool) {
 	return full, true
 }
 
-<<<<<<< HEAD
-// rejectStatic 按 404 处理并写一条结构化拒绝日志（R-10）。
-func rejectStatic(ev *core.Event, log *dynlog.DynLogger, reason, rule string) {
-	ip := ""
-	if ev != nil && ev.Conn != nil {
-		ip = ev.Conn.RemoteAddr().String()
-	}
-	logging.Safe().Warn().
-		Str("reject_reason", reason).
-		Str("reason", reason).
-		Str("rule", rule).
-		Str("remote_ip", ip).
-		Msg("static request rejected")
-	log.Status(404)
-	log.Size(50)
-}
-
-// symlinkRejected 报告 path 是否应当按符号链接策略拒绝：
-// 末段本身是符号链接，或解析后逃出了站点根。
-func symlinkRejected(root, path string) bool {
-	info, err := os.Lstat(path)
-	if err != nil {
-		// 路径不存在：交给后续 open 走 404，不需要在这里判
-		return false
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return true
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		// 解析不出来的现有路径一律按拒绝处理：无法证明它在根内
-		return true
-	}
-	rootResolved, err := filepath.EvalSymlinks(filepath.Clean(root))
-	if err != nil {
-		return true
-	}
-	rel, err := filepath.Rel(rootResolved, resolved)
-	if err != nil {
-		return true
-	}
-	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// compressible 判断该文件是否值得压缩：小于 min_length 的文件、
-// 以及扩展名命中跳过列表的已压缩格式都跳过。
-func compressible(cfg *listener.ListenCfg, name string, size int64) bool {
-	if cfg == nil {
-		return true
-	}
-	if cfg.CompressMin > 0 && size < int64(cfg.CompressMin) {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(name))
-	if ext == "" {
-		return true
-	}
-	for _, skip := range cfg.CompressSkip {
-		s := strings.ToLower(strings.TrimSpace(skip))
-		if s == "" {
-			continue
-		}
-		if !strings.HasPrefix(s, ".") {
-			s = "." + s
-		}
-		if ext == s {
-			return false
-		}
-	}
-	return true
-=======
 // normalizeWindowsPath 按 Windows 打开文件时的语义逐段裁剪尾点与尾空格，
 // 并拒绝保留设备名。ok=false 表示该路径命中保留设备名或裁剪后为空。
 func normalizeWindowsPath(full string) (string, bool) {
@@ -687,7 +584,6 @@ func reservedDeviceName(segment string) bool {
 		return true
 	}
 	return false
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 // get this endpoint's content type

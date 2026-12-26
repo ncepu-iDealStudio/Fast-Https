@@ -31,32 +31,6 @@ type ReadKeepAlive struct {
 	res          *response.Response
 	body         []byte
 	p            *Proxy
-<<<<<<< HEAD
-	// reqMethod 是本次请求的方法：HEAD 的响应按协议没有 body。
-	reqMethod string
-	// bodyless 标记 204/304/HEAD 这类"协议上就没有 body"的响应。
-	// 它们读到头就结束，且上游连接仍然可以复用；
-	// 与之相对，"长度未知、读到连接关闭为止"的响应必须关闭连接。
-	bodyless bool
-}
-
-// bodylessResponse 判断响应是否在协议层面就没有 body。
-// 1xx 不在此列：它是中间响应，后面还会跟最终响应，
-// 若当成最终响应会把 200 截断掉。
-func bodylessResponse(firstLine, method string) bool {
-	if strings.EqualFold(method, "HEAD") {
-		return true
-	}
-	parts := strings.Fields(firstLine)
-	if len(parts) < 2 {
-		return false
-	}
-	code, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return false
-	}
-	return code == 204 || code == 304
-=======
 	// emptyBody 表示刚解析的响应在协议上必然没有 body（HEAD / 204 / 304）。
 	// 这类响应不需要等上游关闭，调用方可以复用连接。
 	emptyBody bool
@@ -67,7 +41,6 @@ func bodylessResponse(firstLine, method string) bool {
 	readEOF bool
 	// gotBytes 表示已从上游读到至少 1 字节。
 	gotBytes bool
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 /*
@@ -91,24 +64,6 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	}
 
 	res := response.ResponseInit()
-<<<<<<< HEAD
-	res.HttpResParse(string(tmpData))
-	// R-12：204/304/HEAD 没有 body，读到响应头就结束，
-	// 且不因为"没有 Content-Length"就误判成需要关闭连接。
-	if bodylessResponse(res.FirstLine, rka.reqMethod) {
-		rka.bodyPosition = i + 4
-		rka.body = nil
-		rka.res = res
-		rka.bodyless = true
-		return 0
-	}
-	var contentLength int
-	if res.GetHeader("Content-Length") != "" {
-		// fmt.Println(res.GetHeader("Content-Length"))
-		contentLength, _ = strconv.Atoi(res.GetHeader("Content-Length"))
-		NeedRead := contentLength - (tmpLen - i - 4)
-		rka.bodyPosition = i + 4
-=======
 	if err := res.HttpResParse(string(tmpData)); err != nil && err != response.ResponseOk {
 		return upstreamBadFraming
 	}
@@ -124,7 +79,6 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	// 101 Switching Protocols（如 WebSocket 升级）：握手响应头在 \r\n\r\n 处即完整，
 	// 后续字节属于升级后的隧道帧，不能进 readUntilEOF 等待上游关闭连接。
 	if code == 101 || rka.isUpgradeRequest() {
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		rka.body = tmpData[i+4:]
 		return 0
 	}
@@ -378,40 +332,6 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 		rka.gotBytes = true
 		rka.finalStr = append(rka.finalStr, tmpByte[:lenOnce]...)
 	}
-<<<<<<< HEAD
-	rka.finalStr = append(rka.finalStr, tmpByte[:len_once]...)
-	// fmt.Println(string(ro.finalStr))
-	// TRY_READ_LEN is not enough
-	// if len_once == TRY_READ_LEN {
-	size := rka.tryToParse(rka.finalStr)
-	if size == 0 { // will not need to read
-		return nil
-	} else if size > 0 { // need read data in size
-		if err := rka.ReadBytes(size); err != nil {
-			return err
-		}
-	} else if size == -2 { // need read header
-		// fmt.Println("invalid header")
-		goto readAgain
-	} else if size == -3 {
-		if err := rka.parseChunked(); err != nil {
-			logging.ConsoleLog.Debug().Msgf("proxy: decode chunked body: %v", err)
-			return err
-		}
-		return nil
-	} else if size == -4 {
-		// 既没有 Content-Length 也没有 chunked：body 只能读到连接关闭为止，
-		// 这条上游连接不能放回池里复用。
-		if !rka.bodyless {
-			rka.p.ProxyNeedClose = true
-		}
-		return nil
-	}
-	// }
-
-	return nil
-=======
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 type ReadConnectionClose struct {

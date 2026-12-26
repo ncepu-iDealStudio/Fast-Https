@@ -7,13 +7,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-<<<<<<< HEAD:config/validate.go
-	"io/fs"
-	"net"
-=======
 	"net/netip"
 	"net/url"
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8:config/internal/validate/validate.go
 	"os"
 	"path"
 	"path/filepath"
@@ -134,9 +129,6 @@ func validateConfigAt(configPath string, opts validateOpts) ([]string, error) {
 		return nil, err
 	}
 	if err := validateLimits(root.HTTP.Limit); err != nil {
-		return nil, err
-	}
-	if err := root.TLS.validate(); err != nil {
 		return nil, err
 	}
 
@@ -554,10 +546,6 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 				return fmt.Errorf("%s: location[%d].allow_methods[%d] must be a single method: %q", where, i, j, method)
 			}
 		}
-
-		if err := validateLocationHardening(loc, rootBaseDir, where, i); err != nil {
-			return err
-		}
 	}
 
 	return nil
@@ -631,82 +619,6 @@ func validateListenPort(listen string) error {
 	return nil
 }
 
-// validateLocationHardening 校验边界加固相关的新字段：符号链接策略、
-// XFF 策略、压缩约束。check-at-load 还要真的扫一遍静态根。
-func validateLocationHardening(loc *jsonPath, rootBaseDir, where string, index int) error {
-	switch strings.ToLower(strings.TrimSpace(loc.SymlinkPolicy)) {
-	case "", SymlinkPolicyAllow, SymlinkPolicyReject:
-	case SymlinkPolicyCheckAtLoad:
-		root := absPathIn(rootBaseDir, loc.Root)
-		if err := checkRootNoSymlink(root); err != nil {
-			return fmt.Errorf("%s: location[%d]: %w", where, index, err)
-		}
-	default:
-		return fmt.Errorf("%s: location[%d].symlink_policy is invalid: %s (want allow, reject or check-at-load)",
-			where, index, loc.SymlinkPolicy)
-	}
-
-	if loc.ForwardedFor != nil {
-		if loc.ForwardedFor.MaxHops < 0 {
-			return fmt.Errorf("%s: location[%d].forwarded_for.max_hops must not be negative", where, index)
-		}
-		for j, proxy := range loc.ForwardedFor.TrustedProxies {
-			if !validIPOrCIDR(proxy) {
-				return fmt.Errorf("%s: location[%d].forwarded_for.trusted_proxies[%d] is not an IP or CIDR: %q",
-					where, index, j, proxy)
-			}
-		}
-	}
-
-	if loc.Compress != nil && loc.Compress.MinLength < 0 {
-		return fmt.Errorf("%s: location[%d].compress.min_length must not be negative", where, index)
-	}
-	return nil
-}
-
-// validIPOrCIDR 判断字符串是合法 IP 或 CIDR。
-func validIPOrCIDR(s string) bool {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return false
-	}
-	if strings.Contains(s, "/") {
-		_, _, err := net.ParseCIDR(s)
-		return err == nil
-	}
-	return net.ParseIP(s) != nil
-}
-
-// checkRootNoSymlink 扫描静态根，确认没有符号链接。
-// 根目录不存在时直接放行：首次启动前站点目录可能还没建出来，
-// "不存在" 不是符号链接风险。
-func checkRootNoSymlink(root string) error {
-	if strings.TrimSpace(root) == "" {
-		return nil
-	}
-	info, err := os.Lstat(root)
-	if err != nil {
-		return nil
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("static root %s is a symlink; symlink_policy=check-at-load requires a real directory", root)
-	}
-	if !info.IsDir() {
-		return nil
-	}
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			// 读不了的子目录跳过：权限问题交给运行期 404 处理，
-			// 不能因为一个不可读目录就让整份配置加载失败。
-			return nil
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("static root %s contains symlink %s; set symlink_policy=allow or reject",
-				root, path)
-		}
-		return nil
-	})
-}
 // warnOnly 在「候选树校验」里把证书缺失降级为告警并返回 true；线上校验
 // 或自定义证书路径返回 false，调用方照旧报错。
 //

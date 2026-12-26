@@ -76,24 +76,11 @@ type ListenCfg struct {
 	// AllowMethods 非空时限定该 location 允许的 HTTP 方法，越界返回 405。
 	AllowMethods []string
 
-<<<<<<< HEAD
-	// SymlinkPolicy 是静态根符号链接策略：allow / reject / check-at-load。
-	SymlinkPolicy string
-	// CompressMin 大于 0 时，小于该字节数的静态响应不压缩。
-	CompressMin int
-	// CompressSkip 是跳过压缩的扩展名列表。
-	CompressSkip []string
-	// PreserveHost 为 false 时把 Host 改写成上游地址。
-	PreserveHost bool
-	// ForwardedFor 是 X-Forwarded-For 的追加策略。
-	ForwardedFor config.ForwardedFor
-=======
 	// 全局 proxy 段的构建期快照。请求路径直接读这些字段，
 	// reload 时随整个 Cfg 快照一起替换。
 	ForwardedForMaxHops int
 	TrustedProxies      []netip.Prefix
 	PreserveHost        bool
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 // listenerSnapshot 是请求路径读取的配置快照。
@@ -405,17 +392,9 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ReWrite = paths.Rewrite
 				data.ProxyCache = paths.ProxyCache
 				data.AllowMethods = paths.AllowMethods
-<<<<<<< HEAD
-				data.SymlinkPolicy = paths.SymlinkPolicy
-				data.CompressMin = paths.Compress.MinLength
-				data.CompressSkip = paths.Compress.SkipTypes
-				data.PreserveHost = paths.PreserveHost
-				data.ForwardedFor = paths.ForwardedFor
-=======
 				data.ForwardedForMaxHops = proxy.ForwardedForMaxHops
 				data.TrustedProxies = proxy.TrustedPrefixes
 				data.PreserveHost = proxy.PreserveHost
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 				eachlisten.Cfg = append(eachlisten.Cfg, data)
 				Id = Id + 1
 			}

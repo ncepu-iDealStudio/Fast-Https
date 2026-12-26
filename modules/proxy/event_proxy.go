@@ -259,31 +259,10 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 		head_code = firstLineDec[1]
 	}
 
-<<<<<<< HEAD
-	// R-12：按 HTTP 默认语义判断上游连接能否复用。
-	// HTTP/1.1 默认 keep-alive，只有显式 Connection: close 才关；
-	// HTTP/1.0 默认 close，除非显式声明 keep-alive。
-	// 之前"没有 Connection 头就当成 close"会让几乎所有 HTTP/1.1 上游
-	// 连接在每次响应后被丢弃，连接池形同虚设。
-	connLower := strings.ToLower(temp_res.GetHeader("Connection"))
-	hasConnToken := func(token string) bool {
-		for _, part := range strings.Split(connLower, ",") {
-			if strings.TrimSpace(part) == token {
-				return true
-			}
-		}
-		return false
-	}
-	if hasConnToken("close") {
-		p.ProxyNeedClose = true
-	}
-	if len(firstLineDec) > 0 && strings.EqualFold(firstLineDec[0], "HTTP/1.0") && !hasConnToken("keep-alive") {
-=======
 	// RFC 9112：HTTP/1.1 上游默认持久连接（即使省略 Connection 头），
 	// 仅在显式 Connection: close、HTTP/1.0 未声明 keep-alive、靠 EOF 结束响应，
 	// 或先前读响应时已检测到 trailingBytes 违约时关闭上游连接。
 	if p.respReadEOF || upstreamCloseRequested(firstLineDec, temp_res.GetHeader("Connection")) {
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		p.ProxyNeedClose = true
 	}
 
@@ -327,15 +306,10 @@ func upstreamCloseRequested(firstLine []string, connection string) bool {
 }
 
 func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err error) {
-<<<<<<< HEAD
-	// 每次读取都从"连接可复用"开始；是否关闭由响应头或读取方式决定。
-	p.ProxyNeedClose = false
-=======
 	p.ProxyNeedClose = false
 	p.respEmptyBody = false
 	p.respReadEOF = false
 	p.readGotBytes = false
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	if !ev.RR.Req.IsKeepalive() {
 		if ev.Upgrade == "websocket" {
 			logging.ConsoleLog.Debug().Msg("-----This is Read websocket")
@@ -371,9 +345,8 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 		}
 	} else {
 		rka := ReadKeepAlive{
-			TryNum:    0,
-			p:         p,
-			reqMethod: ev.RR.Req.Method,
+			TryNum: 0,
+			p:      p,
 		}
 		logging.ConsoleLog.Debug().Msg("-----This is ReadKeepAlive")
 		err = rka.proxyKeepAlive()
@@ -700,17 +673,6 @@ func ChangeHead(cfg *listener.ListenCfg, ev *core.Event) {
 		ev.RR.Req.SetHeader(key,
 			ev.GetCommandParsedStr(item.HeaderValue), cfg)
 	}
-<<<<<<< HEAD
-	// R-06：先剥 hop-by-hop 头，再补可信转发头。
-	// WebSocket 必须保留 Upgrade 握手，因此单独标记，不能一刀切删掉。
-	websocket := strings.EqualFold(ev.Upgrade, "websocket")
-	stripHopByHop(ev.RR.Req, websocket)
-	// Expect 已经由本层处理完（body 在进入管线前已读完）：
-	// 再转给上游会让上游回一条 100 Continue，而代理按响应解析时
-	// 会把这条中间响应当成最终响应，导致后续 200 被丢弃或连接挂住。
-	ev.RR.Req.DelHeader("Expect")
-	applyForwardedHeaders(cfg, ev)
-=======
 }
 
 // upstreamHost 从 proxy_pass 地址取 host:port，用于 preserve_host=false。
@@ -727,5 +689,4 @@ func upstreamHost(addr string) string {
 		addr = addr[i+1:]
 	}
 	return addr
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }

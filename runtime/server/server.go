@@ -39,17 +39,11 @@ type Server struct {
 	mu       sync.Mutex
 	stopping bool
 	stopOnce sync.Once
-<<<<<<< HEAD
-	// reloadMu 串行化整次 reload。配置快照本身是原子替换的，
-	// 但「读文件 → 校验 → 重建监听器 → 发布快照」这一整段必须互斥，
-	// 否则两个并发 reload 会交叉重建监听器，留下半旧半新的监听表。
-=======
 	sigStop  func()
 
 	// reloadMu 串行化整条 reload 流水线（配置加载 → 钩子对齐 → 监听器
 	// 增删改 → 指标发布）。并发信号或命令后到的等待前一次完成，避免两次
 	// reload 同时改写 GLisinfos / s.Listens 造成乱序或半截状态。
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	reloadMu sync.Mutex
 }
 
@@ -307,19 +301,12 @@ var reloadConfig = config.Reload
 
 // Reload reloads the server configuration.
 // An invalid file, including a missing certificate, leaves the current listeners open.
-<<<<<<< HEAD
-// Concurrent calls are serialized: the whole read-validate-rebuild-publish
-// sequence must not interleave, or two reloads can leave a half-old listen table.
-=======
 // Concurrent callers are serialized: the later one waits for the earlier to finish,
 // so listener table writes never interleave.
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 func (s *Server) Reload() {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 
-<<<<<<< HEAD
-=======
 	// 停止已开始（或已完成）时不再重建监听器：否则 reload 会在退出前
 	// 把刚被 drain 的端口重新拉起来。gracefulStop 与本函数同一把锁，
 	// 这里读到 true 只可能来自一次已经结束的停止。
@@ -331,7 +318,6 @@ func (s *Server) Reload() {
 		return
 	}
 
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	metrics.MarkReloading()
 	defer metrics.MarkRunning()
 

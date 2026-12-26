@@ -91,14 +91,9 @@ func DefaultPayloadTooLarge() *Response {
 }
 
 // DefaultRequestHeaderFieldsTooLarge 是 431：请求头超过 max_header_size。
-<<<<<<< HEAD
-// 与 400 区分开，客户端才能看出是「头太长、改配置或精简 Cookie」，
-// 而不是「请求语法写错了」。
-=======
 //
 // 与 400 区分开：客户端据此知道该精简 Cookie / 头字段，而不是怀疑
 // 请求语法写错了（RFC 7231 §6.5.11）。
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 func DefaultRequestHeaderFieldsTooLarge() *Response {
 	res := ResponseInit()
 	res.SetFirstLine(431, "REQUESTHEADERFIELDSTOOLARGE")
@@ -107,9 +102,6 @@ func DefaultRequestHeaderFieldsTooLarge() *Response {
 
 	res.SetHeader("Content-Type", "text/html")
 	body := []byte(DefaultResponseBody("431 Request Header Fields Too Large",
-<<<<<<< HEAD
-		"The request header fields exceed the size limit configured by the server."))
-=======
 		"The request header section exceeds the size limit configured by the server."))
 	res.SetHeader("Content-Length", strconv.Itoa(len(body)))
 	res.SetBody(body)
@@ -129,7 +121,6 @@ func DefaultExpectationFailed() *Response {
 	res.SetHeader("Content-Type", "text/html")
 	body := []byte(DefaultResponseBody("417 Expectation Failed",
 		"The expectation given in the Expect header cannot be met by this server."))
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	res.SetHeader("Content-Length", strconv.Itoa(len(body)))
 	res.SetBody(body)
 	return res

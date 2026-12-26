@@ -18,12 +18,7 @@ import (
 type certSet struct {
 	mu    sync.RWMutex
 	certs []tls.Certificate
-<<<<<<< HEAD
-	// defaultCert 是 tls.default_certificate 配置的兜底证书：
-	// 未知 SNI 时优先用它完成握手。
-=======
 	// defaultCert 是 tls.default_certificate 指定的兜底证书，未配置为 nil。
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 	defaultCert *tls.Certificate
 }
 
@@ -51,11 +46,6 @@ func (c *certSet) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if hello != nil {
 		name = hello.ServerName
 	}
-<<<<<<< HEAD
-	for i := range c.certs {
-		if name == "" || !certMatches(c.certs[i], name) {
-			continue
-=======
 	if name != "" {
 		// 同一域名可能部署多张证书（典型是 RSA + ECDSA）。全部收集后按
 		// 客户端能力挑一张，而不是永远用列表里第一张。
@@ -68,29 +58,7 @@ func (c *certSet) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if len(matches) > 0 {
 			chosen := *chooseCert(hello, matches)
 			return &chosen, nil
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		}
-		// R-04：同名多证书（RSA + ECDSA）按客户端能力选择。
-		// hello.SupportsCertificate 会校验证书与客户端通告的签名算法/曲线，
-		// 不支持就继续找下一张同域名证书。
-		// SignatureSchemes 为空说明不是真实握手（测试里手工构造的
-		// ClientHelloInfo 没有这项），此时没有可匹配的客户端能力信息，
-		// 直接采用第一张同域名证书。
-		if hello != nil && len(hello.SignatureSchemes) > 0 {
-			if err := hello.SupportsCertificate(&c.certs[i]); err != nil {
-				continue
-			}
-		}
-		chosen := c.certs[i]
-		return &chosen, nil
-	}
-	// R-03：未知 SNI 的兜底顺序是「显式默认证书 → 第一张证书」。
-	if c.defaultCert != nil {
-		chosen := *c.defaultCert
-		return &chosen, nil
-	}
-	if name != "" {
-		logUnknownSNI(name)
 	}
 	// 未知 SNI（含空 SNI）优先用显式兜底证书，保持握手指向运维指定的证书。
 	if c.defaultCert != nil {
@@ -102,17 +70,6 @@ func (c *certSet) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return &chosen, nil
 }
 
-<<<<<<< HEAD
-// logUnknownSNI 记一条可检索的回落日志（R-03 / R-10）。
-// 未配置 tls.default_certificate 时才会走到这里。
-func logUnknownSNI(name string) {
-	logging.Safe().Info().
-		Str("reject_reason", "unknown_sni").
-		Str("reason", "unknown_sni").
-		Str("rule", "tls.default_certificate").
-		Str("sni", name).
-		Msg("no certificate matched SNI, falling back to the first certificate")
-=======
 // logUnknownSNI 记录一次未知 SNI 回落。控制台保留原有告警（镜像到
 // error.log），同时写安全日志，让 --kind safe 也能按 reject_reason 查到。
 func logUnknownSNI(sni string, hello *tls.ClientHelloInfo) {
@@ -148,7 +105,6 @@ func chooseCert(hello *tls.ClientHelloInfo, matches []*tls.Certificate) *tls.Cer
 		}
 	}
 	return matches[0]
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 }
 
 func (c *certSet) replace(cfgs []ListenCfg) error {
@@ -164,21 +120,6 @@ func (c *certSet) replace(cfgs []ListenCfg) error {
 	return nil
 }
 
-<<<<<<< HEAD
-// loadDefaultCertificate 读取 tls.default_certificate。
-// 校验阶段已保证证书与私钥成对出现；读失败只告警并保持"回落第一张"。
-func loadDefaultCertificate() *tls.Certificate {
-	cfg := config.Current()
-	if cfg == nil || cfg.TLS == nil {
-		return nil
-	}
-	if cfg.TLS.DefaultCertificate == "" || cfg.TLS.DefaultCertificateKey == "" {
-		return nil
-	}
-	cert, err := tls.LoadX509KeyPair(cfg.TLS.DefaultCertificate, cfg.TLS.DefaultCertificateKey)
-	if err != nil {
-		logging.ConsoleLog.Warn().Msgf("tls.default_certificate ignored: %v", err)
-=======
 // loadDefaultCertificate 读取 tls.default_certificate。未配置返回 nil；
 // 读取失败只告警——握手仍要能回落到第一张证书，不能因为兜底证书坏了
 // 就让所有 TLS 端口起不来。配置校验阶段已经检查过文件存在。
@@ -192,7 +133,6 @@ func loadDefaultCertificate() *tls.Certificate {
 		logging.ConsoleLog.Warn().Err(err).
 			Str("certificate", cfg.DefaultCertificate.Certificate).
 			Msg("load tls.default_certificate failed, falling back to the first certificate")
->>>>>>> e8c3120f2436b4b732476f473d7bfc62f7c87cf8
 		return nil
 	}
 	return &cert
