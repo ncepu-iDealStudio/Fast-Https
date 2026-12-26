@@ -1,6 +1,12 @@
 # Fast-Https 竞品调研与技术演进报告
 
-- **文档状态**：定稿（第 16 章待集成阶段回填）
+**作者**：马曦晨　　**文档版本**：2.0　　**更新日期**：2026-12-26
+
+**第二阶段 Git 基线**：develop / 9d5778b222fb7397ecfc79a42e8cd5bc18b0be2b　　**当前评审**：[草稿 PR #21](https://github.com/ncepu-iDealStudio/Fast-Https/pull/21)
+
+**阅读口径**：2026-12-24 母版章节保留当时审计、选型及测试记录，按历史证据阅读，不代表当前仍有该缺陷。第二阶段结果和验收边界见第 16.6–16.7 节。
+
+- **文档状态**：第一阶段原稿；第 16 章当次成果已回填（后续证据见 16.6–16.7）
 - **调研负责人**：马曦晨（竞品调研与安全演进）
 - **调研日期**：2026-12-24
 - **仓库基线**：`origin/develop`（`a0183b9`），当前分支 `feat/maxichen-waf-security-hardening`，产品版本 `1.7.1`，Go 工具链 `go 1.27.0` / `toolchain go1.27.1`
@@ -19,7 +25,7 @@ Fast-Https 是一款基于 Go 编写的轻量级单二进制 Web 服务器与反
    - `modules/appfirewall` 接入 `guardianwaf v0.6.0` 存在多处结构性缺陷：上游 `Engine.Check` 不读取 `cfg.Mode` 导致 `waf.mode: monitor` 实际仍会阻断（且单测 `TestWAFMonitorDoesNotBlock` 断言写反固化了该缺陷）；上游 `v0.6.0` 实际内置并默认启用 11 个检测器，而 `mapping.go` 仅识别前 6 个，其余 5 个处于不可配置且未入文档的隐式启用状态；以空 `guardianwaf.Config{}` 初始化会默认打开上游 IPACL（含 AutoBan 1h）、RateLimit（1000 次/分 burst 50）、Sanitizer 与 Response 层，与 `modules/safe` 重复且对用户不可见；location 级策略存在事后过滤串扰；热重载存在关闭旧引擎与在途请求的并发竞态风险。
    - `modules/safe` 存在连接级黑名单/限流在 HTTP/1.1 keep-alive 与 HTTP/2 后续请求上不复检（S-12b）、location 计数限流容量满时静默放行（S-12a）、令牌桶每次 `allow` 全量扫描 map、以及安全层未接入 `proxy.trusted_proxies` 真实客户端 IP 等问题。
    - `runtime/request` 与 `runtime/events` 仍存在多行 `Transfer-Encoding` 合并、前导 CRLF 偏移同步、无 `Content-Length` 非安全方法 pipelining 走私等 HTTP 协议安全遗留项（对照 RFC 9112）。
-3. **技术选型与演进策略**：短期应**保留 GuardianWAF v0.6.0**（零传递依赖、分词评分优于手写正则，且已通过 `modules/appfirewall` 隔离），通过显式关闭上游重复层、实现 per-policy 策略隔离、在应用层接管 `monitor` 模式、暴露阈值/灵敏度/排除规则与 WAF 统计指标来消除缺陷；中期补齐真实 IP 贯穿、CIDR/Radix 黑名单、代理拨号超时与多上游故障转移（按需），并保留以 **Coraza WAF + OWASP CRS v4** 作为长期备选替换引擎的逃生舱。
+3. **技术选型与演进策略**：初审时建议**保留 GuardianWAF 集成**（实现阶段升至 v0.7.0）（零传递依赖、分词评分优于手写正则，且已通过 `modules/appfirewall` 隔离），通过显式关闭上游重复层、实现 per-policy 策略隔离、在应用层接管 `monitor` 模式、暴露阈值/灵敏度/排除规则与 WAF 统计指标来消除缺陷；中期补齐真实 IP 贯穿、CIDR/Radix 黑名单、代理拨号超时与多上游故障转移（按需），并保留以 **Coraza WAF + OWASP CRS v4** 作为长期备选替换引擎的逃生舱。
 
 ---
 
@@ -84,49 +90,20 @@ Fast-Https 已在前期完成核心架构收敛（`infra` / `config` / `core` / 
 
 依据 `runtime/events/events.go`、`runtime/events/events_h2.go` 与 `cmd/internal/servicecmd/handlers.go`，当前完整请求处理链路如下：
 
-```mermaid
-flowchart TD
-    A["TCP / TLS Accept (runtime/server)"] --> B{"协议分支 (ALPN / ListenCfg)"}
-
-    B -->|"HTTP/1.1 或 TCP"| C1["HandleEvent (events.go)"]
-    C1 --> D1["ConnFilter: safe.Bucket -> safe.IsInBlacklist (仅建连检查一次)"]
-    D1 -->|"拒绝 (429/403)"| X1["写拒绝响应并关闭连接"]
-    D1 -->|"放行"| E1["ListenFilter (TCP代理 / WebSocket升级劫持)"]
-    E1 -->|"已劫持"| X2["双向字节转发 (不进入HTTP管线)"]
-    E1 -->|"普通HTTP"| F1["parseRequest: 自研零拷贝头解析 / Chunked解码 / Body缓冲"]
-    F1 -->|"畸形/431/413/超时"| X3["关闭连接"]
-    F1 -->|"解析成功"| G["统一入口: EventHandler (events.go)"]
-
-    B -->|"HTTP/2 (listen 含 h2)"| C2["H2HandleEvent (events_h2.go)"]
-    C2 --> D2["ConnFilter: safe.Bucket -> safe.IsInBlacklist (仅建连检查一次)"]
-    D2 -->|"拒绝"| X4["关闭连接 (不写H1响应)"]
-    D2 -->|"放行"| E2["golang.org/x/net/http2 分帧 / HPACK / 流管理"]
-    E2 --> F2["ServeHTTP -> fillRequest: 头/体上限校验与适配 core.Event"]
-    F2 -->|"400/431/413/408"| X5["返回对应状态码"]
-    F2 -->|"适配成功"| G
-
-    G --> H1["HandleEarlyRequest (ACME http-01 挑战应答)"]
-    H1 -->|"已应答"| X6["返回挑战内容"]
-    H1 -->|"未命中"| H2["HostCheckRejects (off / warn / enforce->421)"]
-    H2 -->|"enforce拒绝"| X7["421 Misdirected Request"]
-    H2 -->|"通过"| H3["RequestFilter: 虚拟主机与 location 正则匹配"]
-    H3 -->|"未命中"| X8["404 Not Found"]
-    H3 -->|"命中"| H4["RejectLocation: safe.CountLimitFor (location级计数限流)"]
-    H4 -->|"超限"| X9["429 Too Many Requests"]
-    H4 -->|"通过"| H5["MethodAllowed (路由允许方法检查)"]
-    H5 -->|"不允许"| X10["405 Method Not Allowed"]
-    H5 -->|"通过"| H6["RejectAuth: Basic 认证"]
-    H6 -->|"失败"| X11["401 Unauthorized"]
-    H6 -->|"通过"| H7["RejectWAF: appfirewall.Allowed (GuardianWAF 检测)"]
-    H7 -->|"阻断"| X12["403 Forbidden + SafeLog"]
-    H7 -->|"放行"| H8["core.Handler 分发: local / proxy / rewrite / devmod"]
-    H8 --> H9["写出响应 (H1 keep-alive 回到 ListenFilter / H2 流结束)"]
+```diagram
+第二阶段 HTTP 主路径（不含提前应答）
+客户端 TCP / TLS
+H1 自研解析 / H2 协议库
+头体预算与请求适配
+Host / Location / 访问控制与认证
+WAF 决策与脱敏统计
+静态 / 代理 / 重写
 ```
 
 从链路图可以直观看出两个关键结构事实：
 
 1. **HTTP/1.1 与 HTTP/2 在 `EventHandler` 处完全汇合**：`H2HandleEvent` 通过 `fillRequest` 将 `*http.Request` 转为相同的 `core.Event`，从而复用了 ACME、Host 校验、路由、location 限流、方法检查、Basic 认证、WAF 与业务 Handler。
-2. **`ConnFilter` 仅在建连时执行一次**：在 `events.go:35` 与 `events_h2.go:63` 之后，HTTP/1.1 的 keep-alive 循环（`events.go:40-62`）与 HTTP/2 的多路复用流（`events_h2.go:124`）均不再调用 `ConnFilter`，这直接构成了后续安全分析中的 S-12b 缺陷。
+2. **连接检查与复用复查是两层**：早期基线只在建连时检查，PR #18 已让 keep-alive 和 H2 后续请求/流复查；图为当前主路径，不含 ACME、非 HTTP 转发或早期拒绝分支。
 
 ---
 
@@ -236,7 +213,7 @@ Caddy 自身核心不含 WAF，但通过官方社区广泛采用的 **`coraza-ca
 
 1. **检测器数量认知与映射错位（11 vs 6）**：
    - `go.mod:13` 依赖 `github.com/guardianwaf/guardianwaf v0.6.0`（发布于 2026-09-12）。
-   - 上游 `v0.6.0` 源码 `internal/layers/detection` 下实际包含 **11 个检测器**：`sqli`、`xss`、`lfi`、`cmdi`、`xxe`、`ssrf`、`ssti`、`nosqli`、`smuggling`、`openredirect`、`graphql`，且上游 `defaults.go` 默认全部启用。
+   - 上游 `v0.6.0` 源码 `internal/layers/detection` 下在初审时记录为 **11 个检测器**：`sqli`、`xss`、`lfi`、`cmdi`、`xxe`、`ssrf`、`ssti`、`nosqli`、`smuggling`、`openredirect`、`graphql`，且上游 `defaults.go` 默认全部启用。
    - 然而，Fast-Https 的 `modules/appfirewall/mapping.go:11` 仅定义了 `wafDetectorNames = []string{"sqli", "xss", "lfi", "cmdi", "xxe", "ssrf"}` 共 6 个，`docs/feature/15-appfirewall.md:32` 也误记其余 5 个不在 `v0.6.0` 中。这导致 `ssti`、`nosqli`、`smuggling`、`openredirect`、`graphql` 处于**上游默认启用、但用户无法在 Fast-Https 中配置开关、也未写入文档**的失控状态。
 2. **`waf.mode: monitor` 实际仍会阻断请求（高危功能缺陷）**：
    - 上游库模式 `Engine.Check` 并不读取 `cfg.Mode`，只要总分达到 block 阈值，`result.Blocked` 仍为 `true`。
@@ -453,8 +430,8 @@ Caddy 自身核心不含 WAF，但通过官方社区广泛采用的 **`coraza-ca
 
 - **版本核实结论**：Go 模块代理可见 `v0.6.0`（2026-09-12）、`v0.7.0`（2026-11-08），以及异常的 `v1.0.0`（2026-04-05，go 1.23，上游已无该 tag，严禁引用）。
 - **版本策略**：
-  1. **本轮（v1.7.x 安全加固）**：继续钉死 `v0.6.0`，通过应用层封装补齐所有缺陷与 11 检测器配置，避免在修复期叠加未知上游变更风险。
-  2. **下一阶段评估 `v0.7.0`**：升级前需独立审查 `v0.6.0..v0.7.0` diff（重点核查 `Engine.Check` 模式语义、新增默认层、内存与延迟基准及 11 类攻击回归集）。
+  1. **初审提案（已被发布结果替代）**：计划钉在 `v0.6.0`，通过应用层封装补齐所有缺陷与 11 检测器配置，避免在修复期叠加未知上游变更风险。
+  2. **原升级前评估项（已升级，后续仍适用）**：升级前需独立审查 `v0.6.0..v0.7.0` diff（重点核查 `Engine.Check` 模式语义、新增默认层、内存与延迟基准及 11 类攻击回归集）。
   3. **供应链底线**：保持 `tests/arch` 依赖守卫（禁止 `core`/`runtime` import `guardianwaf`）；如上游出现停维或安全事件，基于 `modules/appfirewall` 单一入口切换至 **Coraza WAF v3**。
 
 ---
@@ -502,25 +479,23 @@ $$\text{综合分} = \text{安全收益} \times 0.30 + \text{用户价值} \time
 
 ## 15. 演进路线图
 
-```mermaid
-flowchart LR
-    P1["Phase 1: 安全止血与 WAF 可用化 (P0 / 本轮)<br/>- 修复 WAF monitor/重复层/串扰/竞态<br/>- 开放11检测器、阈值、灵敏度、排除与统计<br/>- 修复 S-01/S-06/S-08/S-09/S-12 协议与限流缺陷<br/>- CLI 与桌面端 WAF 入口同步"]
-    P2["Phase 2: 纵深防护与生产加固 (P1 / v1.8)<br/>- trusted_proxies 真实 IP 贯穿 safe/WAF<br/>- 黑名单支持 CIDR + Radix 树<br/>- 代理拨号超时与阶段超时配置<br/>- 收口缓存/锁/文件权限/桌面端 CA 遗留项"]
-    P3["Phase 3: 轻量网关能力补齐 (P2 / v1.9-v2.0)<br/>- 多上游故障转移与被动健康检查 (R8)<br/>- 代理缓存 singleflight 与 purge 接口<br/>- 按需评估 GuardianWAF v0.7.0 升级<br/>- 主流 DNS 服务商 ACME dns-01 评估"]
-    P4["Phase 4: 生态演进与长期备选 (P3 / 长期)<br/>- 评估 HTTP/3 (QUIC) 轻量接入<br/>- 可选 PoW 人机挑战评估<br/>- 保持 Coraza WAF + CRS v4 逃生舱<br/>- 对接外部 AI Agent 受控安全插件"]
-
-    P1 --> P2 --> P3 --> P4
+```diagram
+路线图：按可复核证据放行
+阶段一已合并：依赖和基础门禁
+阶段二草稿：日志 / 离线摘要 / 回归
+下一门：修复跨模块失败、Windows 实机
+后续选择：策略预评估、候选引擎有条件对照
 ```
 
 ---
 
-## 16. 本轮实际落地成果
+## 16. 工程落地与验证
 
 基于上述竞品调研与源码级安全审计结论，本轮在独立开发分支 `feat/maxichen-waf-security-hardening`（基线 `origin/develop` `a0183b9`）完成了从依赖演进、WAF 核心引擎重构、限流与黑名单加固、HTTP 协议请求安全修复到 CLI/桌面端全链路同步的工程交付：
 
 ### 16.1 GuardianWAF 稳定版升级（工作包 G）
-- 经核查上游 `GuardianWAF/GuardianWAF` 发布记录与源码，`v0.7.0`（2026-11-08 发布，零外部依赖、MIT 许可、Go 1.26.10 兼容）修复了 `v0.6.0` 中 `Engine.Check` 忽略 `monitor`/`disabled` 模式、`cfg.RateLimit.Enabled == false` 仍启用隐式限流以及 408 个提交中的多项安全控制与凭证脱敏缺陷，并将检测器扩展至 **13 类**（新增 `crlf`、`ldapi` 并正式开放 `ssti`、`nosqli`、`smuggling`、`openredirect`、`graphql`）。
-- 已独立完成 `go.mod` / `go.sum` 升级（`v0.6.0` → `v0.7.0`）并通过全量竞态与端到端回归验证。
+- 经核查上游 `GuardianWAF/GuardianWAF` 发布记录与源码，`v0.7.0`（2026-11-08 发布，零外部依赖、MIT 许可、Go 1.26.10 兼容）修复了 `v0.6.0` 中 `Engine.Check` 忽略 `monitor`/`disabled` 模式、`cfg.RateLimit.Enabled == false` 仍启用隐式限流并调整多项安全控制和脱敏行为，并将检测器扩展至 **13 类**（新增 `crlf`、`ldapi` 并正式开放 `ssti`、`nosqli`、`smuggling`、`openredirect`、`graphql`）。
+- 已独立完成 `go.mod` / `go.sum` 升级（`v0.6.0` → `v0.7.0`）并关联已有竞态、端到端回归。此段为历史记录；第二阶段未通过全量测试，见配套 WAF 报告。
 
 ### 16.2 WAF 引擎重构、策略治理与可观测性（工作包 A、B、C、D）
 - **配置模型与校验**（`config/internal/model/waf.go`、`types.go`、`config/internal/validate/validate.go`、`config/internal/wafconf/write.go`）：新增 `block_threshold`、`log_threshold`、`detectors`、`multipliers`、`exclusions` 完整配置与校验，禁止根路径 `/` 一次性排除全部检测器，校验 `log_threshold < block_threshold` 及 location `appfirewall` 规则名合法性。
@@ -536,7 +511,7 @@ flowchart LR
 ### 16.4 CLI、桌面端与文档全链路同步
 - 新增 `fast-https config waf` / `config waf show`（支持 `--dry-run`、`--yes`、`--json`）；桌面端 `configops` 与中英双语 i18n（829 键对齐）同步暴露 `waf.block_threshold`、`waf.log_threshold`、`waf.detectors`；更新 `docs/usage.md`、`docs/feature/15-appfirewall.md`、`docs/feature/13-safe.md` 并重新生成 `fast-https.1` 与 `docs/usage.html`。
 
-### 16.5 实测性能结果（13th Gen Intel Core i7-13650HX, 23Gi RAM, Go 1.27.5）
+### 16.5 第一阶段性能结果（13th Gen Intel Core i7-13650HX, 23Gi RAM, Go 1.27.5）
 - **微基准（`BenchmarkWAF*`）**：WAF 关闭 `1.76 ns/op`、`0 B/op`、`0 allocs/op`；WAF 开启 6 类检测器 `18.5 µs/op`、`16.5 KB/op`、`96 allocs/op`。
 - **端到端 HTTP 并发（16 并发 × 600 请求 = 9,600 请求，0 错误）**：
   - WAF 关闭：`81,299.8 QPS`，平均延迟 `171.2 µs`，P95 `552.3 µs`，P99 `1.14 ms`
@@ -546,6 +521,58 @@ flowchart LR
 详细设计与逐项验收证据见配套文档 [Fast-Https-WAF安全防护体系设计与建设报告.md](./Fast-Https-WAF安全防护体系设计与建设报告.md) 与 [WAF_TASK_MATRIX.md](./WAF_TASK_MATRIX.md)。
 
 ---
+
+### 16.6 第二阶段：哪些能力值得做
+
+**决策：保留 GuardianWAF，先把单机运维证据做成离线健康摘要；暂不启用自动调参，也不引入云服务依赖。** 历史章节保留 2026-12-24 的调研、取舍和测试；当前状态以本节为准。比较基于 2026-12-26 可见的官方资料，不用未同机测量的数据排名 CPU、RSS、吞吐或误报率。“未核实”不表示产品不支持。
+
+**Web Server 与反向代理。** 成本以部署组件与集成复杂度衡量，不是跑分。代理访问控制也不等于应用 WAF。
+
+| 产品及官方证据 | 定位与扩展 | 安全、排障与部署差异 | Fast-Https 取舍 |
+| --- | --- | --- | --- |
+| [NGINX](https://nginx.org/en/docs/) / [NGINX Plus](https://docs.nginx.com/nginx/) · [公告](https://nginx.org/en/security_advisories.html) | C 系 Web/反代，多 worker、模块；Plus 是商业版本 | ACL、限速、访问日志；WAF 另行集成；Plus 参考仪表盘和健康检查 | 借鉴代理头与文档样例；不引入 C 模块 ABI |
+| [Caddy](https://caddyserver.com/docs/) · [公告](https://github.com/caddyserver/caddy/security/advisories) | Go、自动 HTTPS、Caddyfile/JSON Admin API、插件 | 配置易上手、结构化日志；第三方 WAF 需单独集成 | 参考 API 验证和代理信任；保留 JSONC 和桌面入口 |
+| [Apache HTTP Server 2.4](https://httpd.apache.org/docs/2.4/) · [公告](https://httpd.apache.org/security/vulnerabilities_24.html) | C 系模块化 Web；MPM、虚拟主机、Rewrite/Proxy | 站点授权和灵活日志；配置/模块组合多 | 比较重写前后授权；不做 .htaccess 兼容 |
+| [OpenResty](https://openresty.org/en/) · [发行](https://openresty.org/en/download.html) | NGINX + LuaJIT，脚本式动态治理 | 可脚本扩展策略，排障和误报取决于实现；随发行核捆绑组件 | 保留 Go 钩子；不增加热路径 Lua 运行时 |
+| [HAProxy](https://www.haproxy.com/documentation/haproxy-configuration-manual/latest/) · [分支维护状态](https://www.haproxy.org/bugs/) | 负载均衡，ACL、stick table、健康检查；参考手册含 Enterprise | 需明确配置资源预算、作用域和版本差异 | 学习有界限流与健康检查；不做通用表达式引擎 |
+| [Traefik Proxy](https://doc.traefik.io/traefik/) · [公告](https://github.com/traefik/traefik/security/advisories) | Go 云原生入口，providers、routers、middleware | 服务发现与标签降低云侧配置成本；云原生非单机必需 | 借鉴中间件顺序与身份头治理；不做 Kubernetes 控制面 |
+| [Envoy](https://www.envoyproxy.io/docs/envoy/latest/) · [公告](https://github.com/envoyproxy/envoy/security/advisories) | C++ L4/L7，过滤器、监听器、集群、xDS | 指标和过滤器扩展；跨服务控制面增加部署面；所链接文档为预发行 | 借鉴失效策略、资源预算；不做 xDS 网格 |
+| [LiteSpeed](https://docs.litespeedtech.com/lsws/) / [OpenLiteSpeed](https://docs.openlitespeed.org/) | 主机托管、管理界面和缓存生态；不将商用能力外推为开源功能 | 控制台便于站点管理；PHP/LSCache 场景与本轮不同 | 借鉴桌面诊断；不复制 PHP 托管栈 |
+
+**WAF。** 规则库、嵌入式引擎、独立网关和托管平台部署层不同。配置可调不代表误报率低。
+
+| 产品及官方证据 | 架构、部署与扩展 | 处置、可观测性与更新 | Fast-Https 取舍 |
+| --- | --- | --- | --- |
+| [雷池 SafeLine](https://github.com/chaitin/SafeLine) | 独立自托管 WAF/反代，与 Go 内嵌形态不同 | 站点与事件界面；以目标发行版本为准，不推断闭源算法 | 借鉴短路径运维；不做多容器或页面混淆 |
+| [GuardianWAF](https://github.com/guardianwaf/guardianwaf/releases/tag/v0.7.0) · [公告](https://github.com/guardianwaf/guardianwaf/security/advisories) | Go 可嵌入/独立，Fast-Https 固定集成 v0.7.0 | 13 检测器；模式、隔离、日志限频由项目适配；公告空不代表无缺陷 | 保留；先做可观测与真实测试，不按规则数换引擎 |
+| [Coraza](https://coraza.io/docs/) · [公告](https://github.com/corazawaf/coraza/security/advisories) | Go + SecLang，可配 CRS，需适配正文及连接器 | 事务、规则、排除与审计；配置成本和运行开销未同机测量 | 保留候选；分别锁定引擎和规则版本 |
+| [ModSecurity](https://github.com/owasp-modsecurity/ModSecurity) + [OWASP CRS](https://coreruleset.org/docs/) | 原生引擎、连接器及可独立更新的规则库 | 评分、事务、调优；[引擎](https://github.com/owasp-modsecurity/ModSecurity/security/advisories)与[规则](https://github.com/coreruleset/coreruleset/security/advisories)分别修补 | 借鉴误报治理；不增加必需的 C/C++ 依赖 |
+| [NAXSI](https://github.com/wargio/naxsi) | NGINX 模块，按检测和白名单规则配置 | 安装随 NGINX 生命周期；核目标分支及模块匹配 | 借鉴最小排除；不移植模块 |
+| [BunkerWeb](https://docs.bunkerweb.io/latest/) · [公告](https://github.com/bunkerity/bunkerweb/security/advisories) | 安全代理，可按部署模式配置插件和管理组件 | 策略和日志按实际部署；对外报告另审隐私 | 借鉴检查提示；不引入共享遥测 |
+| [Cloudflare WAF](https://developers.cloudflare.com/waf/) · [Analytics](https://developers.cloudflare.com/waf/analytics/) | 云边缘、托管或自定义规则、套餐差异 | 事件与分析看板；边缘过滤不代表单机能力 | 借鉴事件解释；不承诺全球边缘或多点 DDoS 能力 |
+| [AWS WAF](https://docs.aws.amazon.com/waf/latest/developerguide/what-is-aws-waf.html) · [调优](https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-testing.html) | 与云服务关联，Web ACL 和托管/自定义规则 | 观察、日志与采样用于调优；容量及费用取决于云部署 | 借鉴先观察再执行；不需要云凭据或控制面 |
+| [F5 Distributed Cloud WAAP](https://docs.f5.com/distributed-cloud/workspaces/web-app-and-api-protection/) | 商业 Web/API 安全平台；不与 NGINX Plus 或 BIG-IP SKU 混用 | 按官方服务文档核实监控、策略和部署 | 借鉴诊断报告；不推断内部检测方法 |
+
+共同问题不是缺少看板，而是如何把判断做成可复核的证据。Cloudflare 的分析和 AWS 的调优依赖对应服务；Coraza/CRS 支持本地，但须同时锁定引擎、规则和连接器。Fast-Https 的可证差异是组合方式：同一 Go 进程内暴露 WAF 快照、提供脱敏审计，配已有 CLI/桌面入口；离线开发工具只抽取固定字段。不声称只有 Fast-Https 能离线诊断。
+
+| 候选 | 用户价值 | 成本和隐私 | 决定 |
+| --- | --- | --- | --- |
+| 本地安全健康摘要 | 高：用一份快照区分关闭、观察、执行和未知 | 低：Go 标准库，不采请求 | **已交付开发工具**，不新增正式 CLI 或桌面控制项 |
+| 可解释性 | 高：区分命中、观察和真正阻断 | 已有得分、检测器、blocked，须防隐私扩散 | **部分支持**；只完善日志与状态，不在 403 暴露规则 |
+| 配置影响预评估 | 高：降低切换误报 | 中高：需锁定版本和合成语料 | 计划；不默认存生产样本 |
+| 内置安全自检 | 中：减少排障 | 中：需要清晰责任与安全运行边界 | 延后；只考虑良性本地不变量，不对外扫描 |
+| 轻量资源保护 | 高：预算清晰 | 高：须按协议和组件分别控制 | 计划；不允许静默降级 |
+| 策略治理 | 中高：可审计和回退 | 高：三端一致、权限与事务 | 计划；不由离线摘要替代 |
+
+### 16.7 技术演进与 GuardianWAF 决策
+
+- **已核**：产品常量 V1.7.1；GuardianWAF v0.7.0 最新公开 Release 发布于 2026-11-08。公告页未列公告，Issues 接口查询只见 #6 仪表盘求助，不视作漏洞为零或维护承诺。实际 monitor 由 Fast-Https 的 Allowed 保证，不能以纯上游 Check 推断。
+- **落地**：37312d1 修日志路径，0f2f113 提供健康摘要研发工具，f4521e4 增良性语料，d33805d 收紧 Go/x/net 依赖。主程序和桌面入口无新配置。
+- **下一评审门**：先与静态、代理、CLI 和 server 的负责人确认全量测试失败，补生产型语料与 Windows 实机；只有覆盖、误报、资源或上游维护触发门槛，才做 Coraza + 固定 CRS 版本的同机验证。保持单二进制；不把历史跑分写成本轮或竞品数据。
+
+
+```heatchart
+```
 
 ## 17. 参考文献和证据索引
 
@@ -559,7 +586,7 @@ flowchart LR
 6. **Coraza Caddy 插件仓库**（`corazawaf/coraza-caddy` v2）：https://github.com/corazawaf/coraza-caddy （访问日期：2026-12-24）
 7. **长亭雷池 SafeLine GitHub 仓库**（`chaitin/SafeLine`，`v9.4.x` 系列）：https://github.com/chaitin/SafeLine （访问日期：2026-12-24）
 8. **长亭雷池 SafeLine 社区版官网与帮助文档**：https://waf-ce.chaitin.cn/ 与 https://docs.waf-ce.chaitin.cn/ （访问日期：2026-12-24）
-9. **GuardianWAF GitHub 仓库**（`GuardianWAF/GuardianWAF`，本仓库依赖 `v0.6.0`）：https://github.com/GuardianWAF/GuardianWAF （访问日期：2026-12-24）
+9. **GuardianWAF GitHub 仓库**（`GuardianWAF/GuardianWAF`，初审 v0.6.0，随后升级至 v0.7.0）：https://github.com/GuardianWAF/GuardianWAF （访问日期：2026-12-24）
 10. **OWASP Coraza WAF 官网与仓库**（`corazawaf/coraza` v3）：https://coraza.io/ 与 https://github.com/corazawaf/coraza （访问日期：2026-12-24）
 11. **OWASP Core Rule Set (CRS) v4 官方文档与仓库**：https://coreruleset.org/ 与 https://github.com/coreruleset/coreruleset （访问日期：2026-12-24）
 12. **OWASP ModSecurity v3 (`libmodsecurity`) 仓库**（`owasp-modsecurity/ModSecurity`，近期如 `v3.0.18`）：https://github.com/owasp-modsecurity/ModSecurity （访问日期：2026-12-24）
