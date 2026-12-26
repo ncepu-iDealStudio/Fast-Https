@@ -308,7 +308,7 @@ func (t *overloadTracker) Observe(obs Observation, l Latest, eng *Engine) (*Over
 
 	overloadedNow := resourcePressure && qualityDegraded && !upstreamOnly && !eng.configuredStop
 	if overloadedNow {
-		if t.pressureStreak == 0 {
+		if t.pressureStreak == 0 && !t.overloadActive {
 			t.overloadStart = obs.At
 		}
 		t.pressureStreak++
@@ -434,22 +434,31 @@ func (t *overloadTracker) observeDisk(obs Observation, l Latest, eng *Engine, st
 	if l.System == nil || len(l.System.Disks) == 0 {
 		return Event{}, false
 	}
+	isLow := func(d DiskSample) bool {
+		return d.UsedRatio >= diskUsedHigh || d.Available <= diskAvailLow
+	}
 	worst := l.System.Disks[0]
 	for _, d := range l.System.Disks[1:] {
-		if d.UsedRatio > worst.UsedRatio || (d.UsedRatio == worst.UsedRatio && d.Available < worst.Available) {
+		dLow, wLow := isLow(d), isLow(worst)
+		if (dLow && !wLow) ||
+			(dLow == wLow && (d.UsedRatio > worst.UsedRatio || (d.UsedRatio == worst.UsedRatio && d.Available < worst.Available))) {
 			worst = d
 		}
 	}
 	var dropBPS *float64
-	if prev, ok := t.diskPrev[worst.Role]; ok {
-		dt := obs.At.Sub(prev.at).Seconds()
-		if dt > 0 && dt <= 3*t.interval.Seconds() && prev.avail > worst.Available {
-			dropBPS = ptr(float64(prev.avail-worst.Available) / dt)
+	for _, d := range l.System.Disks {
+		if d.Role == worst.Role {
+			if prev, ok := t.diskPrev[d.Role]; ok {
+				dt := obs.At.Sub(prev.at).Seconds()
+				if dt > 0 && dt <= 3*t.interval.Seconds() && prev.avail > d.Available {
+					dropBPS = ptr(float64(prev.avail-d.Available) / dt)
+				}
+			}
 		}
+		t.diskPrev[d.Role] = diskPoint{at: obs.At, avail: d.Available}
 	}
-	t.diskPrev[worst.Role] = diskPoint{at: obs.At, avail: worst.Available}
 
-	lowNow := worst.UsedRatio >= diskUsedHigh || worst.Available <= diskAvailLow
+	lowNow := isLow(worst)
 	recoveredNow := worst.UsedRatio < diskUsedRecover && worst.Available > diskAvailRecover
 
 	if lowNow {

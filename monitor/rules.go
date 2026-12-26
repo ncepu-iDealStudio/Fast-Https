@@ -297,13 +297,18 @@ func (e *Engine) portRule(obs Observation) []Event {
 	for i := 0; i < len(targets); i++ {
 		r := <-results
 		prev, known := e.portState[r.addr]
-		e.portState[r.addr] = r.up
-		if r.up || (known && !prev) {
-			// 通的，或者上次就已经判过不通：不重复写。
+		if r.up {
+			e.portState[r.addr] = true
+			continue
+		}
+		if known && !prev {
+			// 上次已经报告过不通：不重复写。
 			continue
 		}
 		msg := fmt.Sprintf("listener %s is not reachable while /runtime is up", r.addr)
 		if ev, ok := e.fire(obs, EventPortProbe, "warning", msg, summaryOf(obs.Snapshot), true); ok {
+			// 仅在真正发出告警后才标记该端口为已告警不通，防止冷却抑制导致端口被永久静默。
+			e.portState[r.addr] = false
 			events = append(events, ev)
 		}
 	}

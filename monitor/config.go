@@ -121,8 +121,9 @@ func DefaultConfig() Config {
 // 才能区分「没写」（用默认值，默认开）和「写了 false」（显式关掉）。
 type configFile struct {
 	Config
-	PortProbe *bool `json:"port_probe"`
-	StuckHint *bool `json:"stuck_hint"`
+	Cooldown  *Duration `json:"cooldown"`
+	PortProbe *bool     `json:"port_probe"`
+	StuckHint *bool     `json:"stuck_hint"`
 }
 
 // LoadConfig 读取 Monitor 自己的配置。
@@ -191,19 +192,19 @@ func mergeConfig(cfg *Config, file configFile) {
 	if v := strings.TrimSpace(file.PidFile); v != "" {
 		cfg.PidFile = v
 	}
-	if file.EventMaxBytes > 0 {
+	if file.EventMaxBytes != 0 {
 		cfg.EventMaxBytes = file.EventMaxBytes
 	}
-	if file.EventKeep > 0 {
+	if file.EventKeep != 0 {
 		cfg.EventKeep = file.EventKeep
 	}
-	if file.Cooldown != 0 {
-		cfg.Cooldown = file.Cooldown
+	if file.Cooldown != nil {
+		cfg.Cooldown = *file.Cooldown
 	}
-	if file.FiveXXRatio > 0 {
+	if file.FiveXXRatio != 0 {
 		cfg.FiveXXRatio = file.FiveXXRatio
 	}
-	if file.FiveXXMinRequests > 0 {
+	if file.FiveXXMinRequests != 0 {
 		cfg.FiveXXMinRequests = file.FiveXXMinRequests
 	}
 	// 两个可选规则默认开：只有显式写了才改，写成 false 就是关掉。
@@ -222,7 +223,7 @@ func mergeConfig(cfg *Config, file configFile) {
 		}
 		cfg.CertFiles = files
 	}
-	if file.CertWarnDays > 0 {
+	if file.CertWarnDays != 0 {
 		cfg.CertWarnDays = file.CertWarnDays
 	}
 }

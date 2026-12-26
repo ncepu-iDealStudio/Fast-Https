@@ -378,3 +378,31 @@ func TestOverloadReplayLoadSamples1sAnd5s(t *testing.T) {
 		t.Fatalf("proxy 5s replay false positive on burst: %d", b)
 	}
 }
+
+func TestObserveDiskCatchesLowAvailableOnLowerRatioVolume(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Interval = Duration(time.Second)
+	cfg.Cooldown = 0
+	eng := newEngine(cfg, nil)
+	tr := newOverloadTracker(cfg)
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	var fired bool
+	for i := 0; i < diskConfirmStreak; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		obs, l := makeOverloadObs(at, CollectOK, "100:1", "healthy", 10, 5, 0, 0.1, 0.2, 0.4, 10, 1)
+		l.System.Disks = []DiskSample{
+			{Role: "logs", Capacity: Capacity{UsedRatio: 0.85, Available: 150 << 30}},  // 非低空间但 UsedRatio 更高
+			{Role: "state", Capacity: Capacity{UsedRatio: 0.80, Available: 200 << 20}}, // 低于 256 MiB 阈值
+		}
+		_, evs := tr.Observe(obs, l, eng)
+		for _, ev := range evs {
+			if ev.Type == EventDiskLow {
+				fired = true
+			}
+		}
+	}
+	if !fired {
+		t.Fatal("expected EventDiskLow for state volume with 200 MiB available despite logs having higher UsedRatio")
+	}
+}
