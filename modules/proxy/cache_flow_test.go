@@ -151,7 +151,7 @@ func TestProxyCacheStore(t *testing.T) {
 		}
 	})
 
-	t.Run("skips Set-Cookie, 206, 304, and non-Accept-Encoding Vary", func(t *testing.T) {
+	t.Run("skips Set-Cookie, 206, 304, and sensitive/wildcard Vary", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			status int
@@ -160,7 +160,7 @@ func TestProxyCacheStore(t *testing.T) {
 			{"set-cookie", 200, map[string]string{"Set-Cookie": "sid=secret"}},
 			{"partial-206", 206, map[string]string{"Content-Range": "bytes 0-0/10"}},
 			{"not-modified-304", 304, nil},
-			{"vary-origin", 200, map[string]string{"Vary": "Origin"}},
+			{"vary-cookie", 200, map[string]string{"Vary": "Cookie"}},
 			{"vary-star-list", 200, map[string]string{"Vary": "*, Accept-Encoding"}},
 		} {
 			ev := newCacheEvent("GET", "/"+tc.name)
