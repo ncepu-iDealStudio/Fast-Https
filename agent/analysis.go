@@ -89,9 +89,11 @@ func analysisInput(task openTask, class string) string {
 	facts := map[string]any{"classification": class}
 	at, err := time.Parse(time.RFC3339Nano, task.eventTime)
 	var e incidentEvidence
+	independentClass := class == "overload_sustained" || class == "disk_low" || class == "memory_growth"
 	if class != "http_5xx_spike" && class != "certificate_expiring" && class != "certificate_read_error" &&
-		err == nil && validEventID(task.incidentID) && json.Unmarshal([]byte(task.observation), &e) == nil &&
-		e.IncidentID == task.incidentID && e.evaluate(at) != nil {
+		err == nil && json.Unmarshal([]byte(task.observation), &e) == nil &&
+		(independentClass || (validEventID(task.incidentID) && e.IncidentID == task.incidentID && e.evaluate(at) != nil)) &&
+		len(e.History) > 0 {
 		facts["intent"] = knownSignal(string(e.Intent), "running", "maintenance", "stopped")
 		history := make([]map[string]string, 0, len(e.History))
 		for _, sample := range e.History {

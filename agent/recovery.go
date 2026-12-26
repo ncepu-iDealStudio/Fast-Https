@@ -125,7 +125,7 @@ func (s *Store) migrateV8() error {
 	return err
 }
 
-func (s RecoveryState) verifiedAfter(prior RecoveryPlan, d Decision) bool {
+func (s RecoveryState) verifiedAfter(prior RecoveryPlan, d Decision, allowEmptyProbe bool) bool {
 	m := s.Manager
 	if len(s.History) < 2 || s.Instance == "" || s.Instance == prior.Instance || m.Instance != s.Instance ||
 		m.Restarts-prior.Manager.Restarts > 1 ||
@@ -138,7 +138,8 @@ func (s RecoveryState) verifiedAfter(prior RecoveryPlan, d Decision) bool {
 		return false
 	}
 	for _, obs := range pair {
-		if obs.Instance != s.Instance || obs.Process != "alive" || obs.Collection != "ok" || obs.Probe != "healthy" {
+		probeOK := obs.Probe == "healthy" || (allowEmptyProbe && obs.Probe == "")
+		if obs.Instance != s.Instance || obs.Process != "alive" || obs.Collection != "ok" || !probeOK {
 			return false
 		}
 	}
@@ -159,7 +160,7 @@ func recheckSimulation(p *RecoveryPlan, prior RecoveryPlan, outcome string, d De
 		return outcome
 	}
 	healthy := p.Reason == "no_fault" || p.Reason == "not_confirmed_hang"
-	if outcome == "recovered" && healthy && s.verifiedAfter(prior, d) {
+	if outcome == "recovered" && healthy && s.verifiedAfter(prior, d, false) {
 		p.Decision, p.Reason = "deny", "recovery_verified"
 		return outcome
 	}
@@ -176,7 +177,7 @@ func recheckSimulation(p *RecoveryPlan, prior RecoveryPlan, outcome string, d De
 			if p.Decision == "wait" {
 				return "verifying"
 			}
-			if healthy && s.verifiedAfter(prior, d) {
+			if healthy && s.verifiedAfter(prior, d, false) {
 				p.Decision, p.Reason = "deny", "recovery_verified"
 				return "recovered"
 			}

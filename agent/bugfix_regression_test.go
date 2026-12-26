@@ -268,3 +268,78 @@ func TestCertPollFailureThrottledOnSameStore(t *testing.T) {
 		t.Fatalf("audits after 1h = %d err=%v, want 2", n, err)
 	}
 }
+
+func TestHangVerifyOpenAttemptAcceptsEmptyPostRecoveryProbeAndClockRollback(t *testing.T) {
+	st := mustStore(t, t.TempDir())
+	defer st.Close()
+	d, s := recoveryFixture()
+	p := planRecovery(d, s)
+	p.DryRun = false
+	p.Baseline = true
+	if ok, err := st.claimHang(t.Context(), p, s.Now); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if err := st.finishHang(p, "claimed", "requested", s.Now); err != nil {
+		t.Fatal(err)
+	}
+	// 真实 Monitor 跨过单帧 EventRecovered 后 obs.Probe 为 ""。
+	s.Incident = ""
+	s.Now = s.Now.Add(2 * time.Second)
+	d.At = s.Now
+	s.Instance, s.Manager.Instance, s.Manager.PID = "202:99", "202:99", 202
+	s.History = []Observation{
+		{At: s.Now.Add(-time.Second), Instance: "202:99", Process: "alive", Collection: "ok", Probe: ""},
+		{At: s.Now, Instance: "202:99", Process: "alive", Collection: "ok", Probe: ""},
+	}
+	out := RecoveryPlan{DryRun: false, Baseline: true, Unit: p.Unit, Manager: s.Manager}
+	if err := st.verifyOpenHangAttempt(&out, d, s); err != nil {
+		t.Fatal(err)
+	}
+	if out.Reason != "recovery_verified" {
+		t.Fatalf("expected recovery_verified with empty post-recovery probe, got %+v", out)
+	}
+
+	// 时钟回拨后，未来时间戳的未结案重启记录应被 expireHangAttempts 清理为 unconfirmed。
+	futureP := p
+	futureP.Incident = "inc-future-000001"
+	futureAt := s.Now.Add(time.Hour)
+	if ok, err := st.claimHang(t.Context(), futureP, futureAt); err != nil || !ok {
+		t.Fatalf("claim future: ok=%v err=%v", ok, err)
+	}
+	if err := st.expireHangAttempts(s.Now); err != nil {
+		t.Fatal(err)
+	}
+	var outcome string
+	if err := st.db.QueryRow(`SELECT outcome FROM agent_hang_restart WHERE incident_id=?`, futureP.Incident).Scan(&outcome); err != nil || outcome != "unconfirmed" {
+		t.Fatalf("future hang outcome = %q err=%v, want unconfirmed", outcome, err)
+	}
+}
+
+func TestIndependentDiskLowAlertNotDroppedByUnreachableEvidence(t *testing.T) {
+	st := mustStore(t, t.TempDir())
+	defer st.Close()
+	st.alertTarget = "feishu:test"
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	ev := lineEvent{
+		Type:       "disk_low",
+		Time:       now.Format(time.RFC3339Nano),
+		IncidentID: "deadbeef00000001deadbeef00000001",
+		Message:    "disk state low space",
+		Evidence:   []byte(`{"incident_id":"feedface00000001feedface00000001","intent":"running"}`),
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queueAlert(tx, st.alertTarget, ev, "ev1", now); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM agent_alert WHERE incident='deadbeef00000001deadbeef00000001'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("disk_low alert count = %d err=%v, want 1", count, err)
+	}
+}

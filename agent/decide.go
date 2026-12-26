@@ -117,6 +117,10 @@ func (s *Store) closeRecovered(task openTask, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	// 先获取写锁再 SELECT，防止 SQLite WAL 模式下读事务升级写锁绕过 busy_timeout 直接返回 SQLITE_BUSY。
+	if _, err := tx.Exec("UPDATE agent_task SET status=status WHERE 0"); err != nil {
+		return err
+	}
 	targetType := "unreachable"
 	switch task.kind {
 	case "high_load_recovered":

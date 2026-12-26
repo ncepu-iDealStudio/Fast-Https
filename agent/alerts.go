@@ -99,8 +99,14 @@ func queueAlert(tx *sql.Tx, target string, ev lineEvent, id string, now time.Tim
 	}
 	var e incidentEvidence
 	if len(ev.Evidence) > 0 {
-		if json.Unmarshal(ev.Evidence, &e) != nil ||
-			e.IncidentID != "" && e.IncidentID != incident {
+		if json.Unmarshal(ev.Evidence, &e) != nil {
+			return nil
+		}
+		// high_load / disk_low 及配对恢复拥有独立 incident_id（overloadID/diskID），
+		// 而 ev.Evidence.IncidentID 来自失联状态机；不可因二者不同而静默丢弃告警。
+		independent := ev.Type == "high_load" || ev.Type == "high_load_recovered" ||
+			ev.Type == "disk_low" || ev.Type == "disk_low_recovered"
+		if !independent && e.IncidentID != "" && e.IncidentID != incident {
 			return nil
 		}
 	}

@@ -137,7 +137,7 @@ func mergeConfig(cfg *Config, file Config) {
 	if file.ApprovalTTLSeconds != 0 {
 		cfg.ApprovalTTLSeconds = file.ApprovalTTLSeconds
 	}
-	if file.CertWarnDays > 0 {
+	if file.CertWarnDays != 0 {
 		cfg.CertWarnDays = file.CertWarnDays
 	}
 	if v := strings.TrimSpace(file.ModelURL); v != "" {

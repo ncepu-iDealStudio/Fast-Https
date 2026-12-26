@@ -111,7 +111,7 @@ func (st *Store) checkHangAttempt(p *RecoveryPlan, d Decision, s RecoveryState) 
 	}
 	p.setHangOutcome(outcome)
 	if (outcome == "requested" || outcome == "claimed") && p.Baseline && s.Intent == "running" && s.Now.Before(prior.ExpiresAt) &&
-		s.Now.Sub(d.At) >= 0 && s.Now.Sub(d.At)/3 < s.Interval && s.verifiedAfter(prior, d) {
+		s.Now.Sub(d.At) >= 0 && s.Now.Sub(d.At)/3 < s.Interval && s.verifiedAfter(prior, d, false) {
 		p.setHangOutcome("verified")
 		return true, st.finishHang(*p, outcome, "verified", s.Now)
 	}
@@ -126,8 +126,8 @@ func (st *Store) verifyOpenHangAttempt(p *RecoveryPlan, d Decision, s RecoverySt
 	}
 	var raw, outcome string
 	err := st.db.QueryRow(`SELECT plan,outcome FROM agent_hang_restart
- WHERE scope=? AND outcome IN ('claimed','requested') ORDER BY created_ms DESC LIMIT 1`,
-		s.Manager.Scope).Scan(&raw, &outcome)
+ WHERE scope=? AND outcome IN ('claimed','requested') AND created_ms<=? ORDER BY created_ms DESC LIMIT 1`,
+		s.Manager.Scope, s.Now.Add(time.Minute).UnixMilli()).Scan(&raw, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -138,7 +138,9 @@ func (st *Store) verifyOpenHangAttempt(p *RecoveryPlan, d Decision, s RecoverySt
 	if err := json.Unmarshal([]byte(raw), &prior); err != nil {
 		return err
 	}
-	if !s.Now.Before(prior.ExpiresAt) || !s.verifiedAfter(prior, d) {
+	// Monitor 跨过单帧 EventRecovered 后不再执行 probeHealth（obs.Probe=""），
+	// 此处 p.Baseline 已由 Agent 实测业务健康端点确认，因此允许历史样本 Probe 为空（仍拒绝 failed/invalid）。
+	if !s.Now.Before(prior.ExpiresAt) || !s.verifiedAfter(prior, d, true) {
 		return nil
 	}
 	prior.setHangOutcome("verified")
@@ -150,11 +152,12 @@ func (st *Store) verifyOpenHangAttempt(p *RecoveryPlan, d Decision, s RecoverySt
 	return nil
 }
 
-// Monitor 停止、事故切换、Agent 中断都可能导致错过恢复证据。超时转人工，不重发。
+// Monitor 停止、事故切换、Agent 中断或时钟回拨都可能导致遗留未结案记录。超时或未来时间戳均转人工，不重发。
 func (st *Store) expireHangAttempts(now time.Time) error {
 	var raw, outcome string
 	err := st.db.QueryRow(`SELECT plan,outcome FROM agent_hang_restart
- WHERE outcome IN ('claimed','requested') AND created_ms<=? LIMIT 1`, now.Add(-proposalLifetime).UnixMilli()).Scan(&raw, &outcome)
+ WHERE outcome IN ('claimed','requested') AND (created_ms<=? OR created_ms>?) LIMIT 1`,
+		now.Add(-proposalLifetime).UnixMilli(), now.Add(time.Minute).UnixMilli()).Scan(&raw, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

@@ -20,7 +20,8 @@ func (s *Store) claimAlert(ctx context.Context, target string, now time.Time) (a
 	}
 	err = s.db.QueryRowContext(ctx, `UPDATE agent_alert SET status='sending',started_ms=?1,attempts=attempts+1
  WHERE id=(
-   SELECT a.id FROM agent_alert a WHERE a.target=?2 AND a.status IN ('pending','retry') AND a.next_ms<=?1
+   SELECT a.id FROM agent_alert a WHERE a.target=?2 AND a.status IN ('pending','retry')
+   AND (a.next_ms<=?1 OR a.next_ms>?1+180000)
    AND NOT EXISTS (SELECT 1 FROM agent_alert WHERE target=?2 AND started_ms>?1-2000 AND started_ms<=?1+2000)
    AND NOT EXISTS (SELECT 1 FROM agent_alert WHERE target=?2 AND status='sending')
    AND NOT EXISTS (SELECT 1 FROM agent_alert b WHERE b.target=?2 AND b.incident=a.incident

@@ -21,8 +21,8 @@ const eventsFile = "events.jsonl"
 // 文件变短时同样从 0 读。返回新偏移、新的身份或开头标记，以及每一行文本。
 func readNewLines(monitorDir string, offset int64, prefix string) (int64, string, []string, error) {
 	path := filepath.Join(monitorDir, eventsFile)
-	next, identity, lines, err := readFileLines(path, offset, prefix)
-	if err != nil || identity == prefix || prefix == "" {
+	next, identity, lines, rotated, err := readFileLines(path, offset, prefix)
+	if err != nil || !rotated || prefix == "" {
 		return next, identity, lines, err
 	}
 	// 停机时可能已经轮转多次。先补读原文件末尾及后续归档，再提交当前文件游标。
@@ -43,7 +43,7 @@ func readNewLines(monitorDir string, offset int64, prefix string) (int64, string
 	sort.Sort(sort.Reverse(sort.IntSlice(suffixes)))
 	var missed []string
 	for _, n := range suffixes {
-		_, key, batch, err := readFileLines(path+"."+strconv.Itoa(n), offset, prefix)
+		_, key, batch, _, err := readFileLines(path+"."+strconv.Itoa(n), offset, prefix)
 		if err != nil {
 			return offset, prefix, nil, err
 		}
@@ -55,20 +55,20 @@ func readNewLines(monitorDir string, offset int64, prefix string) (int64, string
 	return next, identity, append(missed, lines...), nil
 }
 
-func readFileLines(path string, offset int64, prefix string) (int64, string, []string, error) {
+func readFileLines(path string, offset int64, prefix string) (int64, string, []string, bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return offset, prefix, nil, nil
+			return offset, prefix, nil, false, nil
 		}
-		return offset, prefix, nil, err
+		return offset, prefix, nil, false, err
 	}
 	if !info.Mode().IsRegular() {
-		return offset, prefix, nil, fmt.Errorf("events file is a symlink and will not be followed")
+		return offset, prefix, nil, false, fmt.Errorf("events file is a symlink and will not be followed")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return offset, prefix, nil, err
+		return offset, prefix, nil, false, err
 	}
 	defer f.Close()
 	id, hasID := fileIdentity(f)
@@ -77,15 +77,16 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 		replaced = prefix != "" && prefix != id
 		prefix = id
 	} else if hashReplaced, _, err := fileReplaced(f, prefix); err != nil {
-		return offset, prefix, nil, err
+		return offset, prefix, nil, false, err
 	} else {
 		replaced = hashReplaced
 	}
-	if replaced || info.Size() < offset {
+	rotated := replaced || info.Size() < offset
+	if rotated {
 		offset = 0
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return offset, prefix, nil, err
+		return offset, prefix, nil, false, err
 	}
 	r := bufio.NewReader(f)
 	var lines []string
@@ -111,10 +112,10 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 					}
 				}
 			}
-			return offset, prefix, lines, nil
+			return offset, prefix, lines, rotated, nil
 		}
 		if err != nil {
-			return offset, prefix, lines, err
+			return offset, prefix, lines, rotated, err
 		}
 	}
 }
