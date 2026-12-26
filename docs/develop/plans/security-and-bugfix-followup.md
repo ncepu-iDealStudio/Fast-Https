@@ -30,7 +30,7 @@
 - [x] **S-01a** [Critical] 多行 `Transfer-Encoding` 按逗号合并，并在 `validateHeaders` 统一按 RFC 9112 §6.1/§6.3 校验 TE/CL 冲突与非法值（`runtime/request/parse.go`、`security_hardening_test.go`）。
 - [x] **S-01b** [Critical] `headerLen` 计入前导 CRLF 长度并在 `parseRequest` 同步剥除前导空行后再进入 `ParseBody`（`runtime/events/events.go`、`security_hardening_test.go`）。
 - [x] **S-01c** [Critical] 非 chunked、无 `Content-Length` 且非 `multipart/form-data` 的所有方法统一清空多余 body 字节防 pipelining 走私（`runtime/events/events.go`、`security_hardening_test.go`）。
-- [ ] **S-02a** [Critical] 缓存命中仍“读即续期” — `modules/cache/cache_index.go:39-48` — 改为写入时确定的绝对过期（与技术债 CACHE-004 同一项）。
+- [x] **S-02a** [Critical] 缓存命中仍“读即续期” — `modules/cache/cache_index.go:39-48` — 改为写入时确定的绝对过期（与技术债 CACHE-004 同一项）。
 - [ ] **S-03a** [Critical] 缓存目录边界校验只确认了 CLI 侧 — `cmd/internal/cachecmd/cache.go:304-319,355-361` 已有受保护目录检查；`desktop/internal/cacheops/editor.go:107-115` 与 `config/internal/validate/validate.go:189-208` 是否共用同一组边界未确认 — 抽成共享校验函数，三处统一调用并补用例。
 - [x] **S-06a** [High] 绝对 URI 提取 path+query 后统一走 `NormalizePath`，`*` 仅允许 `OPTIONS`，其余非法形式返回 400（`runtime/request/normalize.go`、`parse.go`、`events_h2.go`）。
 - [x] **S-08a** [High] multipart 使用 `mime.ParseMediaType` 提取 `boundary`，无 CL 且 boundary 为空直接 400，`RequestBodyValid` 兜底返回 `false`（`runtime/request/parse.go`）。
