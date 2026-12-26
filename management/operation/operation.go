@@ -265,9 +265,10 @@ func (s Store) orphan(rec Record) Record {
 
 // ListFilter 是 operation list 的白名单过滤。
 type ListFilter struct {
-	Status string
-	Since  time.Time
-	Limit  int
+	Status     string
+	Since      time.Time
+	Limit      int
+	SkipOrphan bool
 }
 
 // List 列出记录，新的在前，并对账失联的 running。
@@ -305,7 +306,7 @@ func (s Store) List(f ListFilter) ([]Record, error) {
 		if err != nil {
 			continue
 		}
-		if rec.Status == StatusRunning && !s.Dir.IsAlive(rec.OwnerPID, rec.OwnerStartKey) {
+		if !f.SkipOrphan && rec.Status == StatusRunning && !s.Dir.IsAlive(rec.OwnerPID, rec.OwnerStartKey) {
 			rec = s.orphan(rec)
 			_ = s.write(rec)
 		}

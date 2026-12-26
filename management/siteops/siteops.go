@@ -405,16 +405,22 @@ func Update(dirs []string, liveMain string, in UpdateInput) (string, error) {
 		} else if in.TLS != nil {
 			effListens = resolveListens(*in.TLS, cur.Listens)
 		}
+		effName := cur.ServerName
 		if in.ServerName != nil {
 			name := strings.TrimSpace(*in.ServerName)
 			if name == "" {
 				return fmt.Errorf("%w: --server-name must not be empty", ErrUsage)
 			}
-			if err := rejectDuplicateServerName(dirs, in.Name, name, effListens); err != nil {
+			effName = name
+		}
+		if in.ServerName != nil || in.Listens != nil || in.TLS != nil {
+			if err := rejectDuplicateServerName(dirs, in.Name, effName, effListens); err != nil {
 				return err
 			}
-			followCertRename(cur, name)
-			cur.ServerName = name
+		}
+		if in.ServerName != nil {
+			followCertRename(cur, effName)
+			cur.ServerName = effName
 		}
 		if in.Listens != nil || in.TLS != nil {
 			cur.Listens = effListens
@@ -440,6 +446,7 @@ func Update(dirs []string, liveMain string, in UpdateInput) (string, error) {
 				loc.ProxyPass = pass
 				loc.Root = ""
 				loc.Index = nil
+				loc.SymlinkPolicy = ""
 			} else if in.Root != nil {
 				abs, err := pathguard.CheckRoot(*in.Root, in.Banned)
 				if err != nil {

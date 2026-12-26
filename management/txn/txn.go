@@ -204,6 +204,25 @@ func (e *Engine) Apply(ctx context.Context, in Input) (Result, error) {
 	}
 	defer lock()
 
+	// 持锁后重读操作记录：避免同 RequestID 并发调用在拿锁前都看到 PhaseStarted，
+	// 导致后拿锁方覆盖已提交的 StatusSucceeded 并重复执行切换。
+	if latest, gerr := e.ops().Get(rec.ID); gerr == nil {
+		rec = latest
+		out.Operation = rec
+		if rec.Status != operation.StatusRunning {
+			out.Idempotent = true
+			out.ConfigState = resultState(rec)
+			out.Version, _ = rec.Result["version"].(string)
+			out.RolledBack, _ = rec.Result["rolled_back"].(bool)
+			return out, nil
+		}
+		if rec.Phase != PhaseStarted {
+			out.Idempotent = true
+			out.ConfigState = StateUncertain
+			return out, nil
+		}
+	}
+
 	if err := e.setPhase(&rec, PhaseValidated); err != nil {
 		return out, attachOp(err, rec)
 	}
@@ -397,7 +416,7 @@ func resultState(rec operation.Record) string {
 
 // Recover 对账失联的 running 记录：已切换文件的标 recovery_required，否则 unknown。不盲目重做。
 func (e *Engine) Recover() error {
-	list, err := e.ops().List(operation.ListFilter{Status: operation.StatusRunning, Limit: operation.MaxLimit})
+	list, err := e.ops().List(operation.ListFilter{Status: operation.StatusRunning, Limit: operation.MaxLimit, SkipOrphan: true})
 	if err != nil {
 		return err
 	}

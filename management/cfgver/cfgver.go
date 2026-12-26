@@ -219,6 +219,9 @@ func VersionDir(dir state.Dir, version string) string {
 // MainFile 返回某个版本里主配置文件的路径。
 func MainFile(dir state.Dir, version string) (string, error) {
 	ver := strings.TrimSpace(version)
+	if !IsVersionName(ver) {
+		return "", fmt.Errorf("invalid config version %q", version)
+	}
 	dest := filepath.Join(dir.SnapshotsDir(), ver)
 	man, err := readManifest(dest)
 	if err != nil {
@@ -228,7 +231,11 @@ func MainFile(dir state.Dir, version string) (string, error) {
 	if main == "" {
 		main = "fast-https.json"
 	}
-	p := filepath.Join(dest, filepath.FromSlash(main))
+	rel, ok := safeRel(main)
+	if !ok {
+		return "", fmt.Errorf("invalid main file path in snapshot: %q", main)
+	}
+	p := filepath.Join(dest, filepath.FromSlash(rel))
 	if _, err := os.Stat(p); err != nil {
 		return "", err
 	}
@@ -465,24 +472,38 @@ func copyFile(from, to string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(to), ".cert-restore-*.tmp")
 	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if runtime.GOOS != "windows" {
+		_ = tmp.Chmod(0o600)
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, to); err != nil {
 		// 证书文件在 Windows 上可能带只读属性；回滚需要覆盖它，先清掉再试一次。
 		if chmodErr := os.Chmod(to, 0o600); chmodErr == nil {
-			out, err = os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			err = os.Rename(tmpPath, to)
+		}
+		if err != nil {
+			return err
 		}
 	}
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		_ = out.Chmod(0o600)
-	}
-	return out.Close()
+	cleanup = false
+	return nil
 }
 
 func writeManifest(dir string, man Manifest) error {

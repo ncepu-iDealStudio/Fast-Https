@@ -96,12 +96,42 @@ func matchPrefix(prefix, value string) bool {
 	return strings.HasPrefix(value, prefix)
 }
 
+func parseTimestamp(s string) (time.Time, bool) {
+	for _, layout := range []string{logging.TimeFormat, time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 func matchTime(since, until, ts string, hasTime bool) bool {
 	if since == "" && until == "" {
 		return true
 	}
 	if !hasTime {
 		return false
+	}
+	if got, ok := parseTimestamp(ts); ok {
+		if since != "" {
+			if st, sok := parseTimestamp(since); sok {
+				if got.Before(st) {
+					return false
+				}
+			} else if ts < since {
+				return false
+			}
+		}
+		if until != "" {
+			if ut, uok := parseTimestamp(until); uok {
+				if got.After(ut) {
+					return false
+				}
+			} else if ts > until {
+				return false
+			}
+		}
+		return true
 	}
 	if since != "" && ts < since {
 		return false

@@ -187,12 +187,15 @@ func ReadStatus(in StatusInput) (Status, []string, error) {
 		out.Status = file.Status
 	}
 	var warnings []string
-	if at, ok := parseTime(file.LastCollectAt); ok && now.Sub(at) > staleAfter {
-		out.Status = StatusStale
-		warnings = append(warnings, "monitor status file is older than "+staleAfter.String())
-	} else if file.LastCollectAt == "" {
+	if file.LastCollectAt == "" {
 		out.Status = StatusStale
 		warnings = append(warnings, "monitor status file has no last_collect_at")
+	} else if at, ok := parseTime(file.LastCollectAt); !ok {
+		out.Status = StatusStale
+		warnings = append(warnings, "monitor status file has invalid last_collect_at")
+	} else if now.Sub(at) > staleAfter {
+		out.Status = StatusStale
+		warnings = append(warnings, "monitor status file is older than "+staleAfter.String())
 	}
 	if out.Status != StatusStale && file.Healthy != nil && !*file.Healthy {
 		out.Status = StatusUnhealthy
@@ -416,7 +419,11 @@ func readTail(path string, max int) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	defer f.Close()
-	size := info.Size()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	size := fi.Size()
 	if size <= int64(max) {
 		raw, err := io.ReadAll(f)
 		return raw, false, err

@@ -81,6 +81,8 @@ func Reload(ctx context.Context, opts Options) (Result, error) {
 			return Result{}, err
 		}
 	}
+	// 回填解析后的 PID，避免后续 WaitRuntime 用 0 判活误报进程已退出。
+	opts.PID = pid
 	added, err := PrecheckAddedPorts(opts)
 	if err != nil {
 		return Result{}, err
