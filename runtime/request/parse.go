@@ -284,7 +284,7 @@ func (r *Request) byteRow(target string) []byte {
 		proto = "HTTP/1.1"
 	}
 	rowStr := r.Method + " " +
-		target + " " +
+		encodeRequestTarget(target) + " " +
 		proto + "\r\n"
 	for k, v := range r.Headers {
 		rowStr = rowStr + k + ": " + v + "\r\n"
@@ -295,6 +295,36 @@ func (r *Request) byteRow(target string) []byte {
 	rowByte = append(rowByte, r.Body.Bytes()...)
 
 	return rowByte
+}
+
+// encodeRequestTarget 对重建 HTTP/1.1 请求行时不能裸写的字节（空格、控制字符、非 ASCII）
+// 做百分号编码，避免 NormalizePath 解码 %20 或 UTF-8 后向上游写出非法请求行。
+func encodeRequestTarget(target string) string {
+	needsEscape := false
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		if c <= 0x20 || c >= 0x7f {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return target
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(target) + 16)
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		if c <= 0x20 || c >= 0x7f {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // parse row tcp str to a req object
@@ -387,6 +417,31 @@ func (r *Request) parseHeaderLine(line []byte) error {
 			r.Headers["Transfer-Encoding"] = prev + ", " + val
 		} else {
 			r.Headers["Transfer-Encoding"] = val
+		}
+		return nil
+	}
+	if ks == "Host" {
+		if _, exists := r.Headers["Host"]; exists {
+			return InvalidHeaders
+		}
+		r.Headers[ks] = string(value)
+		return nil
+	}
+	if ks == "Cookie" {
+		val := string(value)
+		if prev, exists := r.Headers["Cookie"]; exists && prev != "" {
+			r.Headers["Cookie"] = prev + "; " + val
+		} else {
+			r.Headers["Cookie"] = val
+		}
+		return nil
+	}
+	if ks == "Connection" {
+		val := string(value)
+		if prev, exists := r.Headers["Connection"]; exists && prev != "" {
+			r.Headers["Connection"] = prev + ", " + val
+		} else {
+			r.Headers["Connection"] = val
 		}
 		return nil
 	}
@@ -627,14 +682,20 @@ func (r *Request) RequestBodyValid() bool {
 		// 不能每轮都全量重扫。保留 needle 长度的重叠区，
 		// 防止边界跨读块被截断
 		body := r.Body.Bytes()
+		needle := []byte(boundaryStr + "--")
 		if r.multipartScanned > len(body) {
 			r.multipartScanned = 0
 		}
-		if bytes.Contains(body[r.multipartScanned:], []byte(boundaryStr+"--")) {
+		if idx := bytes.Index(body[r.multipartScanned:], needle); idx >= 0 {
+			end := r.multipartScanned + idx + len(needle)
+			if end+2 <= len(body) && body[end] == '\r' && body[end+1] == '\n' {
+				end += 2
+			}
+			r.Body.Truncate(end)
 			r.multipartScanned = 0
 			return true
 		}
-		r.multipartScanned = len(body) - len(boundaryStr)
+		r.multipartScanned = len(body) - (len(needle) - 1)
 		if r.multipartScanned < 0 {
 			r.multipartScanned = 0
 		}

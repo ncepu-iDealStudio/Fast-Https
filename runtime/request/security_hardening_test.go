@@ -1,6 +1,9 @@
 package request
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestParseHeaderTransferEncodingAndContentLengthValidation 覆盖 S-01a：
 // RFC 9112 §6.1/§6.3 请求帧头严格校验（多行 TE 合并、TE+CL 冲突、非法 TE、非法/冲突 CL）。
@@ -203,4 +206,58 @@ func TestParseHeaderMultipartMissingBoundaryRejected(t *testing.T) {
 	if err := reqWithBoundary.ParseHeader([]byte("POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Type: multipart/form-data; boundary=abc123\r\n\r\n")); err != RequestOk {
 		t.Fatalf("multipart with boundary got %v, want RequestOk", err)
 	}
+}
+
+func TestRequestDuplicateHeadersAndMultipartOverlap(t *testing.T) {
+	t.Run("duplicate Host rejected", func(t *testing.T) {
+		req := RequestInit(false)
+		raw := "GET / HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\n\r\n"
+		if err := req.ParseHeader([]byte(raw)); err != InvalidHeaders {
+			t.Fatalf("duplicate Host = %v, want InvalidHeaders", err)
+		}
+	})
+
+	t.Run("multiple Cookie and Connection headers merged", func(t *testing.T) {
+		req := RequestInit(false)
+		raw := "GET / HTTP/1.1\r\nHost: a.example\r\nCookie: a=1\r\nCookie: b=2\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n"
+		if err := req.ParseHeader([]byte(raw)); err != RequestOk {
+			t.Fatalf("ParseHeader = %v, want RequestOk", err)
+		}
+		if got := req.GetHeader("Cookie"); got != "a=1; b=2" {
+			t.Fatalf("Cookie = %q, want %q", got, "a=1; b=2")
+		}
+		if req.IsKeepalive() {
+			t.Fatal("merged Connection: keep-alive, close must not be keep-alive")
+		}
+	})
+
+	t.Run("ByteRow encodes spaces and UTF-8; NormalizePath preserves %3F", func(t *testing.T) {
+		req := RequestInit(false)
+		if err := req.ParseHeader([]byte("GET /files/my%20doc%3Fv=1?q=2 HTTP/1.1\r\nHost: a.example\r\n\r\n")); err != RequestOk {
+			t.Fatalf("ParseHeader = %v", err)
+		}
+		if req.Path != "/files/my doc%3Fv=1?q=2" {
+			t.Fatalf("Path = %q, want %q", req.Path, "/files/my doc%3Fv=1?q=2")
+		}
+		wire := string(req.ByteRow())
+		if !strings.HasPrefix(wire, "GET /files/my%20doc%3Fv=1?q=2 HTTP/1.1\r\n") {
+			t.Fatalf("ByteRow request line = %q", wire)
+		}
+	})
+
+	t.Run("multipart boundary split before final dash and trailing bytes truncated", func(t *testing.T) {
+		req := RequestInit(false)
+		req.Headers["Content-Type"] = "multipart/form-data; boundary=ABC"
+		req.TryFixBody([]byte("--ABC\r\nbody\r\n--ABC-"))
+		if req.RequestBodyValid() {
+			t.Fatal("partial closing boundary must not complete")
+		}
+		req.TryFixBody([]byte("-\r\nGET /smuggled HTTP/1.1\r\n\r\n"))
+		if !req.RequestBodyValid() {
+			t.Fatal("closing boundary split across reads must be detected")
+		}
+		if strings.Contains(req.Body.String(), "smuggled") {
+			t.Fatalf("trailing bytes after closing boundary leaked into body: %q", req.Body.String())
+		}
+	})
 }

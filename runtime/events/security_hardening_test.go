@@ -3,17 +3,25 @@ package events
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"fast-https/config"
+	"fast-https/core"
 	"fast-https/runtime/filters"
 	"fast-https/runtime/request"
+	"fast-https/runtime/response"
 )
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
 // TestParseRequestLeadingCRLFWithBodyAndOversizedHeader 覆盖 S-01b：
 // 1. 前导空行 + 带 body 时，ParseBody 边界与 headerLen 一致，不把请求头拼入 body；
@@ -200,6 +208,37 @@ func TestFillRequestSkipsBodyReadWhenEmpty(t *testing.T) {
 		}
 		if req.Body.String() != "payload" {
 			t.Fatalf("body = %q, want %q", req.Body.String(), "payload")
+		}
+		if req.GetContentLength() != "7" {
+			t.Fatalf("Content-Length = %q, want 7", req.GetContentLength())
+		}
+	})
+
+	t.Run("H2 body read error rejected as 400", func(t *testing.T) {
+		r, _ := http.NewRequest(http.MethodPost, "https://example.com/upload", nil)
+		r.Body = io.NopCloser(errReader{err: errors.New("stream reset")})
+		r.ContentLength = -1
+
+		if code := fillRequest(request.RequestInit(true), r); code != http.StatusBadRequest {
+			t.Fatalf("fillRequest(err body) = %d, want 400", code)
+		}
+	})
+
+	t.Run("H2 response applies security headers", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req, _ := http.NewRequest(http.MethodGet, "https://example.com/", nil)
+		ev := core.NewEvent(nil, nil)
+		ev.RR.Req = request.RequestInit(true)
+		ev.RR.Res = response.ResponseInit()
+		ev.RR.Res.SetFirstLine(200, "OK")
+		ev.RR.Res.SetBody([]byte("ok"))
+
+		w := &h2ResponseWriter{w: rec, req: req}
+		if err := w.write(ev); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 		}
 	})
 

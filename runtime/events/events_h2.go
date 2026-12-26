@@ -265,9 +265,16 @@ func fillRequest(req *request.Request, r *http.Request) int {
 		return http.StatusRequestTimeout
 	case err != nil:
 		logging.ConsoleLog.Debug().Msgf("h2 read body: %v", err)
+		return http.StatusBadRequest
 	}
 	req.Body.Write(body)
-	req.BodyLen = len(body)
+	if len(body) > 0 || r.ContentLength < 0 || len(r.TransferEncoding) > 0 {
+		// HTTP/2 流式请求或 H1 chunked 到达 h2 监听器时可能没有 Content-Length 头；
+		// 统一重写帧描述头，避免转发 HTTP/1.1 上游时出现无 CL 的裸 body 导致走私或连接池污染。
+		req.FixRequestFraming()
+	} else {
+		req.BodyLen = 0
+	}
 	return 0
 }
 
@@ -353,6 +360,8 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	if res == nil {
 		return nil
 	}
+	// 与 HTTP/1.1 写出路径保持一致，统一补齐 security.headers 安全响应头。
+	response.ApplySecurityHeaders(res)
 
 	for k, v := range res.Headers {
 		if isHopByHopHeader(k) {

@@ -68,6 +68,11 @@ func NormalizePath(target string) (string, bool) {
 		merged = "/"
 	}
 	merged = collapseDotSegments(merged)
+	// 原始 query 已在入口处按首个 '?' 切出；若 path 部分经 %3F 解码出现 '?'，
+	// 重新编码为 %3F，避免合并 query 后把路径段误切进查询串。
+	if strings.ContainsRune(merged, '?') {
+		merged = strings.ReplaceAll(merged, "?", "%3F")
+	}
 	return merged + query, true
 }
 
