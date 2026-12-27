@@ -16,6 +16,15 @@ import IncidentDetail from './components/IncidentDetail.vue';
 import NotificationSettings from './components/NotificationSettings.vue';
 import Analysis from './components/Analysis.vue';
 import ModelSettings from './components/ModelSettings.vue';
+import Recommendations from './components/Recommendations.vue';
+import AdjustmentDetail from './components/AdjustmentDetail.vue';
+import {
+  activeAdjustments,
+  type AdjustmentItem,
+  type AdjustmentPolicyView,
+  type ControlCapability,
+  type LiveControlState,
+} from './adjustments';
 import {
   groupIncidents,
   uniqueAttentionCount,
@@ -26,7 +35,7 @@ import {
   type TaskSummary,
 } from './incidents';
 
-type AgentTab = 'overview' | 'incidents' | 'analysis' | 'model' | 'notifications' | 'setup';
+type AgentTab = 'overview' | 'incidents' | 'recommendations' | 'analysis' | 'model' | 'notifications' | 'setup';
 
 const { t, te } = useI18n();
 const app = useAppStore();
@@ -34,6 +43,7 @@ const panel = ref<AgentPanel>();
 const tab = ref<AgentTab>('overview');
 const incidentFilter = ref<IncidentFilter>('all');
 const selectedTaskId = ref('');
+const selectedAdjustmentId = ref('');
 const analysisSite = ref('');
 const analysisIncident = ref('');
 
@@ -42,6 +52,10 @@ const escalations = ref<Escalation[]>([]);
 const approvals = ref<Approval[]>([]);
 const alerts = ref<AlertRecord[]>([]);
 const upstream = ref<UpstreamMetricsSummary | undefined>(undefined);
+const adjustments = ref<AdjustmentItem[]>([]);
+const adjustmentPolicy = ref<AdjustmentPolicyView | undefined>(undefined);
+const adjustmentCaps = ref<ControlCapability[]>([]);
+const liveControl = ref<LiveControlState | undefined>(undefined);
 
 const busy = ref('');
 const error = ref('');
@@ -57,6 +71,7 @@ const checking = ref(false);
 
 const incidents = computed(() => groupIncidents(tasks.value, escalations.value, approvals.value));
 const attentionCount = computed(() => uniqueAttentionCount(escalations.value));
+const activeAdjList = computed(() => activeAdjustments(adjustments.value));
 
 const components = computed(() => {
   const p = panel.value;
@@ -91,15 +106,17 @@ async function loadFaultData(stateDir: string, current: number): Promise<void> {
     approvals.value = [];
     alerts.value = [];
     upstream.value = undefined;
+    adjustments.value = [];
     app.setAgentAttentionCount(0);
     return;
   }
-  const [tRes, eRes, aRes, alRes, mRes] = await Promise.all([
+  const [tRes, eRes, aRes, alRes, mRes, adjRes] = await Promise.all([
     runCommand(['agent', 'tasks', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'escalations', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'approvals', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'alerts', '--state-dir', stateDir, '--limit', '50']).catch(() => null),
     runCommand(['agent', 'metrics', '--state-dir', stateDir]).catch(() => null),
+    runCommand(['agent', 'adjustments', 'list', '--state-dir', stateDir]).catch(() => null),
   ]);
   if (current !== generation) return;
   tasks.value = ((tRes?.data as { tasks?: TaskSummary[] } | undefined)?.tasks) ?? [];
@@ -107,6 +124,16 @@ async function loadFaultData(stateDir: string, current: number): Promise<void> {
   approvals.value = ((aRes?.data as { approvals?: Approval[] } | undefined)?.approvals) ?? [];
   alerts.value = ((alRes?.data as { alerts?: AlertRecord[] } | undefined)?.alerts) ?? [];
   upstream.value = (mRes?.data as { upstream?: UpstreamMetricsSummary } | undefined)?.upstream;
+  const adjData = adjRes?.data as {
+    adjustments?: AdjustmentItem[];
+    policy?: AdjustmentPolicyView;
+    capabilities?: ControlCapability[];
+    live_control?: LiveControlState;
+  } | undefined;
+  adjustments.value = adjData?.adjustments ?? [];
+  adjustmentPolicy.value = adjData?.policy;
+  adjustmentCaps.value = adjData?.capabilities ?? [];
+  liveControl.value = adjData?.live_control;
   app.setAgentAttentionCount(uniqueAttentionCount(escalations.value));
 }
 
@@ -194,6 +221,10 @@ function openMonitorForSite(siteKey: string): void {
         {{ t('agent.tab.incidents') }}
         <span v-if="attentionCount > 0" class="agent-tab__badge mono">{{ attentionCount }}</span>
       </button>
+      <button type="button" role="tab" :aria-selected="tab === 'recommendations'" @click="tab = 'recommendations'">
+        {{ t('agent.tab.recommendations') }}
+        <span v-if="activeAdjList.length > 0" class="agent-tab__badge mono">{{ activeAdjList.length }}</span>
+      </button>
       <button type="button" role="tab" :aria-selected="tab === 'analysis'" @click="tab = 'analysis'">
         {{ t('agent.tab.analysis') }}
       </button>
@@ -239,6 +270,29 @@ function openMonitorForSite(siteKey: string): void {
         :selected-task-id="selectedTaskId"
         @update:filter="(f) => { incidentFilter = f; }"
         @select="(id) => { selectedTaskId = id; }"
+      />
+    </template>
+
+    <template v-else-if="tab === 'recommendations'">
+      <AdjustmentDetail
+        v-if="selectedAdjustmentId && panel?.StateDir"
+        :state-dir="panel.StateDir"
+        :adjustment-id="selectedAdjustmentId"
+        @back="selectedAdjustmentId = ''"
+        @changed="inspect(true)"
+        @select="(id) => { selectedAdjustmentId = id; }"
+      />
+      <Recommendations
+        v-else
+        :state-dir="panel?.StateDir || ''"
+        :items="adjustments"
+        :policy="adjustmentPolicy"
+        :capabilities="adjustmentCaps"
+        :live-control="liveControl"
+        :loading="checking"
+        @refresh="inspect(true)"
+        @select="(id) => { selectedAdjustmentId = id; }"
+        @open-pane="openPane"
       />
     </template>
 
@@ -330,6 +384,20 @@ function openMonitorForSite(siteKey: string): void {
     <FhDialog :open="!!confirm" :title="confirm ? t(`agent.${confirm}`) : ''"
       :description="t(confirm === 'restart' ? 'agent.restartHint' : 'agent.stopHint')" @update:open="confirm = undefined">
       <p v-if="confirm === 'stop' && panel?.Auto">{{ t('agent.resume') }}</p>
+      <div v-if="confirm === 'stop' && activeAdjList.length > 0" class="warning">
+        <div>
+          <b>{{ t('agent.adj.stopActiveWarn', { n: activeAdjList.length }) }}</b>
+          <ul class="detail-list">
+            <li v-for="adj in activeAdjList" :key="adj.adjustment_id">
+              <span class="mono">{{ adj.adjustment_id }}</span>
+              <span>{{ adj.target_scope }} · {{ t(`agent.adj.status.${adj.status}`) }}</span>
+              <FhButton size="small" @click="confirm = undefined; selectedAdjustmentId = adj.adjustment_id; tab = 'recommendations'">
+                {{ t('agent.adj.openRevoke') }}
+              </FhButton>
+            </li>
+          </ul>
+        </div>
+      </div>
       <template #footer>
         <FhButton @click="confirm = undefined">{{ t('common.cancel') }}</FhButton>
         <FhButton v-if="confirm" variant="primary" @click="run(confirm)">{{ t(`agent.${confirm}`) }}</FhButton>
