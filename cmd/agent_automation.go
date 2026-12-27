@@ -48,7 +48,10 @@ func newAgentPermissionsShowCmd() *cobra.Command {
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 			}
-			activeAdj := listActiveAdjustments(dir)
+			activeAdj, err := agentview.ActiveAdjustments(dir)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
+			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, command, map[string]any{
 					"permissions":        perm,
@@ -157,7 +160,10 @@ func newAgentPermissionsSetCmd() *cobra.Command {
 				"auto_adjustment_dry_run": perm.AutoAdjustmentDryRun,
 				"actor":                   "cli",
 			})
-			activeAdj := listActiveAdjustments(dir)
+			activeAdj, err := agentview.ActiveAdjustments(dir)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
+			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, command, map[string]any{
 					"permissions":        perm,
@@ -173,9 +179,9 @@ func newAgentPermissionsSetCmd() *cobra.Command {
 	f.StringVar(&allowManual, "allow-manual-adjustment", "", cli.T("是否允许人工批准临时限流（true|false）", "allow manual rate-limit approval (true|false)"))
 	f.StringVar(&autoHang, "auto-restart-hang", "", cli.T("是否启用卡死自动重启（true|false）", "enable hang auto-restart (true|false)"))
 	f.IntVar(&healthPort, "health-port", 0, cli.T("独立静态健康检查端口（1..65535，不可为 9088/9089）", "independent static health port (1..65535, not 9088/9089)"))
-	f.StringVar(&autoRate, "auto-rate-limit", "", cli.T("是否启用受控自动限流（true|false）", "enable controlled auto rate-limit (true|false)"))
-	f.StringVar(&autoRevoke, "auto-revoke-rate-limit", "", cli.T("是否启用受控自动撤销（true|false）", "enable controlled auto revoke (true|false)"))
-	f.StringVar(&autoDryRun, "auto-dry-run", "", cli.T("自动调节是否仅记录拟执行演练（true|false）", "record auto adjustment decisions in dry-run only (true|false)"))
+	f.StringVar(&autoRate, "auto-rate-limit", "", cli.T("是否演练临时限流（true|false，仅审计）", "simulate temporary rate limits (true|false, audit only)"))
+	f.StringVar(&autoRevoke, "auto-revoke-rate-limit", "", cli.T("是否演练限流撤销（true|false，仅审计）", "simulate rate-limit revocation (true|false, audit only)"))
+	f.StringVar(&autoDryRun, "auto-dry-run", "", cli.T("只支持 true，实际应用与撤销需人工确认", "only true is supported; apply and revoke require manual confirmation"))
 	f.IntVar(&minRate, "min-rate", 5, cli.T("自动限流下限（req/s per IP）", "auto rate-limit minimum (req/s per IP)"))
 	f.IntVar(&maxRate, "max-rate", 5000, cli.T("自动限流上限（req/s per IP）", "auto rate-limit maximum (req/s per IP)"))
 	f.IntVar(&maxDuration, "max-duration", 900, cli.T("自动限流最长持续秒数（60..3600）", "auto rate-limit max duration seconds (60..3600)"))
@@ -480,8 +486,11 @@ func newAgentMaintenanceStartCmd() *cobra.Command {
 			}
 
 			now := time.Now().UTC()
-			cur, _ := agentview.ReadMaintenanceStatus(dir, now)
-			if cur.Active {
+			cur, err := agentview.ReadMaintenanceStatus(dir, now)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			if cur.AutomationPaused {
 				return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "an active maintenance window is already running"}
 			}
 			id := "mnt_" + randomHex(6)
@@ -557,7 +566,10 @@ func newAgentMaintenanceEndCmd() *cobra.Command {
 			// 9F.3: 退出维护前核对服务意图/运行实例、未撤销策略与基线；绝不自动拉起已手动停止的服务！
 			snap, rtErr := rtclient.Default().Get(context.Background())
 			serverRunning := rtErr == nil && snap.Server.State == "running" && snap.Server.PID > 0
-			activeAdj := listActiveAdjustments(dir)
+			activeAdj, err := agentview.ActiveAdjustments(dir)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
+			}
 			unmet := []string{}
 			if !serverRunning {
 				unmet = append(unmet, "server_not_running: 服务当前未运行（手动停服不会随维护结束自动启动）")
@@ -663,7 +675,10 @@ func newAgentAutomationStatusCmd() *cobra.Command {
 			}
 			mnt, _ := agentview.ReadMaintenanceStatus(dir, now)
 			rec, _ := agentview.ReadRecoveryStatus(dir, cfgPath, now)
-			activeAdj := listActiveAdjustments(dir)
+			activeAdj, err := agentview.ActiveAdjustments(dir)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
+			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, command, map[string]any{
 					"permissions":        perm,
@@ -709,7 +724,10 @@ func newAgentAutomationPauseCmd(pause bool) *cobra.Command {
 				"emergency_paused": pause,
 				"actor":            "cli",
 			})
-			activeAdj := listActiveAdjustments(dir)
+			activeAdj, err := agentview.ActiveAdjustments(dir)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
+			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, command, map[string]any{
 					"permissions":              perm,
@@ -728,20 +746,6 @@ func newAgentAutomationPauseCmd(pause bool) *cobra.Command {
 	}
 	c.Flags().Bool("yes", false, cli.T("确认执行该操作", "confirm this action"))
 	return c
-}
-
-func listActiveAdjustments(dir string) []agentview.AdjustmentItem {
-	items, err := agentview.ListAdjustments(dir, "", 200)
-	if err != nil {
-		return []agentview.AdjustmentItem{}
-	}
-	out := []agentview.AdjustmentItem{}
-	for _, it := range items {
-		if it.Status == "active" || it.Status == "expired_pending_revoke" || it.Status == "executing" || it.Status == "revoking" {
-			out = append(out, it)
-		}
-	}
-	return out
 }
 
 func recordAutomationAudit(dir, kind string, payload map[string]any) {

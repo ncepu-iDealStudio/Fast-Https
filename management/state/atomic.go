@@ -43,15 +43,6 @@ func ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func writeJSON(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	return WriteFile(path, data, 0o600)
-}
-
 func readJSON(path string, v any) error {
 	data, err := ReadFile(path)
 	if err != nil {

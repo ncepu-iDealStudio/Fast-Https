@@ -25,10 +25,10 @@ Windows 上 `core.autocrlf=true` 会自动把工作区转成 CRLF，所以：
 | 归档 / Docker / Windows | 无 | `./config` | `.` | `./logs` | `.` |
 | deb / rpm / apk | `-tags=rpm` | `/etc/fast-https` | `/usr/share/fast-https` | `/var/log/fast-https` | `/run/fast-https` |
 
-- 基址常量在 `config/base_dir.go`（`!rpm`）与 `config/base_dir_rpm.go`（`rpm`），改一处必须两处一起改。
+- 基址常量在 `config/internal/model/base_dir.go`（`!rpm`）与 `config/internal/model/base_dir_rpm.go`（`rpm`），改一处必须两处一起改。
 - 该 tag 名叫 `rpm`，但 deb 和 apk 也用（goreleaser 的 `linux-pkg` 构建共用）。
-- 改完必须跑：`go test ./config/...` + `go test -tags=rpm -run TestPackageLayoutPaths ./config/`。
-- 归档布局的路径**一个字都不能变**，`config/paths_layout_test.go` 逐字锁住。
+- 改完必须跑：`go test ./config/...` + `go test -tags=rpm -run TestPackageLayoutPaths ./config/internal/model/`。
+- 归档布局的路径**一个字都不能变**，`config/internal/model/model_test.go` 的 `TestArchiveLayoutPaths` 逐字锁住。
 
 ### 3. 生成物不能手改
 
@@ -100,8 +100,8 @@ go test ./...                              # 全量单元与 E2E
 go test -race ./...                        # 提交前
 go test ./tests/packaging                  # 行尾、打包清单、轮转配置守卫
 sh tests/packaging/distro/run.sh all        # 容器里真装一遍（deb/upgrade/rpm/apk，需要 docker）
-go run . check                             # 归档布局下校验配置
-go run . config path --json                # 打印运行期四个绝对路径
+go run . config validate                   # 归档布局下校验配置
+go run . config path --json                # 打印运行期路径
 
 go run ./tools/manpage                     # 重新生成 man 页
 go run ./tools/docgen                      # 重新生成 usage.html
@@ -116,7 +116,7 @@ Windows 上并行跑测试偶发 `Access is denied`，用 `go test -p 1 ./...`�
 
 | 位置 | 改这里意味着什么 |
 | --- | --- |
-| `config/` | 配置解析、路径基准、校验。改路径先看 `base_dir*.go` 与 `consts.go` |
+| `config/` | 配置解析、路径基准、校验。改路径先看 `config/internal/model/` 下的 `base_dir*.go` 与 `consts.go` |
 | `cmd/` | 命令行。新增子命令要重新生成 man 页 |
 | `management/` | 管理核心：状态目录、配置事务、只读视图、受控 reload、`rtclient`（读本机 `/runtime`）、`monview`（读 Monitor 文件）。不允许依赖 `runtime/` 或 `core` |
 | `runtime/` | 监听、连接、请求/响应、reload、进程内运行状态计数（本机 `GET /runtime` 在 `cmd/`） |
@@ -133,7 +133,7 @@ Windows 上并行跑测试偶发 `Access is denied`，用 `go test -p 1 ./...`�
 2. `go test ./...` 全绿
 3. 改了命令树/usage.md → 重新生成对应产物
 4. 改了打包脚本或安装布局 → `go test ./tests/packaging`，再 `sh tests/packaging/distro/run.sh all` 确认真能装上
-5. 改了运行期路径 → 两种布局各自 `check` 一遍
+5. 改了运行期路径 → 两种布局各自执行 `config validate`
 6. 行为变化同步 `docs/feature/`，结构变化同步 `docs/architecture-map.md`
 7. 新增/修改配置项与 CLI：确认桌面端有对应入口与测试（见硬规则 6），跑了 `cd desktop && go test ./internal/...`、前端 `npm run typecheck` 与 `npm run i18n:check`
 

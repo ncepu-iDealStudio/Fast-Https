@@ -195,11 +195,21 @@ func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Durat
 func (st *Store) watchObservations(ctx context.Context, cfg Config) {
 	stopHistory := st.startHistory(cfg.StateDir)
 	defer stopHistory()
-	if cfg.AutoRestartHang {
-		st.recovery = &hangController{}
-	}
+	var healthPort int
 	for ctx.Err() == nil {
-		delay, err := st.refreshObservation(ctx, cfg)
+		current, loadErr := cfg.automationConfig()
+		if loadErr != nil {
+			// 权限文件损坏时仍更新观测，但不允许任何恢复动作。
+			current = cfg
+			current.EmergencyPaused = true
+		}
+		if !current.AutoRestartHang {
+			st.recovery = nil
+		} else if st.recovery == nil || current.HealthPort != healthPort {
+			st.recovery = &hangController{}
+		}
+		healthPort = current.HealthPort
+		delay, err := st.refreshObservation(ctx, current)
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)
 			delay = 5 * time.Second

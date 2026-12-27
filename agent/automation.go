@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -31,23 +32,6 @@ CREATE INDEX IF NOT EXISTS agent_maintenance_status_idx ON agent_maintenance(sta
 	return err
 }
 
-// MaintenanceRecord 对应 agent_maintenance 表中的一条计划维护记录（9F.3）。
-type MaintenanceRecord struct {
-	MaintenanceID string `json:"maintenance_id"`
-	Status        string `json:"status"` // active | pending_recheck | ended
-	Target        string `json:"target"`
-	Reason        string `json:"reason"`
-	NotifyScope   string `json:"notify_scope"`
-	StartedAt     string `json:"started_at"`
-	EndsAt        string `json:"ends_at"`
-	EndedAt       string `json:"ended_at,omitempty"`
-	Actor         string `json:"actor"`
-	PauseVerified bool   `json:"pause_verified"`
-	PostCheckJSON string `json:"post_check_json,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
-}
-
 // maintenanceBlockState 检查是否存在生效中或退出后待复核的计划维护。
 // 若维护已到 ends_at，自动转为 pending_recheck 并保持自动化暂停，直到退出复核通过（9F.3）。
 func (s *Store) maintenanceBlockState(now time.Time) (bool, string) {
@@ -62,8 +46,11 @@ func (s *Store) maintenanceBlockState(now time.Time) (bool, string) {
 SELECT maintenance_id, status, ends_at FROM agent_maintenance
 WHERE status IN ('active', 'pending_recheck')
 ORDER BY created_at DESC LIMIT 1`).Scan(&id, &status, &endsAt)
-	if errors.Is(err, sql.ErrNoRows) || err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, ""
+	}
+	if err != nil {
+		return true, "maintenance_status_unavailable"
 	}
 	if status == "active" {
 		if exp, perr := time.Parse(time.RFC3339, endsAt); perr == nil && !now.Before(exp) {
@@ -205,21 +192,106 @@ func EvaluateAutoAdjustment(in AutoAdjustEvalInput) AutoAdjustDecision {
 	}
 }
 
-// RecordAutoDecisionAudit 记录 9F.5 演练（dry_run）或阻断告警审计，不产生任何真实配置修改。
-func (s *Store) RecordAutoDecisionAudit(dec AutoAdjustDecision, detail map[string]any, now time.Time) error {
-	if now.IsZero() {
-		now = time.Now().UTC()
+// runAdjustmentDrill 只消费已有建议和临时策略。禁止旧配置中的 false 把演练变成写操作。
+func (s *Store) runAdjustmentDrill(ctx context.Context, cfg Config, now time.Time) error {
+	cfg, err := cfg.automationConfig()
+	if err != nil || (!cfg.AutoRateLimit && !cfg.AutoRevokeRateLimit) {
+		return err
 	}
-	payload := map[string]any{
-		"action":      dec.Action,
-		"decision":    dec.Decision,
-		"stop_reason": dec.StopReason,
-		"dry_run":     dec.DryRun,
-		"alert_human": dec.AlertHuman,
+	cfg.AutoAdjustmentDryRun = nil // EvaluateAutoAdjustment 默认仅演练
+	var id, status, started, proposed, current, owner, until string
+	var pid, duration int
+	var generation uint64
+	err = s.db.QueryRowContext(ctx, `SELECT adjustment_id,status,server_pid,server_started_at,config_generation,
+ proposed_value_json,current_value_json,owner_token,observe_until,duration_seconds
+ FROM agent_adjustment WHERE kind='global_rate_limit' AND target_scope='global_per_ip'
+ AND mode='controllable' AND scope_mismatch=0 AND detected_site=''
+ AND (status IN ('active','expired_pending_revoke') OR
+ (status='suggested' AND julianday(expires_at)>julianday(?)))
+ ORDER BY status='suggested',updated_at DESC LIMIT 1`, now.Format(time.RFC3339)).Scan(
+		&id, &status, &pid, &started, &generation, &proposed, &current, &owner, &until, &duration)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
-	for k, v := range detail {
-		payload[k] = v
+	if err != nil {
+		return err
 	}
-	raw, _ := json.Marshal(payload)
-	return s.Audit("auto_adjustment_decision", string(raw), now)
+	apply := status == "suggested"
+	if apply && !cfg.AutoRateLimit || !apply && !cfg.AutoRevokeRateLimit {
+		return nil
+	}
+	var before, after AdjustmentValue
+	if json.Unmarshal([]byte(current), &before) != nil || json.Unmarshal([]byte(proposed), &after) != nil {
+		return errors.New("invalid adjustment values")
+	}
+	in := AutoAdjustEvalInput{Config: cfg, Now: now, DurationSeconds: duration, ProposedRate: after.Rate, ProposedBurst: after.Burst}
+	sample, _, err := loadObservation(cfg.MonitorDir)
+	if err != nil {
+		return err
+	}
+	fresh := sample != nil && sample.Collection == "ok" && sample.Server.PID == pid && sample.Server.Start == started &&
+		!sample.At.After(now) && now.Sub(sample.At).Milliseconds()/3 < sample.Interval
+	var point historyPoint
+	if fresh {
+		record, ok := summarize(sample)
+		fresh = ok
+		point = record.point
+		var upstream struct {
+			Unhealthy int `json:"unhealthy"`
+		}
+		_ = json.Unmarshal(sample.doc["upstream"], &upstream)
+		in.UpstreamFaultOnly = upstream.Unhealthy > 0
+	}
+	if apply {
+		in.Action = "apply_rate_limit"
+		var last string
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(at),''),COUNT(*) FROM agent_audit
+ WHERE kind='auto_adjustment_decision' AND at>? AND json_extract(payload_json,'$.action')='apply_rate_limit'
+ AND json_extract(payload_json,'$.decision')='dry_run_recorded' AND json_extract(payload_json,'$.adjustment_id')<>?`,
+			now.Add(-time.Hour).Format(time.RFC3339), id).Scan(&last, &in.RecentExecsInOneHour)
+		if err != nil {
+			return err
+		}
+		in.LastAutoExecAt, _ = time.Parse(time.RFC3339, last)
+	} else {
+		switch {
+		case status == "expired_pending_revoke" || isObserveExpired(until, now):
+			in.Action = "revoke_expired"
+		case fresh && ((point.ErrorRatio != nil && *point.ErrorRatio >= 0.05) || (point.P95MS != nil && *point.P95MS >= 500)):
+			in.Action = "rollback_deterioration"
+		case fresh && point.HostCPU != nil && *point.HostCPU < 0.7 && point.HostMemory != nil && *point.HostMemory < 0.8 &&
+			point.ErrorRatio != nil && *point.ErrorRatio < 0.05 && point.P95MS != nil && *point.P95MS < 500:
+			in.Action = "revoke_pressure_relief"
+		default:
+			return nil
+		}
+	}
+	_, in.MaintenanceReason = s.maintenanceBlockState(now)
+	if live := fetchLiveControlFromRuntime(ctx, cfg.RuntimeURL); live != nil {
+		in.RuntimeReachable = true
+		in.EvidenceConflict = !fresh || live.PID != pid || live.StartedAt != started || live.ConfigGeneration != generation
+		if apply {
+			in.AdminModifiedValue = live.OverlayActive || live.Rate != before.Rate || live.Burst != before.Burst
+		} else {
+			in.AdminModifiedValue = !live.OverlayActive || owner == "" || live.Owner != owner || live.Rate != after.Rate || live.Burst != after.Burst
+		}
+	}
+	return s.RecordAutoDecisionAudit(EvaluateAutoAdjustment(in), id, now)
+}
+
+// 状态不变时不重复写审计，重启后也保留去重结果。
+func (s *Store) RecordAutoDecisionAudit(dec AutoAdjustDecision, id string, now time.Time) error {
+	raw, err := json.Marshal(struct {
+		AutoAdjustDecision
+		ID string `json:"adjustment_id"`
+	}{dec, id})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO agent_audit(at,task_id,kind,payload_json)
+ SELECT ?, '', 'auto_adjustment_decision', ? WHERE COALESCE((
+ SELECT payload_json FROM agent_audit WHERE kind='auto_adjustment_decision'
+ AND json_extract(payload_json,'$.adjustment_id')=? ORDER BY id DESC LIMIT 1),'')<>?`,
+		now.UTC().Format(time.RFC3339), string(raw), id, string(raw))
+	return err
 }

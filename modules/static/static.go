@@ -233,6 +233,14 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	rngStart, rngEnd := int64(-1), int64(-1)
 	if rr.Req != nil && rr.Req.Method == "GET" {
 		if spec := rr.Req.HeaderFold("Range"); spec != "" {
+			// 当前静态响应只提供 Last-Modified。If-Range 需精确匹配到秒，
+			// 无法验证的实体标签、无效日期或文件变更均回退完整响应。
+			if validator := rr.Req.HeaderFold("If-Range"); validator != "" {
+				t, err := http.ParseTime(validator)
+				if err != nil || !modtime.Truncate(time.Second).Equal(t) {
+					spec = ""
+				}
+			}
 			s, e, st := parseRange(spec, file_size)
 			if st < 0 {
 				// 416：范围无法满足
@@ -448,13 +456,8 @@ func parseRange(spec string, size int64) (int64, int64, int) {
 // directoryRedirect 判断请求指向一个真实存在的目录却没有结尾斜杠，
 // 返回应当 301 过去的地址（query 原样带上）。
 func directoryRedirect(root, reqPath, filePath string) (string, bool) {
-	if reqPath == "" || strings.HasSuffix(reqPath, "/") {
-		return "", false
-	}
 	pathOnly, query, _ := strings.Cut(reqPath, "?")
-	// 末段带 "." 基本是文件请求（css/js/图片/html），跳过这次 Stat，
-	// 不给每个静态资源都多叠一次系统调用。
-	if last := pathOnly[strings.LastIndex(pathOnly, "/")+1:]; last == "" || strings.Contains(last, ".") {
+	if pathOnly == "" || strings.HasSuffix(pathOnly, "/") {
 		return "", false
 	}
 	fsPath, _, _ := strings.Cut(filePath, "?")

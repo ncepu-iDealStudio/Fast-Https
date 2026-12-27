@@ -27,6 +27,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "agent: %v\n", err)
 		os.Exit(1)
 	}
+	cfg.configPath = *configPath
 	if *monitorDir != "" {
 		cfg.MonitorDir = *monitorDir
 	}
@@ -107,7 +108,7 @@ func main() {
 	defer eventsStore.Close()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	var nextCertCheck, nextPrune time.Time
+	var nextCertCheck, nextPrune, nextDrill time.Time
 	for {
 		now := time.Now()
 		checkCerts := !now.Before(nextCertCheck)
@@ -117,6 +118,12 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
+		}
+		if !now.Before(nextDrill) {
+			if err := eventsStore.runAdjustmentDrill(ctx, cfg, time.Now().UTC()); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "agent: adjustment drill: %v\n", err)
+			}
+			nextDrill = time.Now().Add(10 * time.Second)
 		}
 		if !now.Before(nextPrune) {
 			if perr := eventsStore.pruneOldRecords(now); perr == nil {

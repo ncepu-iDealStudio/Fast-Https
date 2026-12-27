@@ -16,6 +16,7 @@ type HistorySample struct {
 	Gap            bool      `json:"gap_before,omitempty"`
 	Interval       int64     `json:"interval_ms"`
 	Instance       string    `json:"instance,omitempty"`
+	ServerInstance string    `json:"server_instance,omitempty"`
 	RuntimeOK      bool      `json:"runtime_ok"`
 	CPU            *float64  `json:"cpu_cores,omitempty"`
 	RSS            *uint64   `json:"memory_bytes,omitempty"`
@@ -188,7 +189,7 @@ func ReadMetricHistoryQuery(dir string, q MetricHistoryQuery) (MetricHistory, er
 					p.InBPS, p.OutBPS, p.P95MS = nil, nil, nil
 				}
 			}
-			if p.Gap || p.Instance != prev.Instance || p.Instance == "" || p.RuntimeOK != prev.RuntimeOK {
+			if p.Gap || p.Instance != prev.Instance || p.ServerInstance != prev.ServerInstance || p.Instance == "" || p.RuntimeOK != prev.RuntimeOK {
 				segment++
 			}
 		}

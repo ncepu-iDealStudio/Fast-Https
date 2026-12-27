@@ -268,7 +268,7 @@
 | 仓库根目录 | `go build ./...`、`go vet ./...`、`go vet -tags=rpm ./...`、`go test ./...`、`go test -race ./...` | 记录平台、通过、失败、跳过及原因。Windows 并行冲突可用 `-p 1` 复核 |
 | `desktop/` | `go build ./...`、`go test ./...` | Wails 服务、命令参数、路径及启停测试通过 |
 | `desktop/frontend/` | `npm run typecheck`、`npm run i18n:check`、`npm run build` | 类型、双语键和生产构建通过。另做中英文、主题切换、折叠侧栏与小窗口实测 |
-| 涉及发布布局时 | `go test ./config/...`、`go test -tags=rpm -run TestPackageLayoutPaths ./config/`、`go test ./tests/packaging` | 归档与系统包路径正确，按实际改动补装包与升级演练 |
+| 涉及发布布局时 | `go test ./config/...`、`go test -tags=rpm -run TestPackageLayoutPaths ./config/internal/model/`、`go test ./tests/packaging` | 归档与系统包路径正确，按实际改动补装包与升级演练 |
 | 涉及命令或用法时 | `go run ./tools/manpage`、`go run ./tools/docgen`、`go test ./tools/manpage ./tools/docgen` | 更新命令规范、用法和生成物，生成文件不手改 |
 
 ### 贯穿演示与用户试用

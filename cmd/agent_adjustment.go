@@ -199,7 +199,9 @@ func buildAdjustmentPreview(dir string, item agentview.AdjustmentItem, policy ag
 	}
 	if policy.MaintenanceActive {
 		reasons = append(reasons, "maintenance_active: 当前处于维护模式或紧急暂停状态，禁止执行新调节")
-	} else if mnt, merr := agentview.ReadMaintenanceStatus(dir, now); merr == nil && mnt.AutomationPaused {
+	} else if mnt, merr := agentview.ReadMaintenanceStatus(dir, now); merr != nil {
+		reasons = append(reasons, "maintenance_unknown: 无法核实维护状态")
+	} else if mnt.AutomationPaused {
 		reasons = append(reasons, "maintenance_active: 当前处于计划维护或维护退出待复核阶段，禁止执行新调节")
 	}
 	if item.Status != "suggested" {
@@ -220,19 +222,21 @@ func buildAdjustmentPreview(dir string, item agentview.AdjustmentItem, policy ag
 	if item.PlanHash != "" && item.PlanHash != agentview.ComputeAdjustmentPlanHash(item) {
 		reasons = append(reasons, "plan_hash_mismatch: 计划内容哈希不一致")
 	}
-	if hasActiveTargetAdjustment(dir, item.TargetParam, item.AdjustmentID) {
+	if busy, err := hasActiveTargetAdjustment(dir, item.TargetParam, item.AdjustmentID); err != nil {
+		reasons = append(reasons, "target_unknown: 无法核实当前生效的调节")
+	} else if busy {
 		reasons = append(reasons, "target_busy: 同一调节目标已有活动中的调整，同一时间只允许一个活动调整")
 	}
 	if live == nil {
 		reasons = append(reasons, "control_unreachable: 无法连接运行中实例的本机控制通道")
 	} else {
-		if item.ServerPID > 0 && live.Server.PID != item.ServerPID {
+		if item.ServerPID <= 0 || live.Server.PID != item.ServerPID {
 			reasons = append(reasons, fmt.Sprintf("instance_changed: 运行实例 PID 已变化（%d → %d）", item.ServerPID, live.Server.PID))
 		}
-		if item.ServerStartedAt != "" && live.Server.StartedAt != item.ServerStartedAt {
+		if live.Server.StartedAt != item.ServerStartedAt || (live.Server.State == "running" && item.ServerStartedAt == "") {
 			reasons = append(reasons, "instance_changed: 运行实例启动时间已变化")
 		}
-		if item.ConfigGeneration > 0 && live.Server.ConfigGeneration != item.ConfigGeneration {
+		if live.Server.ConfigGeneration != item.ConfigGeneration {
 			reasons = append(reasons, fmt.Sprintf("config_generation_changed: 配置代次已变化（%d → %d）", item.ConfigGeneration, live.Server.ConfigGeneration))
 		}
 		if item.Kind == "global_rate_limit" {
@@ -287,7 +291,9 @@ func runAgentAdjustmentApprove(cmd *cobra.Command, id string) error {
 	if err != nil {
 		return &cli.CLIError{Command: command, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 	}
-	if mnt, merr := agentview.ReadMaintenanceStatus(dir, time.Now().UTC()); merr == nil && mnt.AutomationPaused {
+	if mnt, merr := agentview.ReadMaintenanceStatus(dir, time.Now().UTC()); merr != nil {
+		return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: merr.Error(), Cause: merr}
+	} else if mnt.AutomationPaused {
 		policy.MaintenanceActive = true
 	}
 	if !policy.AllowManualAdjustment {
@@ -333,7 +339,9 @@ func runAgentAdjustmentApprove(cmd *cobra.Command, id string) error {
 		_, _ = db.Exec(`UPDATE agent_adjustment SET status='expired', updated_at=? WHERE adjustment_id=? AND status='suggested'`, now.Format(time.RFC3339), id)
 		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "adjustment recommendation has expired"}
 	}
-	if hasActiveTargetAdjustment(dir, item.TargetParam, id) {
+	if busy, err := hasActiveTargetAdjustment(dir, item.TargetParam, id); err != nil {
+		return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+	} else if busy {
 		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "another active adjustment already exists for this target"}
 	}
 
@@ -341,13 +349,13 @@ func runAgentAdjustmentApprove(cmd *cobra.Command, id string) error {
 	if err != nil || !live.OK {
 		return &cli.CLIError{Command: command, Code: cli.CodeServiceDown, Message: "running server control endpoint is unreachable", Cause: err}
 	}
-	if item.ServerPID > 0 && live.Server.PID != item.ServerPID {
+	if item.ServerPID <= 0 || live.Server.PID != item.ServerPID {
 		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "server PID changed since recommendation was generated"}
 	}
-	if item.ServerStartedAt != "" && live.Server.StartedAt != item.ServerStartedAt {
+	if live.Server.StartedAt != item.ServerStartedAt || (live.Server.State == "running" && item.ServerStartedAt == "") {
 		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "server instance changed since recommendation was generated"}
 	}
-	if item.ConfigGeneration > 0 && live.Server.ConfigGeneration != item.ConfigGeneration {
+	if live.Server.ConfigGeneration != item.ConfigGeneration {
 		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "server config_generation changed since recommendation was generated"}
 	}
 	if live.RateLimit.Rate != item.CurrentValue.Rate || live.RateLimit.Burst != item.CurrentValue.Burst || live.RateLimit.OverlayActive != item.PreviousOverlayActive {
@@ -789,7 +797,9 @@ func newAgentAdjustmentsCreateGlobalCmd() *cobra.Command {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
 			defer tx.Rollback()
-			if err := insertAdjustmentItem(tx, next); err != nil {
+			if err := insertAdjustmentItem(tx, next); errors.Is(err, errAdjustmentExists) {
+				return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: err.Error(), Cause: err}
+			} else if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
 			if _, err := tx.Exec(`UPDATE agent_adjustment SET status='superseded', review_reason=?, updated_at=? WHERE adjustment_id=? AND status='suggested'`,
@@ -832,7 +842,7 @@ func newAgentAdjustmentsReconcileCmd() *cobra.Command {
 			const command = "agent.adjustments.reconcile"
 			yes, _ := cmd.Flags().GetBool("yes")
 			dir := resolvedAgentDir(cmd)
-			items, err := agentview.ListAdjustments(dir, "", 200)
+			items, err := agentview.ActiveAdjustments(dir)
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
@@ -860,11 +870,6 @@ func newAgentAdjustmentsReconcileCmd() *cobra.Command {
 				defer db.Close()
 			}
 			for _, it := range items {
-				switch it.Status {
-				case "executing", "active", "revoking", "expired_pending_revoke":
-				default:
-					continue
-				}
 				nextStatus := it.Status
 				reason := ""
 				if live == nil {
@@ -986,6 +991,29 @@ func newAgentAdjustmentsPolicyCmd() *cobra.Command {
 	return c
 }
 
+// 只接受最新连续段。进程标识 PID:创建时间 与运行时 PID@启动时间是两种不同的时钟。
+func currentAdjustmentSamples(samples []agentview.HistorySample, live ControlStateResponse, now time.Time) []agentview.HistorySample {
+	started, err := time.Parse(time.RFC3339Nano, live.Server.StartedAt)
+	if err != nil || !live.OK || live.Server.PID <= 0 || live.Server.State != "running" || len(samples) == 0 {
+		return nil
+	}
+	want := fmt.Sprintf("%d@%s", live.Server.PID, started.UTC().Format(time.RFC3339Nano))
+	last := samples[len(samples)-1]
+	if !last.RuntimeOK || last.Instance == "" || last.At.After(now) || now.Sub(last.At).Milliseconds()/3 >= last.Interval {
+		return nil
+	}
+	i := len(samples)
+	for i > 0 {
+		s := samples[i-1]
+		if s.Segment != last.Segment || s.Gap || !s.RuntimeOK || s.At.Before(started) ||
+			(s.ServerInstance != want && (s.ServerInstance != "" || s.Instance != want)) {
+			break
+		}
+		i--
+	}
+	return samples[i:]
+}
+
 func newAgentAdjustmentsEvaluateCmd() *cobra.Command {
 	var site string
 	var windowMinutes int
@@ -1012,20 +1040,16 @@ func newAgentAdjustmentsEvaluateCmd() *cobra.Command {
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
-			live, _, _ := fetchControlRateLimitState(context.Background())
-
+			live, _, liveErr := fetchControlRateLimitState(cmd.Context())
+			samples := currentAdjustmentSamples(hist.Samples, live, now)
+			if liveErr != nil {
+				samples = nil
+			}
 			var completed, rejected, resp5xx uint64
 			var badSamples int
-			var winSecs, qpsSum, hcpuMax, hmemMax, pcpuMax, p95Max float64
+			var winSecs, badSecs, qpsSum, hcpuMax, hmemMax, p95Max float64
 			var qpsN int
-			var instanceID string
-			for _, s := range hist.Samples {
-				if !s.RuntimeOK {
-					continue
-				}
-				if s.Instance != "" {
-					instanceID = s.Instance
-				}
+			for _, s := range samples {
 				if s.WindowSeconds != nil {
 					winSecs += *s.WindowSeconds
 				}
@@ -1051,13 +1075,15 @@ func newAgentAdjustmentsEvaluateCmd() *cobra.Command {
 				if s.HostMemory != nil && *s.HostMemory > hmemMax {
 					hmemMax = *s.HostMemory
 				}
-				if s.CPU != nil && *s.CPU > pcpuMax {
-					pcpuMax = *s.CPU
-				}
 				press := (s.HostCPU != nil && *s.HostCPU >= 0.80) || (s.HostMemory != nil && *s.HostMemory >= 0.85) || (s.CPU != nil && *s.CPU >= 0.75)
 				deg := (s.P95MS != nil && *s.P95MS >= 500) || (s.ErrorRatio != nil && *s.ErrorRatio >= 0.05)
 				if press && deg {
 					badSamples++
+					if s.WindowSeconds != nil {
+						badSecs += *s.WindowSeconds
+					}
+				} else {
+					badSamples, badSecs = 0, 0
 				}
 			}
 			created := []agentview.AdjustmentItem{}
@@ -1069,7 +1095,7 @@ func newAgentAdjustmentsEvaluateCmd() *cobra.Command {
 			if qpsN > 0 {
 				qpsMean = qpsSum / float64(qpsN)
 			}
-			if winSecs >= 30 && badSamples >= 3 {
+			if badSecs >= 30 && badSamples >= 3 {
 				db, err := openAgentWritableDB(dir, command)
 				if err != nil {
 					return err
@@ -1094,7 +1120,7 @@ func newAgentAdjustmentsEvaluateCmd() *cobra.Command {
 					Kind:                  "global_rate_limit",
 					Mode:                  mode,
 					Status:                "suggested",
-					InstanceID:            instanceID,
+					InstanceID:            samples[len(samples)-1].Instance,
 					ServerPID:             live.Server.PID,
 					ServerStartedAt:       live.Server.StartedAt,
 					ConfigGeneration:      live.Server.ConfigGeneration,
@@ -1135,27 +1161,29 @@ func newAgentAdjustmentsEvaluateCmd() *cobra.Command {
 				item.PlanHash = agentview.ComputeAdjustmentPlanHash(item)
 				item.AdjustmentID = "adj_" + item.PlanHash[:12]
 				tx, err := db.Begin()
-				if err == nil {
-					if ierr := insertAdjustmentItem(tx, item); ierr == nil {
-						_ = insertAdjustmentAudit(tx, at, "", "adjustment_suggested", map[string]any{
-							"adjustment_id": item.AdjustmentID, "kind": item.Kind, "mode": item.Mode, "scope_mismatch": item.ScopeMismatch,
-						})
-						if tx.Commit() == nil {
-							created = append(created, item)
-						}
-					} else {
-						_ = tx.Rollback()
-					}
+				if err != nil {
+					return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+				}
+				defer tx.Rollback()
+				inserted, err := saveEvaluatedAdjustment(tx, &item, now)
+				if err != nil {
+					return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+				}
+				if err := tx.Commit(); err != nil {
+					return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+				}
+				if inserted {
+					created = append(created, item)
 				}
 			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, command, map[string]any{
 					"created":        created,
-					"evaluated_rows": len(hist.Samples),
+					"evaluated_rows": len(samples),
 					"bad_samples":    badSamples,
 				}, nil)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "evaluated %d samples, created %d recommendation(s)\n", len(hist.Samples), len(created))
+			fmt.Fprintf(cmd.OutOrStdout(), "evaluated %d samples, created %d recommendation(s)\n", len(samples), len(created))
 			return nil
 		},
 	}
@@ -1193,20 +1221,14 @@ func openAgentWritableDB(dir, command string) (*sql.DB, error) {
 	return db, nil
 }
 
-func hasActiveTargetAdjustment(dir, targetParam, excludeID string) bool {
-	items, err := agentview.ListAdjustments(dir, "", 200)
-	if err != nil {
-		return false
-	}
+func hasActiveTargetAdjustment(dir, targetParam, excludeID string) (bool, error) {
+	items, err := agentview.ActiveAdjustments(dir)
 	for _, it := range items {
-		if it.AdjustmentID == excludeID || it.TargetParam != targetParam {
-			continue
-		}
-		if it.Status == "executing" || it.Status == "active" || it.Status == "expired_pending_revoke" || it.Status == "revoking" {
-			return true
+		if it.AdjustmentID != excludeID && it.TargetParam == targetParam {
+			return true, nil
 		}
 	}
-	return false
+	return false, err
 }
 
 func isRFC3339Expired(raw string, now time.Time) bool {
@@ -1232,8 +1254,10 @@ SET status=?, owner_token=CASE WHEN ?<>'' THEN ? ELSE owner_token END,
     apply_operation_id=CASE WHEN ?<>'' THEN ? ELSE apply_operation_id END,
     revoke_operation_id=CASE WHEN ?<>'' THEN ? ELSE revoke_operation_id END,
     updated_at=?
-WHERE adjustment_id=? AND status=?`,
-		to, owner, owner, applyOpID, applyOpID, revokeOpID, revokeOpID, at, id, from)
+WHERE adjustment_id=? AND status=? AND (? <> 'executing' OR NOT EXISTS (
+ SELECT 1 FROM agent_adjustment busy WHERE busy.target_param=agent_adjustment.target_param
+ AND busy.status IN ('active','expired_pending_revoke','executing','revoking')))`,
+		to, owner, owner, applyOpID, applyOpID, revokeOpID, revokeOpID, at, id, from, to)
 	if err != nil {
 		return false, err
 	}
@@ -1282,6 +1306,36 @@ func insertAdjustmentAudit(tx *sql.Tx, at, taskID, kind string, payload map[stri
 	return err
 }
 
+// 相同计划未到期或已被忽略时不重复创建。过期后重新评估产生独立编号。
+func saveEvaluatedAdjustment(tx *sql.Tx, item *agentview.AdjustmentItem, now time.Time) (bool, error) {
+	at := now.Format(time.RFC3339)
+	if _, err := tx.Exec(`UPDATE agent_adjustment SET status='expired', updated_at=?
+ WHERE plan_hash=? AND status='suggested' AND julianday(expires_at)<=julianday(?)`, at, item.PlanHash, at); err != nil {
+		return false, err
+	}
+	var prior, expired int
+	if err := tx.QueryRow("SELECT COUNT(*),COUNT(*) FILTER (WHERE status='expired') FROM agent_adjustment WHERE plan_hash=?", item.PlanHash).Scan(&prior, &expired); err != nil {
+		return false, err
+	}
+	if prior != expired {
+		return false, nil
+	}
+	if expired > 0 {
+		item.AdjustmentID += fmt.Sprintf("_%d", now.UnixNano())
+	}
+	if err := insertAdjustmentItem(tx, *item); errors.Is(err, errAdjustmentExists) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	err := insertAdjustmentAudit(tx, at, "", "adjustment_suggested", map[string]any{
+		"adjustment_id": item.AdjustmentID, "kind": item.Kind, "mode": item.Mode, "scope_mismatch": item.ScopeMismatch,
+	})
+	return err == nil, err
+}
+
+var errAdjustmentExists = errors.New("adjustment already exists")
+
 func insertAdjustmentItem(tx *sql.Tx, item agentview.AdjustmentItem) error {
 	sites := item.AffectedSites
 	if sites == nil {
@@ -1306,21 +1360,28 @@ func insertAdjustmentItem(tx *sql.Tx, item agentview.AdjustmentItem) error {
 	if item.PreviousOverlayActive {
 		prevOv = 1
 	}
-	_, err := tx.Exec(`
-INSERT OR IGNORE INTO agent_adjustment (
+	res, err := tx.Exec(`
+INSERT INTO agent_adjustment (
   adjustment_id, kind, mode, status, instance_id, server_pid, server_started_at, config_generation,
   detected_site, target_scope, affected_sites_json, scope_mismatch, target_param, unit,
   current_value_json, proposed_value_json, applied_value_json, previous_overlay_active, config_value_json,
   duration_seconds, evidence_window_seconds, evidence_json, benefit, risk, invalidation_condition, revoke_condition,
   source_task_id, source_incident_id, owner_token, apply_operation_id, revoke_operation_id, plan_hash,
   created_at, updated_at, expires_at, applied_at, observe_until, revoked_at, review_reason, note
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(adjustment_id) DO NOTHING`,
 		item.AdjustmentID, item.Kind, item.Mode, item.Status, item.InstanceID, item.ServerPID, item.ServerStartedAt, item.ConfigGeneration,
 		item.DetectedSite, item.TargetScope, string(sitesRaw), sm, item.TargetParam, item.Unit,
 		string(curRaw), string(propRaw), string(appRaw), prevOv, string(cfgRaw),
 		item.DurationSeconds, item.EvidenceWindowSeconds, evRaw, item.Benefit, item.Risk, item.InvalidationCondition, item.RevokeCondition,
 		item.SourceTaskID, item.SourceIncidentID, item.OwnerToken, item.ApplyOperationID, item.RevokeOperationID, item.PlanHash,
 		item.CreatedAt, item.UpdatedAt, item.ExpiresAt, item.AppliedAt, item.ObserveUntil, item.RevokedAt, item.ReviewReason, item.Note)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return errAdjustmentExists
+	}
 	return err
 }
 

@@ -331,8 +331,8 @@ ON CONFLICT(id) DO UPDATE SET
 }
 
 const (
-	agentRetentionAge   = 30 * 24 * time.Hour
-	agentMinAuditRows   = 5000
+	agentRetentionAge = 30 * 24 * time.Hour
+	agentMinAuditRows = 5000
 )
 
 // pruneOldRecords 定期清理超过保留期的终态大载荷与历史记录，防止长期运行写满磁盘。
@@ -349,7 +349,7 @@ func (s *Store) pruneOldRecords(now time.Time) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_alert
- WHERE status IN ('sent', 'failed', 'expired', 'superseded', 'unknown') AND event_ms < ?`, cutoffMS); err != nil {
+ WHERE status IN ('sent', 'failed', 'expired', 'superseded', 'unknown', 'suppressed') AND event_ms < ?`, cutoffMS); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_recovery_simulation
@@ -441,6 +441,9 @@ VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?,?)`,
 	}
 	if n > 0 && (s.alertTarget != "" || ev.Type == "recovered" || ev.Type == "high_load_recovered" || ev.Type == "disk_low_recovered") {
 		if err := queueAlert(tx, s.alertTarget, ev, id, now); err != nil {
+			return false, err
+		}
+		if err := suppressMaintenanceAlerts(tx, s.alertTarget); err != nil {
 			return false, err
 		}
 	}

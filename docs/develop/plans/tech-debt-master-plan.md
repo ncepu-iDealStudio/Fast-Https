@@ -178,7 +178,7 @@
 ## 5. 静态文件与压缩（modules/static、modules/compress、rewrite）
 
 - [ ] **STA-001** [P1][缺陷] 静态文件无 ETag，`If-None-Match` 不支持 — `modules/static/static.go:221,307` — 仅靠秒级 `Last-Modified` 验证 — 生成弱 ETag（size+mtime），实现 RFC 9110 §13.2.2 条件优先级。
-- [ ] **STA-002** [P1][缺陷] Range 不支持 `If-Range` — `modules/static/static.go:229` — 客户端可能拼接出损坏文件 — 校验 `If-Range`，不匹配返回 200 完整内容。
+- [x] **STA-002** 静态文件按秒校验 If-Range，验证失败返回完整响应。
 - [ ] **STA-003** [P2][缺陷] 多段 Range 被静默忽略 — `modules/static/static.go:410` — 行为未定义 — 实现 `multipart/byteranges` 或明确返回整文件并记录。
 - [ ] **STA-004** [P2][缺陷] `int(payloadLen)` 在 32 位平台超大文件溢出 — `modules/static/static.go:307` — 错误的 `Content-Length` — 使用 `strconv.FormatInt(int64)`。
 - [ ] **STA-005** [P1][性能] HTTP/2 静态响应把整个文件读入内存 — `modules/static/static.go:338` — 大文件并发下内存暴涨 — 流式写出（`io.Copy` 到 ResponseWriter）。
@@ -187,7 +187,7 @@
 - [ ] **STA-008** [P2][可靠性] 静态写出路径 15 处错误被忽略 — `modules/static/static.go:41,46,73,76,224,239,273,326,331,340,360,369,373,376,387`（G104） — 客户端断开等错误不可见 — 统一处理并计数。
 - [ ] **STA-009** [P2][性能] 每请求 `strings.Split` 查 MIME — performance-followup PERF-033 — 预建扩展名表。
 - [ ] **STA-010** [P2][功能缺失] 未使用预压缩文件（`.gz`/`.br` 旁路文件，即 nginx `gzip_static`） — `modules/static` — 每次实时压缩浪费 CPU — 存在同名预压缩文件且客户端接受时直接发送。
-- [ ] **STA-011** [P3][文档] `nginx-core-gap.md` 仍称“brotli 库仍在，响应路径不使用” — `docs/nginx-core-gap.md` 第 4 节第 5 条 — 实际 br 已接入静态与代理协商（`modules/static/static.go:268-272`、`modules/proxy/compress.go:57-62`）— 更新该文档（与 DOC-002 合并处理）。
+- [x] **STA-011** 已合并到 DOC-002。
 - [ ] **STA-012** [P2][安全] 压缩已压缩类型/含秘密页面的 BREACH 风险未评估 — `modules/compress` — 已有 `zip_skip_types` 跳过列表（`modules/static/compression.go:18`、`modules/proxy/compress.go:53`），但对含 CSRF token 的动态 HTML 压缩有 BREACH 风险且无最小长度阈值 — 评估默认跳过列表是否覆盖常见已压缩类型，增加最小压缩长度，并在文档中说明 BREACH 风险。
 - [ ] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
 - [ ] **STA-014** [P2][可观测性] `rewrite`、`dev_mod` 响应漏记访问日志（S-29） — `modules/rewrite/rewrite.go:15-40`、`modules/dev_mod/dev_mod.go:15-20` — 补访问日志。
@@ -333,7 +333,7 @@
 - [ ] **MGT-002** [P2][并发] 锁释放只按 PID 校验 — `management/state/dir.go:157-168` — 每次加锁生成 token，释放时核验。
 - [ ] **MGT-003** [P2][并发] 同进程无条件可重入 — `management/state/dir.go:139-143` — 同进程并发操作不互斥。
 - [ ] **MGT-004** [P2][可靠性] 锁记录写入非原子 — `management/state/dir.go:100,116-129`（G302）。
-- [ ] **MGT-005** [P2][可维护性] `writeJSON` 未使用 — `management/state/atomic.go:46`（U1000） — 删除。
+- [x] **MGT-005** 移除 management/state 中无调用方的 writeJSON。
 - [ ] **MGT-006** [P1][可靠性] 配置版本快照无保留策略 — `management/cfgver/cfgver.go:145-196` — 状态目录无限增长 — 增加 `max_versions`/容量上限与清理命令。
 - [ ] **MGT-007** [P2][安全] 删除版本未校验版本名合法 — `management/cfgver/cfgver.go:613-645` — 要求 `IsVersionName`。
 - [ ] **MGT-008** [P2][安全] 恢复证书不校验快照哈希 — `management/cfgver/cfgver.go:240-263` — 先校验再原子替换。
@@ -373,7 +373,7 @@
 
 ### 9.4 CLI 命令与体验
 
-- [ ] **CLI-030** [P2][可维护性] 未使用函数 `resolveDiffCandidate`、`siteFlagChanged`、`fillSiteCerts` — `cmd/internal/configcmd/cmd.go:319`、`cmd/internal/sitecmd/site.go:44,152`（U1000） — 删除（`fillSiteCerts` 还是 S-11 含空格文件名问题来源）。
+- [x] **CLI-030** 移除 resolveDiffCandidate、siteFlagChanged 和 fillSiteCerts。
 - [ ] **CLI-031** [P3][可维护性] 测试中未使用的 `contains`、`seedSite` — `cmd/internal/acmecmd/acme_test.go:581`、`cmd/internal/sitecmd/site_test.go:340`。
 - [ ] **CLI-032** [P2][可维护性] `addSiteWriteCommands` 139 行、`RunUpdate` 96 行、`collectAddInput` 89 行、`promptSite` 86 行 — `cmd/internal/sitecmd/site_write.go:15,278,187`、`cmd/internal/sitecmd/site.go:434`。
 - [ ] **CLI-033** [P2][可维护性] `promptACME` 101 行 — `cmd/internal/acmecmd/acme.go:226`。
@@ -408,7 +408,7 @@
 - [ ] **DSK-014** [P2][缺陷] reload 等待超时仍报告“正在启动” — `desktop/service.go:275-294`。
 - [ ] **DSK-015** [P2][可靠性] `QuitApp` 忽略停止错误，且遗留 monitor 孤儿进程（S-28） — `desktop/service.go:63-79`、`desktop/tray.go:67-70`。
 - [ ] **DSK-016** [P2][并发] `mainWindow` 包级变量无同步 — `desktop/service.go:24-31`。
-- [ ] **DSK-017** [P2][可维护性] `advancedArgs` 未使用 — `desktop/internal/siteops/editor.go:509`（U1000）。
+- [x] **DSK-017** 移除未使用的 advancedArgs，保留新建和差异更新路径。
 - [ ] **DSK-018** [P2][可维护性] `FriendlyMessage` 84 行字符串匹配错误翻译 — `desktop/internal/cli/friendly.go:62` — CLI 输出结构化错误码后按码映射。
 - [ ] **DSK-019** [P2][可维护性] `view/state.go` 820 行、`siteops/editor.go` 868 行 — 拆文件。
 
@@ -529,7 +529,7 @@
 - [ ] **FEAT-005** [P1][功能缺失] 内置日志轮转 + reopen — 同 INF-020、CLI-039。
 - [ ] **FEAT-006** [P2][功能缺失] 运行计数对外接口（连接数、状态码分布、上游耗时），可选 Prometheus `/metrics` — `docs/nginx-core-gap.md` “运行计数”行 — 当前只在进程内 `Snapshot`；至少在 `/runtime` 暴露，并评估 Prometheus 文本格式。
 - [ ] **FEAT-007** [P2][功能缺失] `proxy_cache_lock`、purge、stale — 同 CACHE-009/010/011。
-- [ ] **FEAT-008** [P2][功能缺失] 静态 ETag/If-Range/多段 Range/gzip_static — 同 STA-001~003、STA-010。
+- [ ] **FEAT-008** [P2][功能缺失] 静态 ETag/多段 Range/gzip_static — 同 STA-001、STA-003、STA-010。
 - [ ] **FEAT-009** [P2][功能缺失] 可配置重定向状态码 — 同 STA-013。
 - [ ] **FEAT-010** [P2][功能缺失] 可配置优雅停机时间 — 同 RT-067。
 - [ ] **FEAT-011** [P2][功能缺失] `cert renew` — 同 CLI-036。
@@ -547,9 +547,9 @@
 ### 12.4 文档
 
 - [x] **DOC-001** [P1][文档] `security-and-bugfix-plan.md` 状态与代码不符 — 已归档原计划并拆出 `security-and-bugfix-followup.md`（2026-12-23）。
-- [ ] **DOC-002** [P2][文档] `product-design-latest.md` 第 5 节与 `nginx-core-gap.md` 对 brotli 描述不一致 — 代码已支持 br 协商，以 `product-design-latest.md` 为准，更新 `nginx-core-gap.md` 第 2、4 节。
-- [ ] **DOC-003** [P1][文档] `AGENT.md` 硬规则 2 的路径与命令失效 — `AGENT.md:28,31` — `base_dir*.go` 实际在 `config/internal/model/`；要求执行的 `go test -tags=rpm -run TestPackageLayoutPaths ./config/` 在 `./config` 包里**匹配不到任何测试**（该测试位于 `config/internal/model/paths_layout_rpm_test.go:9`），守卫静默“通过” — 修正为 `go test -tags=rpm -run TestPackageLayoutPaths ./config/internal/model/`，并同步 `docs/develop/` 中相同命令。
-- [ ] **DOC-007** [P1][测试] 归档布局的逐字锁定测试不存在 — `AGENT.md:31` 声称 `config/paths_layout_test.go` 锁住归档布局，仓库中只有 rpm 版本 `config/internal/model/paths_layout_rpm_test.go` — 补一个 `!rpm` 布局的逐字断言测试，否则归档/Docker/Windows 路径变更无守卫。
+- [x] **DOC-002** 已按静态与代理实现核对 gzip 和 brotli 协商说明。
+- [x] **DOC-003** 已修正 AGENT.md 中的布局源码位置和测试命令。
+- [x] **DOC-007** 现有 config/internal/model/model_test.go 中的 TestArchiveLayoutPaths 已覆盖归档布局。
 - [x] **DOC-004** [P2][文档] `performance-slimming-plan.md` 中多项已修复未回写 — 已归档原计划并拆出 `performance-followup.md`（2026-12-23）。
 - [ ] **DOC-005** [P2][文档] 开发文档未说明 Linux 上测试需要 80 端口空闲（BASE-004 修复前） — `docs/develop/1-testing.md`。
 - [ ] **DOC-006** [P3][文档] 本文档每完成一批需同步 `docs/develop/README.md` 计划索引。

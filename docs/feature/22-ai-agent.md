@@ -120,9 +120,11 @@ Agent 针对持续资源压力与业务质量同时恶化的场景提供分层�
 
 Agent 在受控自动化前提供按能力授权、计划维护、只读恢复检查清单与紧急停用四重护栏（CLI `fast-https agent permissions|recovery|maintenance|automation` 与桌面端「智能运维 → 维护与权限」）：
 
-- **按能力分层授权（9F.1 / 9F.5）**：提供 `read_only`（默认只读）、`manual_approval`（人工审批）、`controlled_auto`（受控自动化）三档预设并列出每项能力的实际来源。切换至 `controlled_auto` 绝不批量放开未验证能力或自动写入；上游摘除与恢复始终要求人工审批，连接数上限保持只读建议；自动限流与自动撤销默认 `auto_adjustment_dry_run=true`（先仅记录拟执行演练）并受速率区间、最长时长、冷却与每小时次数上限约束，遇失联、冲突或管理员改值立即停止并告警。
+- **权限与演练**。默认只读。选用 `controlled_auto` 后可单独开启卡死恢复、临时限流演练和撤销演练。后两项始终仅演练，旧配置中的 `auto_adjustment_dry_run=false` 不会授权写入。常驻 Agent 每约 10 秒检查一次当前建议或生效策略，依据实时值、采样、维护状态和授权边界记录 `auto_adjustment_decision`。相同决策不重复记录。实际应用或撤销需要人工确认。
 - **恢复检查清单与四通道隔离（9F.2 / 9F.4 / 9F.7）**：`fast-https agent recovery check` 只读核查独立静态健康页、本机 `/runtime`、托管身份、主配置校验、双通道健康基线与守卫条件（真实重启次数恒为 `0`），并明确区分崩溃拉起（Windows watchdog / systemd）与卡死重启（需警告断开连接、10 分钟冷却、5 分钟验证超时转人工且绝不重放）。后端主动探测与真实代理请求仅用于业务定位，绝不替代本机探针触发 Server 重启。
 - **计划维护与紧急停用（9F.3 / 9F.6）**：`agent maintenance start|end` 在 `agent_maintenance`（schema v15）记录维护窗口，生效期拦截自动重启与调节并清空健康基线（退出后须重新获取有效样本）；退出维护时核对运行实例与未撤销策略，手动停服绝不会随维护到期自动启动，未通过复核时保持 `pending_recheck` 暂停状态。`agent automation pause --yes` 立即设置 `emergency_paused=true` 阻止后续自动操作，列出未撤销策略与手工恢复步骤且不清除审计。
+
+维护期间，待发送和待重试的通知均按 `notify_scope` 筛选。默认只保留 error 与 critical 级别的投递；`suppress_all` 和 `record_only` 只记录本地状态。已静默的通知标为 `suppressed`，不在退出后补发。进入维护前已发出的请求无法撤回。
 
 ### 无事件时查看运行指标
 
@@ -217,7 +219,7 @@ Agent 自动在状态目录的 `metrics.db` 异步保存数值摘要，不归档
 
 Windows 通过绑定 PID 和进程创建时间的事件通知守护进程，守护进程只终止自己的子进程，沿用 2 秒等待和崩溃重启上限。Linux 仅调用固定单元 `fast-https.service` 的 `systemctl try-restart`，不交互提权，不替换管理员排队中的作业。运行账号需要已有的对应权限，发行包不会自动授予。若无法读取配置或管理单元，先核查权限和审计记录。
 
-SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前先停止 Agent 或将 `auto_restart_hang` 设为 `false` 后重启 Agent，并将 Monitor 的 `service_intent` 设为 `maintenance` 后重启 Monitor。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../test/verification/agent-hang-lab.md)。
+SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前使用 `agent maintenance start`。常驻 Agent 在采样和重启前复核配置与维护状态。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../test/verification/agent-hang-lab.md)。
 
 ### 受控重启模拟
 

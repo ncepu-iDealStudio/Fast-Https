@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
 	"strings"
 	"time"
 )
@@ -77,17 +76,17 @@ const (
 
 // AdjustmentValue 表示可对比的参数值（限流、连接数、内存/磁盘摘要等）。
 type AdjustmentValue struct {
-	Rate           int      `json:"rate,omitempty"`
-	Burst          int      `json:"burst,omitempty"`
-	OverlayActive  bool     `json:"overlay_active,omitempty"`
-	ActiveConns    int64    `json:"active_connections,omitempty"`
-	RejectedDelta  uint64   `json:"rejected_delta,omitempty"`
-	DiskRole       string   `json:"disk_role,omitempty"`
-	DiskAvailMiB   *float64 `json:"disk_avail_mib,omitempty"`
-	DiskDropMiBPS  *float64 `json:"disk_drop_mib_per_sec,omitempty"`
-	ProcessRSSMiB  *float64 `json:"process_rss_mib,omitempty"`
-	HeapInuseMiB   *float64 `json:"heap_inuse_mib,omitempty"`
-	Note           string   `json:"note,omitempty"`
+	Rate          int      `json:"rate,omitempty"`
+	Burst         int      `json:"burst,omitempty"`
+	OverlayActive bool     `json:"overlay_active,omitempty"`
+	ActiveConns   int64    `json:"active_connections,omitempty"`
+	RejectedDelta uint64   `json:"rejected_delta,omitempty"`
+	DiskRole      string   `json:"disk_role,omitempty"`
+	DiskAvailMiB  *float64 `json:"disk_avail_mib,omitempty"`
+	DiskDropMiBPS *float64 `json:"disk_drop_mib_per_sec,omitempty"`
+	ProcessRSSMiB *float64 `json:"process_rss_mib,omitempty"`
+	HeapInuseMiB  *float64 `json:"heap_inuse_mib,omitempty"`
+	Note          string   `json:"note,omitempty"`
 }
 
 // AdjustmentRecord 对应 agent_adjustment 表中的一条优化建议或调节记录。
@@ -530,6 +529,10 @@ func (s *Store) SaveAdjustmentSuggestion(rec AdjustmentRecord, now time.Time) (b
 	}
 	defer tx.Rollback()
 
+	// 先取得写锁并清理过期建议，进行中的操作仍保留给核对流程。
+	if _, err := tx.Exec("UPDATE agent_adjustment SET status='expired',updated_at=? WHERE status='suggested' AND julianday(expires_at)<=julianday(?)", at, at); err != nil {
+		return false, err
+	}
 	var existing int
 	if err := tx.QueryRow(`
 SELECT COUNT(*) FROM agent_adjustment
@@ -539,7 +542,15 @@ WHERE kind = ? AND target_scope = ? AND detected_site = ? AND instance_id = ?
 		return false, err
 	}
 	if existing > 0 {
-		return false, nil
+		return false, tx.Commit()
+	}
+	// 内容相同的过期计划也必须保留原始审计和操作编号。
+	var expired bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM agent_adjustment WHERE adjustment_id=? AND status='expired')", rec.AdjustmentID).Scan(&expired); err != nil {
+		return false, err
+	}
+	if expired {
+		rec.AdjustmentID += fmt.Sprintf("_%d", now.UnixNano())
 	}
 
 	sitesRaw, _ := json.Marshal(nonNilStrings(rec.AffectedSites))
@@ -556,14 +567,14 @@ WHERE kind = ? AND target_scope = ? AND detected_site = ? AND instance_id = ?
 		prevOv = 1
 	}
 	res, err := tx.Exec(`
-INSERT OR IGNORE INTO agent_adjustment (
+INSERT INTO agent_adjustment (
   adjustment_id, kind, mode, status, instance_id, server_pid, server_started_at, config_generation,
   detected_site, target_scope, affected_sites_json, scope_mismatch, target_param, unit,
   current_value_json, proposed_value_json, applied_value_json, previous_overlay_active, config_value_json,
   duration_seconds, evidence_window_seconds, evidence_json, benefit, risk, invalidation_condition, revoke_condition,
   source_task_id, source_incident_id, owner_token, apply_operation_id, revoke_operation_id, plan_hash,
   created_at, updated_at, expires_at, applied_at, observe_until, revoked_at, review_reason, note
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(adjustment_id) DO NOTHING`,
 		rec.AdjustmentID, rec.Kind, rec.Mode, rec.Status, rec.InstanceID, rec.ServerPID, rec.ServerStartedAt, rec.ConfigGeneration,
 		rec.DetectedSite, rec.TargetScope, string(sitesRaw), sm, rec.TargetParam, rec.Unit,
 		string(curRaw), string(propRaw), string(appRaw), prevOv, string(cfgRaw),
@@ -573,9 +584,12 @@ INSERT OR IGNORE INTO agent_adjustment (
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
 	if n == 0 {
-		return false, nil
+		return false, tx.Commit()
 	}
 	if err := appendAudit(tx, at, rec.SourceTaskID, "adjustment_suggested", map[string]any{
 		"adjustment_id":  rec.AdjustmentID,
@@ -752,60 +766,48 @@ WHERE adjustment_id = ? AND status = ?`,
 func (s *Store) reconcileAdjustmentsFromRuntime(ctx context.Context, cfg Config) {
 	live := fetchLiveControlFromRuntime(ctx, cfg.RuntimeURL)
 	if _, err := s.ReconcileAdjustmentsOnStartup(live, time.Now().UTC()); err != nil {
-		// 仅记录，不阻塞 Agent 启动。
-		_ = err
+		_ = s.Audit("adjustment_reconcile_failed", `{"reason":"startup_check_failed"}`, time.Now())
 	}
+}
+
+type adjustmentRuntime struct {
+	Server struct {
+		PID              int     `json:"pid"`
+		StartedAt        string  `json:"started_at"`
+		ConfigGeneration *uint64 `json:"config_generation"`
+	} `json:"server"`
+	Safe *struct {
+		GlobalRate    *int   `json:"global_rate"`
+		GlobalBurst   *int   `json:"global_burst"`
+		OverlayActive *bool  `json:"overlay_active"`
+		ConfigRate    int    `json:"config_rate"`
+		ConfigBurst   int    `json:"config_burst"`
+		Owner         string `json:"owner"`
+	} `json:"safe"`
+}
+
+func (r adjustmentRuntime) complete() bool {
+	return r.Server.PID > 0 && r.Server.StartedAt != "" && r.Server.ConfigGeneration != nil &&
+		r.Safe != nil && r.Safe.GlobalRate != nil && r.Safe.GlobalBurst != nil && r.Safe.OverlayActive != nil
 }
 
 func fetchLiveControlFromRuntime(ctx context.Context, runtimeURL string) *LiveControlSnapshot {
 	if strings.TrimSpace(runtimeURL) == "" {
 		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, runtimeURL, nil)
+	raw, err := fetchRuntime(ctx, runtimeURL)
 	if err != nil {
 		return nil
 	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
+	var snap adjustmentRuntime
+	if err := json.Unmarshal(raw, &snap); err != nil || !snap.complete() {
 		return nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
+	return &LiveControlSnapshot{
+		PID: snap.Server.PID, StartedAt: snap.Server.StartedAt, ConfigGeneration: *snap.Server.ConfigGeneration,
+		Rate: *snap.Safe.GlobalRate, Burst: *snap.Safe.GlobalBurst, OverlayActive: *snap.Safe.OverlayActive,
+		ConfigRate: snap.Safe.ConfigRate, ConfigBurst: snap.Safe.ConfigBurst, Owner: snap.Safe.Owner,
 	}
-	var snap struct {
-		Server struct {
-			PID              int    `json:"pid"`
-			StartedAt        string `json:"started_at"`
-			ConfigGeneration uint64 `json:"config_generation"`
-		} `json:"server"`
-		Safe *struct {
-			GlobalRate    int    `json:"global_rate"`
-			GlobalBurst   int    `json:"global_burst"`
-			OverlayActive bool   `json:"overlay_active"`
-			ConfigRate    int    `json:"config_rate"`
-			ConfigBurst   int    `json:"config_burst"`
-			Owner         string `json:"owner"`
-		} `json:"safe"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		return nil
-	}
-	out := &LiveControlSnapshot{
-		PID:              snap.Server.PID,
-		StartedAt:        snap.Server.StartedAt,
-		ConfigGeneration: snap.Server.ConfigGeneration,
-	}
-	if snap.Safe != nil {
-		out.Rate = snap.Safe.GlobalRate
-		out.Burst = snap.Safe.GlobalBurst
-		out.OverlayActive = snap.Safe.OverlayActive
-		out.ConfigRate = snap.Safe.ConfigRate
-		out.ConfigBurst = snap.Safe.ConfigBurst
-		out.Owner = snap.Safe.Owner
-	}
-	return out
 }
 
 // generateAdjustmentsForTask 在诊断保存过载/内存/磁盘任务后尝试生成对应优化建议。
@@ -817,24 +819,13 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 	}
 	var doc struct {
 		Runtime struct {
-			Server struct {
-				PID              int    `json:"pid"`
-				StartedAt        string `json:"started_at"`
-				ConfigGeneration uint64 `json:"config_generation"`
-			} `json:"server"`
+			adjustmentRuntime
 			Connections struct {
 				Active int64 `json:"active"`
 			} `json:"connections"`
 			Go struct {
 				Heap uint64 `json:"heap_inuse_bytes"`
 			} `json:"go_runtime"`
-			Safe *struct {
-				GlobalRate    int  `json:"global_rate"`
-				GlobalBurst   int  `json:"global_burst"`
-				OverlayActive bool `json:"overlay_active"`
-				ConfigRate    int  `json:"config_rate"`
-				ConfigBurst   int  `json:"config_burst"`
-			} `json:"safe"`
 			Sites *struct {
 				Sites []struct {
 					SiteKey string `json:"site_key"`
@@ -858,10 +849,12 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 		ov = obsEv.Overload
 	}
 
+	if task.startedAt != "" && doc.Runtime.Server.StartedAt != "" && task.startedAt != doc.Runtime.Server.StartedAt {
+		return
+	}
 	in := AdjustmentEvalInput{
 		ServerPID:        doc.Runtime.Server.PID,
 		ServerStartedAt:  doc.Runtime.Server.StartedAt,
-		ConfigGeneration: doc.Runtime.Server.ConfigGeneration,
 		ActiveConns:      doc.Runtime.Connections.Active,
 		SourceTaskID:     task.taskID,
 		SourceIncidentID: task.incidentID,
@@ -869,17 +862,18 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 		MemoryGrowth:     d.Classification == "memory_growth",
 		DiskLow:          d.Classification == "disk_low",
 	}
-	if in.ServerPID > 0 && in.ServerStartedAt != "" {
-		in.InstanceID = fmt.Sprintf("%d@%s", in.ServerPID, in.ServerStartedAt)
+	if started, err := time.Parse(time.RFC3339Nano, in.ServerStartedAt); in.ServerPID > 0 && err == nil {
+		in.InstanceID = fmt.Sprintf("%d@%s", in.ServerPID, started.UTC().Format(time.RFC3339Nano))
 	}
 	if doc.Runtime.Go.Heap > 0 {
 		h := doc.Runtime.Go.Heap
 		in.HeapInuseBytes = &h
 	}
-	if doc.Runtime.Safe != nil {
-		in.CurrentRate = doc.Runtime.Safe.GlobalRate
-		in.CurrentBurst = doc.Runtime.Safe.GlobalBurst
-		in.OverlayActive = doc.Runtime.Safe.OverlayActive
+	if doc.Runtime.complete() {
+		in.ConfigGeneration = *doc.Runtime.Server.ConfigGeneration
+		in.CurrentRate = *doc.Runtime.Safe.GlobalRate
+		in.CurrentBurst = *doc.Runtime.Safe.GlobalBurst
+		in.OverlayActive = *doc.Runtime.Safe.OverlayActive
 		in.ConfigRate = doc.Runtime.Safe.ConfigRate
 		in.ConfigBurst = doc.Runtime.Safe.ConfigBurst
 	}
@@ -925,6 +919,9 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 	}
 
 	for _, rec := range EvaluateAdjustmentRecommendations(in, now) {
+		if rec.Mode == adjModeControl && (in.InstanceID == "" || !doc.Runtime.complete()) {
+			continue
+		}
 		_, _ = s.SaveAdjustmentSuggestion(rec, now)
 	}
 }

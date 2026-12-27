@@ -130,7 +130,6 @@ export interface PermissionDraft {
   healthPort: number;
   autoRateLimit: boolean;
   autoRevokeRateLimit: boolean;
-  autoDryRun: boolean;
   minRate: number;
   maxRate: number;
   maxDurationSecs: number;
@@ -147,7 +146,7 @@ export function buildPermissionSetArgs(stateDir: string, draft: PermissionDraft)
       `--auto-restart-hang=${draft.autoRestartHang ? 'true' : 'false'}`,
       `--auto-rate-limit=${draft.autoRateLimit ? 'true' : 'false'}`,
       `--auto-revoke-rate-limit=${draft.autoRevokeRateLimit ? 'true' : 'false'}`,
-      `--auto-dry-run=${draft.autoDryRun ? 'true' : 'false'}`,
+      '--auto-dry-run=true',
       '--min-rate', String(draft.minRate),
       '--max-rate', String(draft.maxRate),
       '--max-duration', String(draft.maxDurationSecs),

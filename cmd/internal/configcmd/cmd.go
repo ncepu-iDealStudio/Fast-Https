@@ -316,10 +316,6 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func resolveDiffCandidate(candidate string) (string, error) {
-	return resolveDiffRef("candidate", candidate)
-}
-
 // resolveDiffRef 把路径、版本号（v2026.11.18.1）或操作 ID（op_...）解析成可比较的路径。
 // --current 也接受版本号，方便直接对比两个历史版本。
 func resolveDiffRef(kind, ref string) (string, error) {

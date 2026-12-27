@@ -138,6 +138,7 @@ func (st *Store) handleHang(ctx context.Context, cfg Config, sample *liveSample,
 		return p, nil
 	}
 	if cfg.EmergencyPaused {
+		c.baseline = ""
 		p.Decision, p.Reason = "deny", "emergency_paused"
 		return p, nil
 	}
@@ -205,7 +206,7 @@ func (st *Store) handleHang(ctx context.Context, cfg Config, sample *liveSample,
 	}
 	// 先落盘再执行。若进程在此中断，新 Agent 只能验证结果，不能重放。
 	outcome := "cancelled"
-	if c.stillHung(ctx, cfg, s) {
+	if c.stillHung(ctx, cfg, s) && st.restartStillAuthorized(cfg) {
 		call, cancel := context.WithTimeout(ctx, 3*time.Second)
 		err = requestHangRestart(call, s.Manager)
 		cancel()
@@ -216,4 +217,13 @@ func (st *Store) handleHang(ctx context.Context, cfg Config, sample *liveSample,
 	}
 	p.setHangOutcome(outcome)
 	return p, st.finishHang(p, "claimed", outcome, time.Now())
+}
+
+// 探测和持久化期间可能收到紧急暂停、撤权、端口变更或新维护窗口。
+func (st *Store) restartStillAuthorized(cfg Config) bool {
+	if blocked, _ := st.maintenanceBlockState(time.Now()); blocked {
+		return false
+	}
+	current, err := cfg.automationConfig()
+	return err == nil && current.AutoRestartHang && !current.EmergencyPaused && current.HealthPort == cfg.HealthPort
 }

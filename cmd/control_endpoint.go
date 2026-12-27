@@ -327,11 +327,33 @@ func fetchControlRateLimitState(ctx context.Context) (ControlStateResponse, int,
 	}
 	defer resp.Body.Close()
 	var out ControlStateResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 32768)).Decode(&out); err != nil {
-		return ControlStateResponse{}, resp.StatusCode, err
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32769))
+	if err != nil {
+		return out, resp.StatusCode, err
+	}
+	if len(raw) > 32768 {
+		return out, resp.StatusCode, errors.New("control response too large")
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, resp.StatusCode, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		return out, resp.StatusCode, fmt.Errorf("control endpoint HTTP %d (%s): %s", resp.StatusCode, out.Code, out.Message)
+	}
+	// 代次 0 和不限流都是合法值，缺字段时不能按零值签发或复核计划。
+	var fields struct {
+		Server struct {
+			Generation *uint64 `json:"config_generation"`
+		} `json:"server"`
+		Limit struct {
+			Rate    *int  `json:"rate"`
+			Burst   *int  `json:"burst"`
+			Overlay *bool `json:"overlay_active"`
+		} `json:"rate_limit"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil || fields.Server.Generation == nil ||
+		fields.Limit.Rate == nil || fields.Limit.Burst == nil || fields.Limit.Overlay == nil {
+		return ControlStateResponse{}, resp.StatusCode, errors.New("incomplete control state")
 	}
 	return out, resp.StatusCode, nil
 }

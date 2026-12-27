@@ -19,7 +19,7 @@ import (
 
 // site 命令组管理 include 目录下的站点文件（conf.d/<name>.json）。
 // 站点文件与主配置 http.server[] 的元素同构，合并与校验复用 config 包；
-// 写完只提示 reload，不自动重载。
+// 写操作由配置事务负责预检、应用与回滚。
 
 type Options struct {
 	ConfigPath     string
@@ -33,16 +33,8 @@ type Options struct {
 	Force          bool
 	Merged         bool
 	NonInteractive bool
-	// Changed 报告某个 flag 是否被显式传入。同名站点按"更新"处理时，
-	// 只有显式传入的项才覆盖现有值——全部按默认值写回会把上次的配置抹掉。
-	Changed func(string) bool
-	In      io.Reader
-	Out     io.Writer
-}
-
-// siteFlagChanged 是 Changed 的 nil 安全包装：测试里直接构造 Options 时没有它。
-func siteFlagChanged(opts Options, name string) bool {
-	return opts.Changed != nil && opts.Changed(name)
+	In             io.Reader
+	Out            io.Writer
 }
 
 func NewSiteCmd() *cobra.Command {
@@ -95,7 +87,6 @@ func OptionsFrom(cmd *cobra.Command, args []string) Options {
 	path, _ := flags.GetString("config")
 	opts := Options{
 		ConfigPath: path,
-		Changed:    flags.Changed,
 		In:         cmd.InOrStdin(),
 		Out:        cmd.OutOrStdout(),
 	}
@@ -146,24 +137,6 @@ func Dirs(opts Options) ([]string, error) {
 		return nil, fmt.Errorf("主配置 %s 没有可用的 http.include 目录，请先配置 http.include", opts.ConfigPath)
 	}
 	return dirs, nil
-}
-
-// fillSiteCerts 在监听带 ssl 时补默认证书路径，与 init 的规则保持一致。
-func fillSiteCerts(in *config.SiteInput) {
-	if !listensHaveSSL(in.Listens) {
-		return
-	}
-	fields := strings.Fields(in.ServerName)
-	if len(fields) == 0 {
-		return
-	}
-	name := fields[0]
-	if in.SSLCertificate == "" {
-		in.SSLCertificate = filepath.Join(config.CERT_DIR, name+".pem")
-	}
-	if in.SSLCertificateKey == "" {
-		in.SSLCertificateKey = filepath.Join(config.CERT_DIR, name+"-key.pem")
-	}
 }
 
 // siteInputFrom 先用参数拼装；参数不齐且能交互时走向导补齐。

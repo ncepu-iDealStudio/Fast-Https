@@ -20,6 +20,7 @@ func desktopInfo(c Config) desktopProfile {
 
 // 桌面首次接入固定只读。即使文件或环境已配置端点，也不能发送说明改写请求。
 func restrictDesktop(c *Config) {
+	c.desktopSession = true
 	c.AutoRestartHang = false
 	c.ModelAnalysis = false
 	c.ModelDisabled = true

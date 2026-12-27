@@ -12,31 +12,33 @@ import (
 // Config 是 Agent 自己的配置，不读站点 fast-https.json。
 // 优先级：命令行 > 配置文件 > 环境变量 > 默认值。
 type Config struct {
-	AlertChannel         string `json:"alert_channel"`
-	AlertLocalPort       int    `json:"alert_local_port"`
-	AlertCredentialsFile string `json:"alert_credentials_file"`
-	alerts               *alertSink
-	ManagerScope         string `json:"manager_scope"`
-	AutoRestartHang       bool   `json:"auto_restart_hang"`
-	AllowManualAdjustment bool   `json:"allow_manual_adjustment"`
-	PermissionPreset      string `json:"permission_preset"`
-	EmergencyPaused       bool   `json:"emergency_paused"`
-	AutoRateLimit         bool   `json:"auto_rate_limit"`
-	AutoRevokeRateLimit   bool   `json:"auto_revoke_rate_limit"`
-	AutoAdjustmentDryRun  *bool  `json:"auto_adjustment_dry_run,omitempty"`
-	AutoRateMin           int    `json:"auto_rate_min,omitempty"`
-	AutoRateMax           int    `json:"auto_rate_max,omitempty"`
-	AutoMaxDurationSecs   int    `json:"auto_max_duration_seconds,omitempty"`
-	AutoCooldownSecs      int    `json:"auto_cooldown_seconds,omitempty"`
-	AutoMaxExecPerHour    int    `json:"auto_max_executions_per_hour,omitempty"`
-	HealthPort           int    `json:"health_port"`
-	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
-	MonitorDir           string `json:"monitor_dir"`
-	StateDir             string `json:"state_dir"`
-	PidFile              string `json:"pid_file"`
-	FastHTTPSBin         string `json:"fast_https_bin"`
-	RuntimeURL           string `json:"runtime_url"`
-	CertWarnDays         int    `json:"cert_warn_days"`
+	configPath                string
+	desktopSession            bool
+	AlertChannel              string `json:"alert_channel"`
+	AlertLocalPort            int    `json:"alert_local_port"`
+	AlertCredentialsFile      string `json:"alert_credentials_file"`
+	alerts                    *alertSink
+	ManagerScope              string `json:"manager_scope"`
+	AutoRestartHang           bool   `json:"auto_restart_hang"`
+	AllowManualAdjustment     bool   `json:"allow_manual_adjustment"`
+	PermissionPreset          string `json:"permission_preset"`
+	EmergencyPaused           bool   `json:"emergency_paused"`
+	AutoRateLimit             bool   `json:"auto_rate_limit"`
+	AutoRevokeRateLimit       bool   `json:"auto_revoke_rate_limit"`
+	AutoAdjustmentDryRun      *bool  `json:"auto_adjustment_dry_run,omitempty"`
+	AutoRateMin               int    `json:"auto_rate_min,omitempty"`
+	AutoRateMax               int    `json:"auto_rate_max,omitempty"`
+	AutoMaxDurationSecs       int    `json:"auto_max_duration_seconds,omitempty"`
+	AutoCooldownSecs          int    `json:"auto_cooldown_seconds,omitempty"`
+	AutoMaxExecPerHour        int    `json:"auto_max_executions_per_hour,omitempty"`
+	HealthPort                int    `json:"health_port"`
+	ApprovalTTLSeconds        int    `json:"approval_ttl_seconds"`
+	MonitorDir                string `json:"monitor_dir"`
+	StateDir                  string `json:"state_dir"`
+	PidFile                   string `json:"pid_file"`
+	FastHTTPSBin              string `json:"fast_https_bin"`
+	RuntimeURL                string `json:"runtime_url"`
+	CertWarnDays              int    `json:"cert_warn_days"`
 	ModelURL                  string `json:"model_url"`
 	ModelProtocol             string `json:"model_protocol"`
 	ModelProviderName         string `json:"model_provider_name"`
@@ -256,4 +258,23 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid runtime_url %q", c.RuntimeURL)
 	}
 	return nil
+}
+
+// 仅刷新自动化权限。目录、托管对象、模型和通知通道仍由进程启动参数决定。
+func (cfg Config) automationConfig() (Config, error) {
+	if cfg.configPath == "" {
+		return cfg, nil
+	}
+	fresh, err := LoadConfig(cfg.configPath)
+	if err != nil {
+		return Config{}, err
+	}
+	if !cfg.desktopSession && cfg.RuntimeURL == localRuntime {
+		cfg.AutoRestartHang, cfg.HealthPort = fresh.AutoRestartHang, fresh.HealthPort
+	}
+	cfg.EmergencyPaused = fresh.EmergencyPaused
+	cfg.AutoRateLimit, cfg.AutoRevokeRateLimit = fresh.AutoRateLimit, fresh.AutoRevokeRateLimit
+	cfg.AutoRateMin, cfg.AutoRateMax = fresh.AutoRateMin, fresh.AutoRateMax
+	cfg.AutoMaxDurationSecs, cfg.AutoCooldownSecs, cfg.AutoMaxExecPerHour = fresh.AutoMaxDurationSecs, fresh.AutoCooldownSecs, fresh.AutoMaxExecPerHour
+	return cfg, nil
 }

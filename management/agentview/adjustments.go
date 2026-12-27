@@ -86,19 +86,19 @@ type AdjustmentPolicyView struct {
 
 // EffectWindowSummary 是调节前/后单个同口径窗口的统计结果。
 type EffectWindowSummary struct {
-	Since            string   `json:"since"`
-	Until            string   `json:"until"`
-	Samples          int      `json:"samples"`
-	Gaps             int      `json:"gaps"`
-	CoverageRatio    float64  `json:"coverage_ratio"`
-	Completed        uint64   `json:"completed_responses"`
-	QPSMean          *float64 `json:"qps_mean,omitempty"`
-	RejectedTotal    uint64   `json:"rejected_total"`
-	P95MS            *float64 `json:"p95_le_ms,omitempty"`
-	ErrorRatio       *float64 `json:"http_5xx_ratio,omitempty"`
-	HostCPUMean      *float64 `json:"host_cpu_mean,omitempty"`
-	HostMemMean      *float64 `json:"host_mem_mean,omitempty"`
-	ProcCPUMean      *float64 `json:"proc_cpu_mean,omitempty"`
+	Since         string   `json:"since"`
+	Until         string   `json:"until"`
+	Samples       int      `json:"samples"`
+	Gaps          int      `json:"gaps"`
+	CoverageRatio float64  `json:"coverage_ratio"`
+	Completed     uint64   `json:"completed_responses"`
+	QPSMean       *float64 `json:"qps_mean,omitempty"`
+	RejectedTotal uint64   `json:"rejected_total"`
+	P95MS         *float64 `json:"p95_le_ms,omitempty"`
+	ErrorRatio    *float64 `json:"http_5xx_ratio,omitempty"`
+	HostCPUMean   *float64 `json:"host_cpu_mean,omitempty"`
+	HostMemMean   *float64 `json:"host_mem_mean,omitempty"`
+	ProcCPUMean   *float64 `json:"proc_cpu_mean,omitempty"`
 }
 
 // SiteEffectComparison 展示 9E.7 观察期内单个站点的前后变化。
@@ -334,6 +334,24 @@ func ListAdjustments(dir, status string, limit int) ([]AdjustmentItem, error) {
 	if limit > 200 {
 		return nil, ErrFilter
 	}
+	query := adjustmentSelectColumns + " FROM agent_adjustment"
+	var args []any
+	if st := strings.TrimSpace(status); st != "" {
+		query += " WHERE status = ?"
+		args = append(args, st)
+	}
+	query += " ORDER BY updated_at DESC, created_at DESC LIMIT ?"
+	return queryAdjustments(dir, query, append(args, limit)...)
+}
+
+// ActiveAdjustments 用于维护复核、紧急暂停和目标互斥，不能套用历史列表的分页限制。
+func ActiveAdjustments(dir string) ([]AdjustmentItem, error) {
+	return queryAdjustments(dir, adjustmentSelectColumns+` FROM agent_adjustment
+ WHERE status IN ('active','expired_pending_revoke','executing','revoking')
+ ORDER BY updated_at DESC, created_at DESC`)
+}
+
+func queryAdjustments(dir, query string, args ...any) ([]AdjustmentItem, error) {
 	db, err := openReadOnly(dir)
 	if os.IsNotExist(err) {
 		return []AdjustmentItem{}, nil
@@ -342,21 +360,10 @@ func ListAdjustments(dir, status string, limit int) ([]AdjustmentItem, error) {
 		return nil, err
 	}
 	defer db.Close()
-
 	var exists int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_adjustment'`).Scan(&exists); err != nil || exists == 0 {
-		return []AdjustmentItem{}, nil
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_adjustment'").Scan(&exists); err != nil || exists == 0 {
+		return []AdjustmentItem{}, err
 	}
-
-	query := adjustmentSelectColumns + ` FROM agent_adjustment`
-	var args []any
-	if st := strings.TrimSpace(status); st != "" {
-		query += ` WHERE status = ?`
-		args = append(args, st)
-	}
-	query += ` ORDER BY updated_at DESC, created_at DESC LIMIT ?`
-	args = append(args, limit)
-
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -638,7 +645,7 @@ func summarizeEffectWindow(samples []HistorySample, instanceID string, since, un
 		if !s.RuntimeOK {
 			continue
 		}
-		if instanceID != "" && s.Instance != "" && s.Instance != instanceID {
+		if instanceID != "" && s.Instance != instanceID && s.ServerInstance != instanceID {
 			continue
 		}
 		filtered = append(filtered, s)

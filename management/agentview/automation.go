@@ -23,11 +23,11 @@ type CapabilityPermission struct {
 
 // AutoAdjustmentBounds 是 9F.5 分项自动调节的受控参数边界。
 type AutoAdjustmentBounds struct {
-	MinRate           int `json:"min_rate"`
-	MaxRate           int `json:"max_rate"`
-	MaxDurationSecs   int `json:"max_duration_seconds"`
-	CooldownSecs      int `json:"cooldown_seconds"`
-	MaxExecPerHour    int `json:"max_executions_per_hour"`
+	MinRate         int `json:"min_rate"`
+	MaxRate         int `json:"max_rate"`
+	MaxDurationSecs int `json:"max_duration_seconds"`
+	CooldownSecs    int `json:"cooldown_seconds"`
+	MaxExecPerHour  int `json:"max_executions_per_hour"`
 }
 
 // PermissionsView 是 9F.1 按能力授权与 9F.6 紧急停用的完整视图。
@@ -82,12 +82,12 @@ type MaintenanceRecord struct {
 
 // MaintenanceStatusView 汇总当前生效/待复核的计划维护及历史记录。
 type MaintenanceStatusView struct {
-	Active              bool                `json:"active"`
-	PendingRecheck      bool                `json:"pending_recheck"`
-	AutomationPaused    bool                `json:"automation_paused"`
-	Current             *MaintenanceRecord  `json:"current,omitempty"`
-	Recent              []MaintenanceRecord `json:"recent"`
-	RemainingSeconds    int64               `json:"remaining_seconds,omitempty"`
+	Active           bool                `json:"active"`
+	PendingRecheck   bool                `json:"pending_recheck"`
+	AutomationPaused bool                `json:"automation_paused"`
+	Current          *MaintenanceRecord  `json:"current,omitempty"`
+	Recent           []MaintenanceRecord `json:"recent"`
+	RemainingSeconds int64               `json:"remaining_seconds,omitempty"`
 }
 
 // HangAttemptRecord 是 agent_hang_restart 的只读条目（9F.4）。
@@ -190,7 +190,6 @@ func ReadPermissions(configPath string) (PermissionsView, error) {
 				HealthPort            *int   `json:"health_port"`
 				AutoRateLimit         *bool  `json:"auto_rate_limit"`
 				AutoRevokeRateLimit   *bool  `json:"auto_revoke_rate_limit"`
-				AutoAdjustmentDryRun  *bool  `json:"auto_adjustment_dry_run"`
 				AutoRateMin           *int   `json:"auto_rate_min"`
 				AutoRateMax           *int   `json:"auto_rate_max"`
 				AutoMaxDurationSecs   *int   `json:"auto_max_duration_seconds"`
@@ -205,7 +204,7 @@ func ReadPermissions(configPath string) (PermissionsView, error) {
 				out.Preset = p
 			}
 			if f.EmergencyPaused != nil {
-				out.EmergencyPaused = *f.EmergencyPaused
+				out.EmergencyPaused = out.EmergencyPaused || *f.EmergencyPaused
 			}
 			if f.AllowManualAdjustment != nil {
 				out.AllowManualAdjustment = *f.AllowManualAdjustment
@@ -221,9 +220,6 @@ func ReadPermissions(configPath string) (PermissionsView, error) {
 			}
 			if f.AutoRevokeRateLimit != nil {
 				out.AutoRevokeRateLimit = *f.AutoRevokeRateLimit
-			}
-			if f.AutoAdjustmentDryRun != nil {
-				out.AutoAdjustmentDryRun = *f.AutoAdjustmentDryRun
 			}
 			if f.AutoRateMin != nil && *f.AutoRateMin > 0 {
 				out.Bounds.MinRate = *f.AutoRateMin
@@ -281,28 +277,15 @@ func buildCapabilityPermissions(v PermissionsView) []CapabilityPermission {
 		rateManualMode = "manual_approval"
 	}
 
-	rateAutoMode := "disabled"
-	if v.AutoRateLimit {
-		if v.EmergencyPaused {
-			rateAutoMode = "paused"
-		} else if v.AutoAdjustmentDryRun {
-			rateAutoMode = "dry_run"
-		} else {
-			rateAutoMode = "auto_enabled"
+	drillMode := func(enabled bool) string {
+		if !enabled {
+			return "disabled"
 		}
-	}
-
-	revokeAutoMode := "disabled"
-	if v.AutoRevokeRateLimit {
 		if v.EmergencyPaused {
-			revokeAutoMode = "paused"
-		} else if v.AutoAdjustmentDryRun {
-			revokeAutoMode = "dry_run"
-		} else {
-			revokeAutoMode = "auto_enabled"
+			return "paused"
 		}
+		return "dry_run"
 	}
-
 	return []CapabilityPermission{
 		{
 			ID:            "upstream_drain_undrain",
@@ -330,19 +313,19 @@ func buildCapabilityPermissions(v PermissionsView) []CapabilityPermission {
 		},
 		{
 			ID:            "global_rate_limit_auto",
-			Mode:          rateAutoMode,
-			Effective:     v.AutoRateLimit && !v.AutoAdjustmentDryRun && !v.EmergencyPaused,
+			Mode:          drillMode(v.AutoRateLimit),
+			Effective:     false,
 			Source:        src,
-			CanAutoEnable: true,
-			Note:          "受控自动限流（默认先 dry-run 演练记录决策，需单独开启并受区间/冷却/小时上限约束）",
+			CanAutoEnable: false,
+			Note:          "只记录限流演练决策，实际应用需要人工批准",
 		},
 		{
 			ID:            "global_rate_limit_auto_revoke",
-			Mode:          revokeAutoMode,
-			Effective:     v.AutoRevokeRateLimit && !v.AutoAdjustmentDryRun && !v.EmergencyPaused,
+			Mode:          drillMode(v.AutoRevokeRateLimit),
+			Effective:     false,
 			Source:        src,
-			CanAutoEnable: true,
-			Note:          "观察期到期、效果恶化或压力解除时自动撤销；检测到管理员改值时立即停止并转人工",
+			CanAutoEnable: false,
+			Note:          "只记录撤销演练决策，实际撤销需要人工确认",
 		},
 		{
 			ID:            "max_connections",
@@ -405,8 +388,8 @@ func SavePermissions(configPath string, patch PermissionsPatch) (PermissionsView
 	if patch.AutoRevokeRateLimit != nil {
 		next.AutoRevokeRateLimit = *patch.AutoRevokeRateLimit
 	}
-	if patch.AutoAdjustmentDryRun != nil {
-		next.AutoAdjustmentDryRun = *patch.AutoAdjustmentDryRun
+	if patch.AutoAdjustmentDryRun != nil && !*patch.AutoAdjustmentDryRun {
+		return PermissionsView{}, errors.New("automatic rate-limit changes are unavailable; only --auto-dry-run=true is supported")
 	}
 	if patch.MinRate != nil {
 		next.Bounds.MinRate = *patch.MinRate
@@ -503,7 +486,7 @@ func ReadMaintenanceStatus(stateDir string, now time.Time) (MaintenanceStatusVie
 
 	var exists int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='agent_maintenance'`).Scan(&exists); err != nil || exists == 0 {
-		return out, nil
+		return out, err
 	}
 	rows, err := db.Query(`
 SELECT maintenance_id, status, target, reason, notify_scope, started_at, ends_at, ended_at,

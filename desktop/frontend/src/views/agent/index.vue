@@ -82,7 +82,9 @@ const checking = ref(false);
 
 const incidents = computed(() => groupIncidents(tasks.value, escalations.value, approvals.value));
 const attentionCount = computed(() => uniqueAttentionCount(escalations.value));
-const activeAdjList = computed(() => activeAdjustments(adjustments.value));
+const allActive = ref<AdjustmentItem[]>();
+const activeUnknown = ref(false);
+const activeAdjList = computed(() => allActive.value ?? activeAdjustments(adjustments.value));
 
 const components = computed(() => {
   const p = panel.value;
@@ -118,6 +120,11 @@ async function loadFaultData(stateDir: string, current: number): Promise<void> {
     alerts.value = [];
     upstream.value = undefined;
     adjustments.value = [];
+    allActive.value = undefined;
+    activeUnknown.value = false;
+    permissions.value = undefined;
+    maintenance.value = undefined;
+    recoveryStatus.value = undefined;
     app.setAgentAttentionCount(0);
     return;
   }
@@ -142,15 +149,25 @@ async function loadFaultData(stateDir: string, current: number): Promise<void> {
     capabilities?: ControlCapability[];
     live_control?: LiveControlState;
   } | undefined;
-  adjustments.value = adjData?.adjustments ?? [];
   adjustmentPolicy.value = adjData?.policy;
   adjustmentCaps.value = adjData?.capabilities ?? [];
   liveControl.value = adjData?.live_control;
   const autoData = autoRes?.data as {
+    active_adjustments?: AdjustmentItem[];
     permissions?: PermissionsView;
     maintenance?: MaintenanceStatusView;
     recovery?: RecoveryStatusView;
   } | undefined;
+  allActive.value = autoData?.active_adjustments;
+  activeUnknown.value = !allActive.value;
+  const history = adjData?.adjustments ?? [];
+  // 近期列表有分页上限，旧的活动项仍需在建议页提供详情和撤销入口。
+  if (allActive.value) {
+    const activeIds = new Set(allActive.value.map(item => item.adjustment_id));
+    adjustments.value = [...allActive.value, ...history.filter(item => !activeIds.has(item.adjustment_id))];
+  } else {
+    adjustments.value = history;
+  }
   permissions.value = autoData?.permissions;
   maintenance.value = autoData?.maintenance;
   recoveryStatus.value = autoData?.recovery;
@@ -264,6 +281,8 @@ function openMonitorForSite(siteKey: string): void {
     </div>
 
     <div v-if="issue" role="alert" class="warning">{{ t(`agent.error.${issue}`) }}</div>
+
+    <div v-if="activeUnknown" role="alert" class="warning">{{ t('agent.adj.activeUnknown') }}</div>
 
     <Overview
       v-if="tab === 'overview'"
@@ -442,6 +461,7 @@ function openMonitorForSite(siteKey: string): void {
     <FhDialog :open="!!confirm" :title="confirm ? t(`agent.${confirm}`) : ''"
       :description="t(confirm === 'restart' ? 'agent.restartHint' : 'agent.stopHint')" @update:open="confirm = undefined">
       <p v-if="confirm === 'stop' && panel?.Auto">{{ t('agent.resume') }}</p>
+      <div v-if="confirm === 'stop' && activeUnknown" class="warning">{{ t('agent.adj.activeUnknown') }}</div>
       <div v-if="confirm === 'stop' && activeAdjList.length > 0" class="warning">
         <div>
           <b>{{ t('agent.adj.stopActiveWarn', { n: activeAdjList.length }) }}</b>

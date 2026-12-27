@@ -502,29 +502,6 @@ func planAdvanced(cur SiteDetail, in SiteInput) ([]string, bool) {
 	return args, changed
 }
 
-// advancedArgs 把高级配置**全部**翻成参数，不做「和当前值比」的过滤。
-//
-// 编辑站点用它：没有「当前详情」可比时，传什么就该写什么。
-// 新建站点不走这里——压缩已随 site add 写入，其余字段由 nonZipAdvancedArgs 补齐。
-func advancedArgs(in SiteInput) []string {
-	var args []string
-	args = append(args, zipArgs(in.Zip)...)
-	if in.ZipMinLength > 0 {
-		args = append(args, "--zip-min-length", strconv.Itoa(in.ZipMinLength))
-	}
-	if len(in.ZipSkipTypes) > 0 {
-		args = append(args, zipSkipTypesArgs(in.ZipSkipTypes)...)
-	}
-	if p := strings.TrimSpace(in.SymlinkPolicy); p != "" {
-		args = append(args, "--symlink-policy="+p)
-	}
-	args = append(args, limitArgs(in)...)
-	args = append(args, authArgs(in)...)
-	args = append(args, cacheZoneArgs(in)...)
-	return args
-}
-
-// nonZipAdvancedArgs 是 advancedArgs 里除压缩与缓存区以外的部分。
 // 新建站点时压缩与缓存区直接随 site add 写入，剩下的字段才需要补 site update。
 func nonZipAdvancedArgs(in SiteInput) []string {
 	var args []string

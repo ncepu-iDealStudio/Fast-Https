@@ -29,6 +29,7 @@ const (
 type historyPoint struct {
 	Interval       int64     `json:"interval_ms"`
 	Instance       string    `json:"instance,omitempty"`
+	ServerInstance string    `json:"server_instance,omitempty"`
 	RuntimeOK      bool      `json:"runtime_ok"`
 	CPU            *float64  `json:"cpu_cores,omitempty"`
 	RSS            *uint64   `json:"memory_bytes,omitempty"`
@@ -194,7 +195,8 @@ func summarize(s *liveSample) (historyRecord, bool) {
 			}
 		}
 		if t, err := time.Parse(time.RFC3339Nano, s.Server.Start); err == nil {
-			p.Instance = fmt.Sprintf("%d@%s", s.Server.PID, t.UTC().Format(time.RFC3339Nano))
+			p.ServerInstance = fmt.Sprintf("%d@%s", s.Server.PID, t.UTC().Format(time.RFC3339Nano))
+			p.Instance = p.ServerInstance
 		}
 		if nearby(v.LastGo) {
 			p.Heap, p.Goroutines = v.Go.Heap, v.Go.Goroutines
@@ -228,20 +230,21 @@ func summarize(s *liveSample) (historyRecord, bool) {
 				continue
 			}
 			sp := historyPoint{
-				Interval:      p.Interval,
-				Instance:      p.Instance,
-				RuntimeOK:     true,
-				WindowSeconds: sr.WindowSeconds,
-				QPS:           sr.QPS,
-				RequestsDelta: sr.RequestsDelta,
-				Completed:     sr.Completed,
-				Responses5xx:  sr.Responses5xx,
-				RejectedDelta: sr.RejectedDelta,
-				ErrorRatio:    sr.ErrorRatio,
-				InBPS:         sr.InBPS,
-				OutBPS:        sr.OutBPS,
-				InBytesDelta:  sr.InBytesDelta,
-				OutBytesDelta: sr.OutBytesDelta,
+				Interval:       p.Interval,
+				Instance:       p.Instance,
+				ServerInstance: p.ServerInstance,
+				RuntimeOK:      true,
+				WindowSeconds:  sr.WindowSeconds,
+				QPS:            sr.QPS,
+				RequestsDelta:  sr.RequestsDelta,
+				Completed:      sr.Completed,
+				Responses5xx:   sr.Responses5xx,
+				RejectedDelta:  sr.RejectedDelta,
+				ErrorRatio:     sr.ErrorRatio,
+				InBPS:          sr.InBPS,
+				OutBPS:         sr.OutBPS,
+				InBytesDelta:   sr.InBytesDelta,
+				OutBytesDelta:  sr.OutBytesDelta,
 			}
 			if sr.Latency != nil && sr.Latency.Samples > 0 {
 				samples := sr.Latency.Samples
@@ -492,6 +495,9 @@ func upsertRollup(tx *sql.Tx, table string, step time.Duration, record historyRe
 func (r *rollupState) merge(p historyPoint, stepMS int64) {
 	r.Interval = stepMS
 	r.Instance = p.Instance
+	if p.ServerInstance != "" {
+		r.ServerInstance = p.ServerInstance
+	}
 	r.SampleCount++
 	if p.RuntimeOK {
 		r.RuntimeOK = true

@@ -89,6 +89,12 @@
 | `agent approve` / `agent reconcile` / `agent reject` | `agent.approve` / `agent.reconcile` / `agent.reject` | 已实现（需 `--yes`，审批执行/核对/拒绝上游摘除或恢复） |
 | `agent audit` / `agent escalations` / `agent resolve` | `agent.audit` / `agent.escalations` / `agent.resolve` | 已实现（审计查询、待人工处理清单与人工结案） |
 
+### Agent 限流、维护和暂停
+
+- `agent adjustments evaluate` 的 `evaluated_rows` 只计入当前运行实例的最新连续采样段。`created` 只包含本次实际新增的建议，重复评估时可以为空。
+- `agent permissions set` 的 `--auto-rate-limit` 和 `--auto-revoke-rate-limit` 控制演练。只支持 `--auto-dry-run=true`。演练能力显示为 `dry_run` 且 `effective=false`，不会下发限流操作。
+- `agent automation status|pause|resume` 的 `active_adjustments` 返回全部进行中的策略。退出维护前必须成功查询这些记录。暂停只约束 Agent，系统守护程序仍独立运行。
+
 ### 桌面托管的独立程序接口
 
 主程序 `agent status --json` 在在线心跳含有进程号时增加可选整数 `data.pid`。只用来交叉核实归属，不能单独用来停止进程。

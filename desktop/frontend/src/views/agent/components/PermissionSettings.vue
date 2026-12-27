@@ -51,13 +51,15 @@ const draft = reactive<PermissionDraft>({
   healthPort: 0,
   autoRateLimit: false,
   autoRevokeRateLimit: false,
-  autoDryRun: true,
   minRate: 5,
   maxRate: 5000,
   maxDurationSecs: 900,
   cooldownSecs: 600,
   maxPerHour: 2,
 });
+
+const savedDraft = ref('');
+const editing = computed(() => savedDraft.value !== '' && JSON.stringify(draft) !== savedDraft.value);
 
 function syncFromProps(p?: PermissionsView): void {
   if (!p) return;
@@ -67,15 +69,18 @@ function syncFromProps(p?: PermissionsView): void {
   draft.healthPort = p.health_port;
   draft.autoRateLimit = p.auto_rate_limit;
   draft.autoRevokeRateLimit = p.auto_revoke_rate_limit;
-  draft.autoDryRun = p.auto_adjustment_dry_run;
   draft.minRate = p.bounds?.min_rate || 5;
   draft.maxRate = p.bounds?.max_rate || 5000;
   draft.maxDurationSecs = p.bounds?.max_duration_seconds || 900;
   draft.cooldownSecs = p.bounds?.cooldown_seconds || 600;
   draft.maxPerHour = p.bounds?.max_executions_per_hour || 2;
+  savedDraft.value = JSON.stringify(draft);
 }
 
-watch(() => props.permissions, syncFromProps, { immediate: true });
+watch([() => props.stateDir, () => props.permissions], ([dir, permissions], [previous]) => {
+  if (dir !== previous) savedDraft.value = '';
+  if (!editing.value && !saveDialog.value) syncFromProps(permissions);
+}, { immediate: true });
 
 const validationErr = computed(() => validatePermissionDraft(draft));
 const presets: readonly PermissionPreset[] = ['read_only', 'manual_approval', 'controlled_auto'];
@@ -102,7 +107,8 @@ async function confirmSave(): Promise<void> {
   error.value = '';
   notice.value = '';
   try {
-    await runCommand(buildPermissionSetArgs(props.stateDir, draft));
+    const result = await runCommand(buildPermissionSetArgs(props.stateDir, draft));
+    syncFromProps((result.data as { permissions: PermissionsView }).permissions);
     saveDialog.value = false;
     notice.value = t('agent.perm.savedNotice');
     emit('refresh');
@@ -227,10 +233,7 @@ async function confirmEmergencyToggle(): Promise<void> {
           <input v-model="draft.autoRevokeRateLimit" type="checkbox" />
           <span>{{ t('agent.perm.toggleAutoRevoke') }}</span>
         </label>
-        <label>
-          <input v-model="draft.autoDryRun" type="checkbox" />
-          <span>{{ t('agent.perm.toggleDryRun') }}</span>
-        </label>
+        <p>{{ t('agent.perm.toggleDryRun') }}</p>
 
         <!-- 9F.5 参数边界 -->
         <div class="perm-bounds">

@@ -514,7 +514,7 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
   （`image/*`）、部分通配（`image/p*`）与全局通配（`*/*`）。留空时使用内置的
   已压缩类型清单（jpeg/png/gif/webp/avif、mp4/webm、mp3/ogg/aac、
   zip/gzip/7z/rar/bz2、woff/woff2 等）；配置后整体替换内置清单。
-- 带 `Range` 的请求跳过压缩，压缩后 Range 语义不成立。
+- 分段响应不压缩。断点续传时，`If-Range` 日期需与文件最后修改时间精确匹配到秒，否则返回完整文件。
 - 代理响应额外跳过：升级连接（websocket）、`HEAD`、上游已带 `Content-Encoding`、
   `204` / `206` / `304`、带 `Content-Range` 的响应。
 - `site add` 新建站点时默认写入上面这组值（local 与 proxy 都适用），可用 `--zip`、
@@ -727,9 +727,9 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `agent reports create` / `list` / `get` | 基于本地历史库生成可比较趋势报告（支持 `--preset`、`--baseline`、`--site`、`--preview` 与可选 `--use-model`），重复请求复用编号 |
 | `agent model status` / `fetch` / `detect` / `test` / `save` | 查看、拉取模型列表、检测协议、测试连通性并以 `0600` 原子保存多协议模型配置（OpenAI 兼容 / OpenAI Responses / Anthropic 兼容 / Gemini 兼容）；密钥经 `--stdin` 传入且绝不回显 |
 | `agent adjustments list` / `get` / `preview` / `approve` / `revoke` / `ignore` / `create-global` / `reconcile` / `policy` / `evaluate` | 查看优化建议与可控能力矩阵、预览差异、人工批准或撤销临时全局 per-IP 限流（默认只读，单站点建议禁止误用全局接口，撤销前保护管理员新值并支持重启核对） |
-| `agent permissions show` / `set` | 查看或配置按能力授权预设（`read_only` / `manual_approval` / `controlled_auto`）与分项开关及自动调节边界（模式切换不批量放开未验证操作） |
+| `agent permissions show` / `set` | 查看或配置按能力授权预设（`read_only` / `manual_approval` / `controlled_auto`）、卡死恢复与限流演练。限流与撤销只记录决策，实际操作需要人工确认 |
 | `agent recovery status` / `check` | 查看卡死恢复状态、冷却余时与四通道隔离证据，或运行只读恢复检查清单（真实重启次数恒为 0） |
-| `agent maintenance status` / `start` / `end` | 管理计划维护窗口（暂停恢复与调节、退出时核对服务意图/实例/未撤销策略，绝不自动启动手动停服的实例） |
+| `agent maintenance status` / `start` / `end` | 管理计划维护窗口（暂停恢复与调节、退出时核对运行实例和未撤销策略，绝不自动启动手动停服的实例） |
 | `agent automation status` / `pause` / `resume` | 查看权限/维护/恢复统一总览，或执行紧急暂停与解除（保留审计并列出仍在生效的临时策略） |
 | `agent escalations` | 列出需要人工介入的任务、故障证据、风险和待批步骤 |
 | `agent resolve <task-id> --outcome resolved --yes` | 记录人工结案，误报可用 `false-positive`。有活动审批的任务不能直接结案 |
@@ -746,7 +746,14 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `acme setup` | 同 `acme`，可用 `--email`、`--ca`、`--challenge` 等 flags 非交互执行。非交互且非 `--dry-run` 时脚本必须加 `--yes`，终端中会询问 `y/N` |
 | `acme show` | 打印生效的 ACME 配置（EAB 私钥脱敏）与会申请证书的域名 |
 
-三点行为需要留意：
+**Agent 操作提示**
+
+- 在桌面「智能运维 → 维护与权限」或通过 `agent permissions set` 分别配置恢复与演练。限流和撤销只支持 `--auto-dry-run=true`。用 `agent audit` 查看演练记录，在「优化建议」中手动批准或撤销临时策略。
+- `agent adjustments evaluate` 仅使用当前实例最新的连续采样段。无法核实实例时不生成建议。再次评估同一条待处理或已忽略的建议不会新增记录。
+- `agent automation pause --yes` 保存暂停状态。常驻 Agent 在每轮采样及提交重启请求前复核，已发出的请求无法撤回。命令与进程须使用同一份 Agent 配置和状态目录。
+- 维护窗口中，`suppress_non_critical` 只投递 error 和 critical 级别，`suppress_all` 和 `record_only` 均只保留本地记录。待复核时继续静默，退出后不补发已静默的消息。
+
+**服务启停与重载**
 
 - Unix/Linux 下 `SIGINT`（或前台运行同窗口 `Ctrl+C`）触发**重载配置**，停止用 `SIGTERM`、`SIGQUIT` 或 `stop` 命令；Windows 后台服务不支持跨进程定向投递 `reload` 信号（直接执行 `reload` / `service reload` 会报错提示改用重启），手改配置后请先 `config validate` 再执行 `stop` + `start`（`site` / `config apply` 等配置写事务及桌面端会自动重启生效）。
 - `start` 与 `reload` 都会先校验配置：失败直接停下并说明原因，`reload` 此时不动运行中的配置。
@@ -768,7 +775,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文
 
 ### 10.2 机器可读输出与退出码
 
-根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent alerts`、`agent note`、`agent reports list`、`agent reports get`、`agent reports create`、`agent model status`、`agent model fetch`、`agent model detect`、`agent model test`、`agent model save`、`agent adjustments list`、`agent adjustments get`、`agent adjustments preview`、`agent adjustments approve`、`agent adjustments revoke`、`agent adjustments ignore`、`agent adjustments create-global`、`agent adjustments reconcile`、`agent adjustments policy`、`agent adjustments evaluate`、`agent permissions show`、`agent permissions set`、`agent recovery status`、`agent recovery check`、`agent maintenance status`、`agent maintenance start`、`agent maintenance end`、`agent automation status`、`agent automation pause`、`agent automation resume`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`upstream probe`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
+上表列出管理命令。脚本可用 `--json` 读取结果，`--timeout` 指定超时，支持幂等的修改命令可传 `--request-id`。`config path --json` 直接返回路径对象，其中 `state` 是管理状态目录。
 
 `--json` 下标准输出只有一个 JSON 文档，控制台日志改到标准错误。采用封套的命令输出如下格式：
 
