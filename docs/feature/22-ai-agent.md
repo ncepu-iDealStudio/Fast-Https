@@ -98,6 +98,16 @@ fast-https agent approvals --json
 
 `fast-https agent task get <任务编号>` 显示辅助分析，`--json` 在 `data.analysis` 中提供状态。成功时包含 `possible_causes`、`missing_evidence` 和 `checks`，由本机词表生成中文说明。未入队的任务没有此字段。分析中断、超时或返回无效时可继续查看规则结论。任务已关闭时丢弃迟到的分析。审计只记调用元数据，分析结果不进入审批、阈值或重启决策。详见[标注案例回放](../test/verification/agent-analysis-lab.md)。
 
+如需彻底关闭全部模型调用（同时禁止结构化分析与说明改写），在 `agent.json` 中设置 `"model_disabled": true` 或设置环境变量 `FASTHTTPS_AGENT_MODEL_DISABLED=1`。执行 `fast-https agent model status --json` 可只读核对端点、凭据来源与硬关闭状态（绝不输出密钥原文）；执行 `fast-https agent model test --target local|external` 可用固定无业务内容样例测试连通性（外部模型需 `--yes`）。
+
+### 可比较历史趋势报告
+
+`fast-https agent reports create`（桌面端「智能运维 → 历史分析」）基于本地 `metrics.db` 独立计算选定时段（`1h` / `6h` / `today` / `7d` 或自定义 `--since`/`--until`）的流量、延迟 P95、5xx 比例与资源统计，对照上周同期（`last_week`）或相邻前一时段（`previous`），并在证据不足时显式标注不可比原因、仅返回单期事实。
+
+- `--preview` 仅输出本地统计与实际将发往模型的脱敏 JSON 载荷（临时代号 `site_1` + 相对时间段，不含真实域名、IP、路径、凭据或事故 ID），不写库且不发起任何模型请求；
+- 不加 `--use-model` 时纯本地运行并落盘至 `agent_report` 表；重复提交同一查询参数自动复用已有 `report_id`，避免重复调用模型；
+- 报告只读供排查，绝不生成已批准的执行计划；模型结论与规则事实分歧时显式提示且不覆盖规则。可通过 `fast-https agent reports list` 与 `fast-https agent reports get <report-id>` 回查历史报告。
+
 ### 无事件时查看运行指标
 
 启动 Server、Monitor 和 Agent，确保 Agent 的 `monitor_dir` 与 Monitor 的输出目录一致。执行 `fast-https agent metrics` 查看简报，或执行 `fast-https agent metrics --json` 查看完整指标。默认采样周期为 5 秒，至少需要两轮连续成功采样才能显示速率。
