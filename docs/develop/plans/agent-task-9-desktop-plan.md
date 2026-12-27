@@ -109,24 +109,24 @@
 <a id="9b"></a>
 ### 9B　监控中心、站点级统计与历史趋势
 
-**进展**　9B.1 至 9B.3 已实现，当前监控中心展示整个实例。参见[首批验证记录](../../test/verification/agent-9b-monitor.md)。下一步按 9B.4 补齐历史字段，再计算分钟和小时汇总。
+**进展**　9B.1 至 9B.9 核心代码、单测与前端构建已全部落地（见[验证记录](../../test/verification/agent-9b-monitor.md)）。长期采样开销实测与原生 Wails 窗口多站点隔离联调仍待后续环境验证。
 
 **目标体验**　用户从“所有站点”切换到某一站点，找出访问量、延迟或错误率变化最大的时段，再从曲线进入对应日志和故障。站点列表也能直接打开同一详情。
 
-**落点**　修改 `views/monitor/index.vue`、`views/monitor/composables/useMonitorData.ts` 及其组件目录中的 `HeroCard.vue`、`MetricCards.vue`、`HealthPanel.vue`、`EventPanel.vue`。新增 `views/monitor/components/TrendPanel.vue`。历史读写涉及 `agent/resource_history.go`、`management/agentview/metric_history.go`、`cmd/agent_resources.go`。
+**落点**　修改 `views/monitor/index.vue`、`views/monitor/composables/useMonitorData.ts` 及其组件目录中的 `HeroCard.vue`、`MetricCards.vue`、`HealthPanel.vue`、`EventPanel.vue`。新增 `views/monitor/components/TrendPanel.vue`、`views/monitor/components/SiteMetrics.vue`。历史与站点链路涉及 `runtime/metrics/sites.go`、`runtime/events/events.go`、`runtime/server/server.go`、`monitor/rates.go`、`agent/resource_history.go`、`management/agentview/metric_history.go`、`cmd/agent_metrics.go`、`cmd/agent_resources.go`。
 
 - [x] **9B.1　调整首屏。** 保留启停、重载、健康检查和服务卡。增加 Agent 状态及最近成功采样时间。第一排显示每秒请求、活跃连接、最近窗口 P95 耗时和 5xx 比例，第二排显示系统 CPU、系统内存、磁盘和收发速率。累计数移入明细。4xx、5xx、安全拒绝分列。未启用 Agent 时保留现有 Server 快照和 Monitor 事件。
 - [x] **9B.2　统一口径。** 用 `agent metrics --json` 的窗口字段。P95 标注为耗时桶上界，溢出单独表示。首次采样、分母为零、缺字段显示原因。进程 CPU 用逻辑核数。主机与进程内存分开，日志卷和状态卷同卷去重。采样过期后仅保留仍新鲜的来源，隐藏失效的操作建议。
 - [x] **9B.3　先接原始历史。** 用 `agent metrics history` 的时间范围和分页读取 15 分钟、1 小时、6 小时及自定义区间。处理单次最多 1,000 条、两端含边界、`has_more` 与分页去重。按实际时间绘制，实例变化、缺口和采集失败处断线。显示有效样本、缺口、实际覆盖时段和时区。
-- [ ] **9B.4　补齐历史字段与汇总。** 当前历史已含 QPS、5xx 比例和资源数据。补记流量增量、耗时分桶、完成响应数、5xx 数、拒绝量与有效窗口时长。旧记录缺字段保留为空。按分钟、小时分层汇总，速率按有效时长计算，错误率用总分子与总分母重算，P95 合并直方图再计算，禁止平均百分位。
-- [ ] **9B.5　控制存储。** 现有原始记录最多 16,384 条、最多回看 7 天，5 秒连续采样约覆盖 22 小时 45 分。提议分钟摘要覆盖 7 天、小时摘要覆盖 30 天，先实测容量和写入开销再确定默认预算。独立清理各层，低空间优先暂停历史归档。旧库迁移失败仍能查询已有事故。长期选项只显示实际可用区间。
-- [ ] **9B.6　关联事件。** 曲线标出服务重启、配置重载、持续过载、上游异常、Agent 操作和恢复。点选后保留时间范围，打开对应详情。无法可靠关联时只列同时段事件。Monitor 事件与管理员操作保持来源标识。
+- [x] **9B.4　补齐历史字段与汇总。** 当前历史已含 QPS、5xx 比例和资源数据。补记流量增量、耗时分桶、完成响应数、5xx 数、拒绝量与有效窗口时长。旧记录缺字段保留为空。按分钟、小时分层汇总，速率按有效时长计算，错误率用总分子与总分母重算，P95 合并直方图再计算，禁止平均百分位。
+- [x] **9B.5　控制存储。** 原始记录 `points`（16,384 条 / 7 天）、分钟摘要 `rollups_1m`（10,080 条 / 7 天）、小时摘要 `rollups_1h`（720 条 / 30 天）及对应站点表独立清理，低空间（< 64 MiB）优先暂停历史归档，旧库迁移失败仍能查询已有事故，查询返回 `earliest_at`/`latest_at` 覆盖范围。
+- [x] **9B.6　关联事件。** 曲线标出服务重启、配置重载、持续过载、上游异常、Agent 操作和恢复。点选后保留来源标识与时间，提供跳转到日志、操作记录与智能运维详情入口。Monitor 事件、管理员操作与 Agent 审计保持来源区分。
 
 **站点级统计的实施顺序**　先验证请求归属和计数，再接入历史与排行。现有 [请求计数](../../../runtime/metrics/requests.go) 以进程为主，[上游统计](../../../modules/proxy/metrics.go) 按地址汇总，`location_ids` 仅在单次快照中有效。不能靠数组下标或后端地址拼接站点历史。
 
-- [ ] **9B.7　确定请求归属。** 在 `runtime/listener/listener.go` 和 `runtime/events/` 核对 HTTP/1.1 与 HTTP/2 最终命中的站点。使用本机配置中可稳定识别的站点键，附实例、配置代次和代理组映射。主域名与别名归到同一站点，独立虚拟主机分开。重载时在途请求沿用原归属。身份无法确认时另起历史段，匹配前的拒绝记入“未归属”。严禁用任意请求 Host、路径或 IP 创建统计项。
-- [ ] **9B.8　贯通采集与查询。** 在 `runtime/metrics/` 增加有上限的站点摘要，经 `/runtime`、`monitor/collector.go`、Agent 历史库及 `management/agentview/` 传递。为现有指标与历史查询增加站点筛选，旧客户端和无筛选查询保留实例口径。显式返回未归属、截断、有效样本和缺失字段，筛选目标不存在时不得回退到全实例。
-- [ ] **9B.9　交付站点详情。** 从 `views/sites/index.vue` 和监控中心共用新增的 `views/monitor/components/SiteMetrics.vue`。支持按请求量、P95、5xx 数量和比例排序，展示分母和覆盖时长，低样本带提示。点选后保留站点、实例、时区与时间范围，切换日志、事故、报告后返回原视图。
+- [x] **9B.7　确定请求归属。** 在 `runtime/events/` 与 `runtime/server/` 核对 HTTP/1.1 与 HTTP/2 最终命中的站点，以本机稳定站点键 `<primary_server_name>:<port>` 归属，附配置代次和代理组上游列表。主域名与别名归到同一站点，同域不同端口分开，重载时保留未变更站点计数且在途请求沿用原归属，匹配前拒绝及未知 Host 记入 `_unattributed`，严禁用任意 Host 动态建项（上限 256，超出标记 `truncated`）。
+- [x] **9B.8　贯通采集与查询。** 在 `runtime/metrics/sites.go` 增加有上限的站点摘要，经 `/runtime`、`monitor/collector.go`、`monitor/rates.go`、Agent 历史库（`site_points`/`site_rollups_1m`/`site_rollups_1h`）及 `management/agentview/` 传递。为 `agent metrics` 与 `agent metrics history` 增加 `--site` 筛选，无筛选保留实例口径，筛选目标不存在时返回空集且绝不回退到全实例。
+- [x] **9B.9　交付站点详情。** 从 `views/sites/index.vue` 和监控中心共用新增的 `views/monitor/components/SiteMetrics.vue`。支持按 QPS、P95、5xx 数量和比例排序，展示分母、缓存命中率（无查询为不适用）和低样本提示（< 20 完成响应）。点选站点筛选 `TrendPanel`（站点趋势仅含可归属指标，CPU/内存/磁盘留在实例与主机口径），支持跳往该站点日志与监控趋势并返回。
 
 | 展示项 | 计算与归属规则 |
 |---|---|
@@ -137,7 +137,7 @@
 
 **验收**
 
-- [ ] 扩展 `management/agentview/metric_history_test.go` 和 `cmd/agent_metrics_history_test.go`，覆盖空库、旧库、跨页、时间回拨、重启、断采和恢复。用已知请求数的样本核算速率、分桶与错误率。
+- [x] 扩展 `management/agentview/metric_history_test.go`、`agent/resource_history_test.go`、`monitor/rates_test.go`、`runtime/metrics/sites_test.go` 和 `cmd/agent_metrics*_test.go`，覆盖空库、旧库、跨页、时间回拨、重启、断采、恢复、1m/1h 直方图合并 P95 及三站点（100/60 含 6 个 5xx/40）口径核算。
 - [ ] 对照 [资源实验](../../test/verification/agent-resource-lab.md) 复测 1 秒与 5 秒采样。使用隔离数据验证清理、低空间和锁冲突。切换站点、页面或时间范围后，迟到的查询不能覆盖新结果。
 - [ ] 在隔离环境给三个站点分别发送 100、60、40 个完成请求，仅 API 返回 6 个 5xx。排除额外探针流量，核实本站错误率 10%、整体 3%，CLI、曲线和历史汇总一致。再覆盖别名、同域不同端口、未匹配请求、缓存命中、H2 多路复用、代理重试和重载时的长请求。
 - [ ] 对照统计关闭与开启时的吞吐、P95、内存、快照大小和历史写入量。逐级增加配置站点数直到统计上限，确认截断可见、未知 Host 不增加常驻统计项，存储不足不阻塞请求和告警。

@@ -717,8 +717,8 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `monitor events` | 只读 `events.jsonl`。`--since`、`--limit`（默认 100，上限 1000）、`--severity`（`info`、`warning`、`error`、`critical`）。坏行跳过并计数，事件文本只作为数据返回。有 `snapshot` 时 JSON 带回白名单摘要 |
 | `upstream drain <address>` / `upstream undrain <address>` | 把地址放进或移出摘除名单，必须 `--yes`。不改 `proxy_pass`。某个 location 因此没有剩余地址时退出码 6，名单不变 |
 | `agent status` | 只读 Agent 状态库。没有库或没有心跳时 `status` 为 `unknown`，心跳超过 30 秒为 `offline`，30 秒内为 `online`（退出码 0）。不启动 Agent，不创建任务 |
-| `agent metrics` | 只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率与 5xx 比例。达到三个采样周期时显示 `stale`，独立检查进程与系统读数的时效 |
-| `agent metrics history` | 按 RFC3339 时间范围 `--since` 与 `--until` 查询历史摘要、有效样本数、实例分段和缺口。`--limit` 默认 100，范围 1–1000。详见 [Agent 历史指标](feature/22-ai-agent.md#查询历史指标) |
+| `agent metrics` | 只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率、5xx 比例与多站点实时表现；支持 `--site <site_key>` 严格筛选单站点。达到三个采样周期时显示 `stale`，独立检查进程与系统读数的时效 |
+| `agent metrics history` | 按 RFC3339 时间范围 `--since` 与 `--until` 查询历史摘要、有效样本数、实例分段和缺口；支持 `--granularity raw\|1m\|1h` 与 `--site <site_key>`。`--limit` 默认 100，范围 1–1000。详见 [Agent 历史指标](feature/22-ai-agent.md#查询历史指标) |
 | `agent tasks` / `agent task get` / `agent approvals` | 只读任务、一条任务的诊断与计划、以及待审批、执行中和待复核计划。审批原因会脱敏 |
 | `agent audit` | 查询审计，按 `--event-id`、`--task-id`、`--resource`、`--action`、`--kind` 或时间范围筛选。默认 100 条，可用 `--before-id` 翻页 |
 | `agent escalations` | 列出需要人工介入的任务、故障证据、风险和待批步骤 |

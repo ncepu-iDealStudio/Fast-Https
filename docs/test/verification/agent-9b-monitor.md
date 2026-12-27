@@ -28,4 +28,40 @@ Go 用例在临时 SQLite 库写入 1,001 条记录，按原始纳秒时间戳�
 
 本轮未在原生 Wails 窗口完成新流量的端到端联调。页面中的 10% 为受控输入，不能作为三站点请求归属验证。原始记录的实际覆盖时间取决于采样频率和保留量，选择 6 小时也可能只查到其中一段。
 
-9B.4 至 9B.9 仍需补齐历史字段和分层汇总、存储清理、事件关联及站点统计。后续按计划实测采样开销、低空间和锁冲突，并用三个隔离站点核对本站与整体错误率。
+---
+
+## 9B.4 至 9B.9 增量验证记录
+
+在 `2c228ad`（9B.1–9B.3）基础上，依次完成：
+
+- `387295c`：9B.4–9B.6（历史字段扩展、分钟 `rollups_1m` / 小时 `rollups_1h` 汇总、直方图合并重算 P95、分层保留清理、`--granularity raw|1m|1h`、前端 P95/吞吐曲线、24h/7d 预设与三类事件关联标记）
+- `a61e932`：9B.7–9B.8（`runtime/metrics/sites.go` 稳定站点键计数、`core.Event` 缓存命中传递以保持架构分层、`runtime/events` 与 `runtime/server` 归属接入、`/runtime` → `monitor` → `agent`（`site_points`/`site_rollups_1m`/`site_rollups_1h`）→ `management/agentview` → `cmd` `--site` 全链路）
+- `eb8dc9d`：9B.9（桌面共享组件 `SiteMetrics.vue`、多站点排序与低样本提示、`TrendPanel` 站点筛选与资源指标实例口径保护、站点页实时运行详情与跨页日志/监控上下文联动）
+
+### 自动化验证
+
+在 Windows（`CGO_ENABLED=0`，无 GCC；Node v24.14.0）下执行以下检查，全部通过：
+
+| 位置 | 命令 | 验证结果 |
+| --- | --- | --- |
+| 仓库根目录 | `go build ./...`、`go build -tags=rpm ./...` | 默认与 RPM 布局编译通过 |
+| 仓库根目录 | `go vet ./...`、`go vet -tags=rpm ./...` | 静态检查无告警 |
+| 仓库根目录 | `go test -tags=rpm -run TestPackageLayoutPaths ./config/` | RPM 路径布局通过 |
+| 仓库根目录 | `go test -p 1 ./...` | 全仓库 Go 单测通过（含 `tests/arch`、`tests/packaging`、`runtime/metrics`、`monitor`、`agent`、`management/agentview`、`cmd`、`tools/docgen`、`tools/manpage`） |
+| `desktop` | `go build ./...`、`go vet ./...`、`go test -count=1 ./...` | 桌面 Go 服务编译与测试通过 |
+| `desktop/frontend` | `node scripts/i18n-check.mjs` | 中英文两份字典各 995 键，代码引用 470 键，100% 对齐 |
+| `desktop/frontend` | `node --experimental-strip-types --test scripts/monitor-metrics.test.mjs` | 11/11 用例通过（含粒度选择、事件关联、P95/吞吐断线、多站点排序、P95 溢出优先、低样本判定与站点指标边界） |
+| `desktop/frontend` | `vue-tsc --noEmit -p tsconfig.json`、`vite build` | TypeScript 严格检查零错误，生产包构建通过 |
+
+关键新增单测覆盖：
+
+- `runtime/metrics/sites_test.go`：3 站点（100 / 60 含 6 个 5xx / 40）归属计数、未知 Host 落入 `_unattributed` 不动态建项、配置重载保留未变站点计数、超 256 站点标记 `truncated`。
+- `monitor/rates_test.go`：`TestDeriveSiteRatesThreeSitesReconciliation` 核对 3 站点窗口增量之和与总览一致（API 5xx 占比 10%、整体 3%、静态缓存命中 75%、未归属拒绝 5）、实例重启清空窗口速率。
+- `agent/resource_history_test.go`：`TestHistoryRollupsMergeHistogramAndRecomputeRates` 与 `TestHistorySitePersistenceAndRollups` 验证分钟/小时汇总按总分子分母重算 QPS/5xx 比例、按直方图桶累加精确重算 P95（绝不平均百分位）。
+- `management/agentview/metric_history_test.go`、`cmd/agent_metrics_test.go`、`cmd/agent_metrics_history_test.go`：覆盖 `--granularity raw|1m|1h` 与 `--site <site_key>` 严格筛选，确认不存在的站点返回空集且不回退为实例总览。
+
+### 尚未覆盖的验证项
+
+- 当前 Windows 环境 `CGO_ENABLED=0`（无 GCC），未运行 `go test -race ./...`。
+- 尚未在原生 Wails 桌面窗口执行真实多站点流量（含 HTTP/2 多路复用、代理重试、重载长请求）的端到端视觉与交互联调。
+- 尚未对照 [资源实验](agent-resource-lab.md) 执行 1 秒/5 秒长期采样开销、快照大小与 256 站点压测对比。

@@ -625,8 +625,8 @@ fast-https config tls --cert= --key=   # 清除，回到默认回落行为</code
 <tr><td><code>monitor events</code></td><td>只读 <code>events.jsonl</code>。<code>--since</code>、<code>--limit</code>（默认 100，上限 1000）、<code>--severity</code>（<code>info</code>、<code>warning</code>、<code>error</code>、<code>critical</code>）。坏行跳过并计数，事件文本只作为数据返回。有 <code>snapshot</code> 时 JSON 带回白名单摘要</td></tr>
 <tr><td><code>upstream drain &lt;address&gt;</code> / <code>upstream undrain &lt;address&gt;</code></td><td>把地址放进或移出摘除名单，必须 <code>--yes</code>。不改 <code>proxy_pass</code>。某个 location 因此没有剩余地址时退出码 6，名单不变</td></tr>
 <tr><td><code>agent status</code></td><td>只读 Agent 状态库。没有库或没有心跳时 <code>status</code> 为 <code>unknown</code>，心跳超过 30 秒为 <code>offline</code>，30 秒内为 <code>online</code>（退出码 0）。不启动 Agent，不创建任务</td></tr>
-<tr><td><code>agent metrics</code></td><td>只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率与 5xx 比例。达到三个采样周期时显示 <code>stale</code>，独立检查进程与系统读数的时效</td></tr>
-<tr><td><code>agent metrics history</code></td><td>按 RFC3339 时间范围 <code>--since</code> 与 <code>--until</code> 查询历史摘要、有效样本数、实例分段和缺口。<code>--limit</code> 默认 100，范围 1–1000。详见 <a href="feature/22-ai-agent.md#查询历史指标">Agent 历史指标</a></td></tr>
+<tr><td><code>agent metrics</code></td><td>只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率、5xx 比例与多站点实时表现；支持 <code>--site &lt;site_key&gt;</code> 严格筛选单站点。达到三个采样周期时显示 <code>stale</code>，独立检查进程与系统读数的时效</td></tr>
+<tr><td><code>agent metrics history</code></td><td>按 RFC3339 时间范围 <code>--since</code> 与 <code>--until</code> 查询历史摘要、有效样本数、实例分段和缺口；支持 `--granularity raw\</td><td>1m\</td><td>1h<code> 与 </code>--site &lt;site_key&gt;<code>。</code>--limit` 默认 100，范围 1–1000。详见 <a href="feature/22-ai-agent.md#查询历史指标">Agent 历史指标</a></td></tr>
 <tr><td><code>agent tasks</code> / <code>agent task get</code> / <code>agent approvals</code></td><td>只读任务、一条任务的诊断与计划、以及待审批、执行中和待复核计划。审批原因会脱敏</td></tr>
 <tr><td><code>agent audit</code></td><td>查询审计，按 <code>--event-id</code>、<code>--task-id</code>、<code>--resource</code>、<code>--action</code>、<code>--kind</code> 或时间范围筛选。默认 100 条，可用 <code>--before-id</code> 翻页</td></tr>
 <tr><td><code>agent escalations</code></td><td>列出需要人工介入的任务、故障证据、风险和待批步骤</td></tr>
