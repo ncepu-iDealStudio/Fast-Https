@@ -104,7 +104,7 @@ export interface DesktopServiceContract {
   MinimiseWindow(): Promise<void>;
   ToggleMaximiseWindow(): Promise<void>;
   HideWindow(): Promise<void>;
-  QuitApp(): Promise<void>;
+  QuitApp(stopServices: boolean): Promise<void>;
   QuitConsole(): Promise<void>;
   AgentControl(action: AgentAction, seconds: number, auto: boolean, revision: string): Promise<AgentPanel>;
   SetLanguage(lang: string): Promise<void>;
