@@ -43,6 +43,11 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex((i) => i.key === app.pane
       >
         <span class="nav-item__tile"><component :is="item.icon" :size="15" class="nav-item__ico" /></span>
         <span v-if="!app.railCollapsed" class="nav-item__txt">{{ t(item.label) }}</span>
+        <span
+          v-if="item.key === 'agent' && app.agentAttentionCount > 0"
+          class="nav-item__badge mono"
+          :aria-label="t('agent.fault.kpiAttention')"
+        >{{ app.agentAttentionCount > 99 ? '99+' : app.agentAttentionCount }}</span>
       </button>
     </nav>
 
