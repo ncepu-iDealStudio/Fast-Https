@@ -43,7 +43,12 @@ func WritePidTo(path string, pid int) error {
 			return fmt.Errorf("error creating pid directory %s: %v", dir, err)
 		}
 	}
-	data, err := json.Marshal(map[string]int{"pid": pid})
+	record := map[string]int{"pid": pid}
+	// 守护进程重建实例时仍保留启动来源，桌面端另行核对映像与运行时 PID。
+	if os.Getenv("FASTHTTPS_DESKTOP_SERVER") == "1" {
+		record["desktop"] = 1
+	}
+	data, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("error marshalling PID and GID to JSON: %v", err)
 	}

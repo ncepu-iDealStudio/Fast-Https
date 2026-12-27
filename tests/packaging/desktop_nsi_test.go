@@ -11,7 +11,7 @@ import (
 // TestWindowsUninstallLeavesNoResidue 锁住两个 Windows 安装器的卸载语义，
 // 目标是卸载后机器上不留残留：
 //
-//  1. 卸载段先停掉 Monitor / 桌面端 / 主程序三个进程再删目录——进程还占着
+//  1. 卸载段先确认本目录的可执行文件可替换——进程还占着
 //     exe、日志与 pid 文件时 RMDir /r 删不掉它们，这是最常见的卸载残留；
 //  2. 清掉桌面端的 WebView2 配置目录 %APPDATA%\fast-https-desktop.exe
 //     （主题偏好、localStorage、缓存），不删的话卸载完还会留一个文件夹；
@@ -33,9 +33,10 @@ func TestWindowsUninstallLeavesNoResidue(t *testing.T) {
 			rel:     "desktop/build/windows/nsis/project.nsi",
 			section: `Section "uninstall"`,
 			kills: []string{
-				`taskkill /F /IM ${MONITOR_EXE}`,
-				`taskkill /F /IM ${PRODUCT_EXECUTABLE}`,
-				`taskkill /F /IM ${SERVER_EXE}`,
+				`!insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"`,
+				`!insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"`,
+				`!insertmacro RequireIdle "$INSTDIR\${PRODUCT_EXECUTABLE}"`,
+				`!insertmacro RequireIdle "$INSTDIR\${SERVER_EXE}"`,
 			},
 			del:     `RMDir /r $INSTDIR`,
 			webview: `RMDir /r "$AppData\${PRODUCT_EXECUTABLE}"`,
@@ -45,9 +46,10 @@ func TestWindowsUninstallLeavesNoResidue(t *testing.T) {
 			rel:     "build/installer/windows/fast-https.nsi",
 			section: `Section "Uninstall"`,
 			kills: []string{
-				`taskkill /F /IM ${MONITOR_EXE}`,
-				`taskkill /F /IM ${DESKTOP_EXE}`,
-				`taskkill /F /IM ${APP_EXE}`,
+				`!insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"`,
+				`!insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"`,
+				`!insertmacro RequireIdle "$INSTDIR\${DESKTOP_EXE}"`,
+				`!insertmacro RequireIdle "$INSTDIR\${APP_EXE}"`,
 			},
 			del:     `RMDir /r "$INSTDIR"`,
 			webview: `RMDir /r "$AppData\${DESKTOP_EXE}"`,
@@ -56,6 +58,9 @@ func TestWindowsUninstallLeavesNoResidue(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			nsi := readPkgFile(t, c.rel)
+			if strings.Contains(nsi, "taskkill /") || !strings.Contains(nsi, "CreateFileW") {
+				t.Fatal("安装与卸载只允许检查目标目录占用")
+			}
 			idx := strings.Index(nsi, c.section)
 			if idx < 0 {
 				t.Fatalf("%s 缺少卸载段 %s", c.rel, c.section)
@@ -385,7 +390,7 @@ func assertOrder(t *testing.T, src, what string, parts ...string) {
 	}
 }
 
-// TestWindowsExeDefinesMatchInstalledNames 锁住 taskkill 目标与实际分发的
+// TestWindowsExeDefinesMatchInstalledNames 锁住占用检查目标与实际分发的
 // 可执行名一致：宏定义改了名就会杀错进程，残留又回来了。
 func TestWindowsExeDefinesMatchInstalledNames(t *testing.T) {
 	for _, want := range []struct{ rel, def string }{
@@ -401,7 +406,7 @@ func TestWindowsExeDefinesMatchInstalledNames(t *testing.T) {
 	}
 	// 桌面端的 PRODUCT_EXECUTABLE 由 wails 工具宏定义为 <项目名>.exe
 	if tools := readPkgFile(t, "desktop/build/windows/nsis/wails_tools.nsh"); !strings.Contains(tools, `!define PRODUCT_EXECUTABLE "${INFO_PROJECTNAME}.exe"`) {
-		t.Error("wails_tools.nsh 的 PRODUCT_EXECUTABLE 应保持 ${INFO_PROJECTNAME}.exe（taskkill 依赖它）")
+		t.Error("wails_tools.nsh 的 PRODUCT_EXECUTABLE 应保持 ${INFO_PROJECTNAME}.exe（占用检查依赖它）")
 	}
 }
 
@@ -445,7 +450,7 @@ func TestWindowsReloadSkipsHopelessAttempt(t *testing.T) {
 	src := string(readPkgFileBytes(t, "desktop/service.go"))
 	for _, want := range []string{
 		"runtime.GOOS == \"windows\"",
-		"restartForReload",
+		"view.RestartInstance(s.baseDir)",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("service.go 缺少 Windows 重载直连重启的分支：%s", want)

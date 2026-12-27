@@ -1,7 +1,7 @@
 /** 侧栏导航与顶栏面包屑共用的页面清单（图标 + 字典键）。 */
 import type { Component } from 'vue';
 import {
-  Activity, Globe, Database, ShieldCheck, ScrollText, History, ClipboardList, Settings2,
+  Activity, Bot, Globe, Database, ShieldCheck, ScrollText, History, ClipboardList, Settings2,
 } from '@lucide/vue';
 import type { PaneKey } from '../../stores/app';
 
@@ -9,6 +9,7 @@ export interface NavItem { key: PaneKey; label: string; icon: Component }
 
 export const NAV_ITEMS: NavItem[] = [
   { key: 'monitor', label: 'monitor.center', icon: Activity },
+  { key: 'agent', label: 'agent.title', icon: Bot },
   { key: 'sites', label: 'nav.sites', icon: Globe },
   { key: 'cache', label: 'nav.cache', icon: Database },
   { key: 'certs', label: 'nav.certs', icon: ShieldCheck },

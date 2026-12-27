@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -17,6 +18,8 @@ func main() {
 	monitorDir := flag.String("monitor-dir", "", "覆盖配置里的 Monitor 事件目录")
 	stateDir := flag.String("state-dir", "", "覆盖配置里的 Agent 状态目录")
 	once := flag.Bool("once", false, "读完当前事件文件后退出")
+	info := flag.Bool("desktop-info", false, "输出脱敏桌面配置 / inspect sanitized settings")
+	session := flag.String("desktop-session", "", "桌面只读会话 / read-only desktop session")
 	flag.Parse()
 
 	cfg, err := LoadConfig(*configPath)
@@ -33,12 +36,29 @@ func main() {
 	if *stateDir != "" {
 		cfg.StateDir = *stateDir
 	}
+	if *info {
+		if err := json.NewEncoder(os.Stdout).Encode(desktopInfo(cfg)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *session != "" {
+		if cfg.RuntimeURL != localRuntime || *once {
+			fmt.Fprintln(os.Stderr, "invalid desktop profile")
+			os.Exit(1)
+		}
+		restrictDesktop(&cfg)
+	}
 	cfg.alerts, err = newAlertSink(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent: notifications disabled: %v\n", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *session != "" {
+		go watchDesktopStop(ctx, stop, *session)
+	}
 	if *once {
 		if err := runOnce(ctx, cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)

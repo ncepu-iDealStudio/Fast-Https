@@ -1,11 +1,7 @@
 package view
 
-// Windows 进程枚举与强杀（纯 syscall，无第三方依赖）。
-// 只服务 StopServer 的兜底路径：stop 找不到 pid 时按 exe 强停。
-
+// 只读枚举，防止接管外部进程。
 import (
-	"fmt"
-	"os"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -22,15 +18,13 @@ var (
 	procProcess32First   = modkernel32.NewProc("Process32FirstW")
 	procProcess32Next    = modkernel32.NewProc("Process32NextW")
 	procOpenProcess      = modkernel32.NewProc("OpenProcess")
-	procTerminateProcess = modkernel32.NewProc("TerminateProcess")
 	procCloseHandle      = modkernel32.NewProc("CloseHandle")
 	procQueryFullImage   = modkernel32.NewProc("QueryFullProcessImageNameW")
 )
 
 const (
 	th32csSnapProcess = 0x2
-	processTerminate  = 0x0001
-	processQueryInfo  = 0x0400
+	processQueryInfo  = 0x1000
 	maxPath           = 260
 )
 
@@ -78,29 +72,11 @@ func processImagePath(pid uint32) string {
 		return ""
 	}
 	defer procCloseHandle.Call(h)
-	buf := make([]uint16, maxPath)
+	buf := make([]uint16, 32768)
 	size := uint32(len(buf))
-	ret, _, _ := procQueryFullImage.Call(h, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	ret, _, _ := procQueryFullImage.Call(h, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
 	if ret == 0 {
 		return ""
 	}
 	return syscall.UTF16ToString(buf[:size])
-}
-
-// KillProcess 强杀指定进程（TerminateProcess）。
-func KillProcess(pid int) error {
-	if pid <= 0 {
-		return fmt.Errorf("invalid pid %d", pid)
-	}
-	h, _, _ := procOpenProcess.Call(processTerminate, 0, uintptr(pid))
-	if h == 0 {
-		return fmt.Errorf("open process %d failed", pid)
-	}
-	defer procCloseHandle.Call(h)
-	ret, _, err := procTerminateProcess.Call(h, 1)
-	if ret == 0 {
-		return fmt.Errorf("terminate process %d failed: %v", pid, err)
-	}
-	_ = os.ErrProcessDone // 占位引用，保持 import 最小
-	return nil
 }

@@ -82,6 +82,7 @@ $T = if ($zh) {
         finish = '完成'
         errTitle = '未能完成安装'
         errSub = '安装程序返回了错误，请重试或查看日志。'
+        inUse = '文件正在使用或无法写入。请先在目标实例退出并停服，检查目录权限后重试。'
         close = '关闭'
         unBadge = 'UNINSTALL'
         unTitle = ('告别 ' + $Title + '？')
@@ -146,6 +147,7 @@ $T = if ($zh) {
         finish = 'Done'
         errTitle = 'Installation Incomplete'
         errSub = 'The installer reported an error. Please retry or check the logs.'
+        inUse = 'Files are busy or not writable. Quit and stop the target instance, check permissions and retry.'
         close = 'Close'
         unBadge = 'UNINSTALL'
         unTitle = ('Part ways with ' + $Title + '?')
@@ -875,6 +877,10 @@ function Show-Result([int]$code, [bool]$install, [string]$dest) {
     if ($cancelled) {
         $txtDoneTitle.Text = $T.errTitle
         $txtDoneSub.Text = $T.uacDenied
+        $txtDoneWhisper.Visibility = 'Collapsed'
+    } elseif ($code -eq 2) {
+        $txtDoneTitle.Text = $T.errTitle
+        $txtDoneSub.Text = $T.inUse
         $txtDoneWhisper.Visibility = 'Collapsed'
     } elseif ($ok) {
         $txtDoneWhisper.Visibility = 'Visible'

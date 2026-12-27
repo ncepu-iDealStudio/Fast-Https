@@ -123,6 +123,7 @@ export function useMonitorData() {
       runCommand(['monitor', 'events', '--limit', '8']).catch(() => null),
     ]);
     monitor.value = st ? ((st.data ?? null) as MonitorStatus | null) : null;
+    if (monitor.value?.status === 'stale') monitor.value.healthy = false;
     events.value = ev ? (((ev.data ?? {}) as { events?: MonitorEvent[] }).events ?? []) : [];
 
     loading.value = false;

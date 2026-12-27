@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"fast-https-desktop/internal/cli"
+	"fast-https-desktop/internal/view"
 )
 
 // CommandResult 是一次 CLI 转交的结果。
@@ -59,7 +60,11 @@ func (s *DesktopService) RunCommand(args []string) (CommandResult, error) {
 		return CommandResult{Command: name, Text: text}, nil
 	}
 
-	data, warnings, err := cli.RunJSON[any](s.baseDir, clean...)
+	var output string
+	if clean[0] == "monitor" {
+		output = view.MonitorOutput(s.baseDir)
+	}
+	data, warnings, err := cli.RunJSONWithMonitorDir[any](s.baseDir, output, clean...)
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("%s", cli.FriendlyError(err, name))
 	}

@@ -153,9 +153,24 @@ tar.gz 与 Windows zip 里只是多一个 `fast-https-monitor` 可执行文件�
 ./fast-https-monitor -dir ./logs/monitor      # 常驻
 ```
 
-Windows 安装包（`build/installer/windows/fast-https.nsi`）把解压好的发行目录整体复制进去，所以 `fast-https-monitor.exe` 随 zip 一起进 `setup.exe`，没有单独的组件或快捷方式。安装/升级与卸载前都会 `taskkill /F /IM fast-https-monitor.exe`：它由使用者手工启动、不在任何服务管理器里，不停掉会占着文件，表现为「升级后还是旧版本」或「卸载后目录还在」。Windows 下没有 systemd，也不打包 `monitor.json`，需要改阈值时按上表命令行参数或自建配置文件。
+Windows 完整安装包随归档分发 Monitor。升级与卸载前先在目标实例「退出并停服」，文件被占用时安装器会中止。升级会保留原有配置文件，补齐缺少的配置文件。
 
-Windows 与容器下由使用者自行托管；容器里 Monitor 与 Server 必须在同一网络命名空间，否则 `127.0.0.1:9088` 不可达。
+Windows 管理端启动服务后会检查运行接口并联动 Monitor。容器里 Monitor 与 Server 必须在同一网络命名空间，否则 `127.0.0.1:9088` 不可达。
+
+### 桌面采集设置
+
+`config/monitor.json` 的 `desktop_agent_start` 是布尔值，默认 `false`，仅决定桌面端下次启动服务是否启动 Agent。界面可将 `interval` 调整为 1 至 30 整秒，不能小于 `timeout`。仅调整启动选项时保留已有合法间隔，包括非整秒值。采集目录 `dir` 要与实例根目录 `agent.json` 的 `monitor_dir` 一致，`agent_state_dir` 要与 `state_dir` 一致。
+
+在实例目录中查看、预览和保存同一组设置。最后一行才写入文件。
+
+```powershell
+.\fast-https-monitor.exe -settings
+$preview = .\fast-https-monitor.exe -settings -interval-seconds 5 -agent-start true | ConvertFrom-Json
+$preview | Select-Object IntervalMS, NextMS, Auto, NextAuto
+.\fast-https-monitor.exe -settings -interval-seconds 5 -agent-start true -yes -revision $preview.Revision
+```
+
+保存前会复查配置版本，校验临时文件后替换原文件。命令行保存后需自行重启 Monitor 才能应用新间隔。桌面端会列出文件值与进程启动时的间隔，并在确认后按需重启 Monitor。
 
 ## 测试
 

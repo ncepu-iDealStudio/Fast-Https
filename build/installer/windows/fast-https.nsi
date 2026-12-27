@@ -146,15 +146,26 @@ SectionEnd
   !define SC_PATH "1"
 !endif
 
+; 仅检查当前目录，已有实例由其管理端完成受控停服。
+!macro RequireIdle target
+  ${If} ${FileExists} "${target}"
+    System::Call 'kernel32::CreateFileW(w "${target}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+    ${If} $0 == -1
+      MessageBox MB_OK|MB_ICONSTOP "文件正在使用或没有写入权限。请先在本实例退出并停服，再重试。$\r$\n${target}" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+!macroend
+
 Section "Fast-Https 核心文件（必选）" SEC_CORE
   SectionIn RO
 
-  ; 升级时先停掉在跑的桌面端、Monitor 与服务进程，否则文件被占用会替换失败。
-  ; Monitor 先停：它与主程序分开托管，留着它会把自己被替换的那一下记成一条假事件。
-  nsExec::ExecToLog 'taskkill /F /IM ${AGENT_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM ${MONITOR_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM ${DESKTOP_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
+  !insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"
+  !insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"
+  !insertmacro RequireIdle "$INSTDIR\${DESKTOP_EXE}"
+  !insertmacro RequireIdle "$INSTDIR\${APP_EXE}"
 
   ; 旧版本的卸载项与安装信息写在 32 位视图，升级时先清掉，
   ; 否则「应用和功能」会同时留下 32 位与 64 位两个 Fast-Https。
@@ -163,20 +174,14 @@ Section "Fast-Https 核心文件（必选）" SEC_CORE
   DeleteRegKey HKLM "Software\${APP_NAME}"
   SetRegView 64
 
-  ; 用户改过的配置装完再放回去，升级不覆盖
-  StrCpy $R0 "0"
-  ${If} ${FileExists} "$INSTDIR\config\fast-https.json"
-    CopyFiles /SILENT "$INSTDIR\config\fast-https.json" "$TEMP\fast-https.config.bak"
-    StrCpy $R0 "1"
-  ${EndIf}
-
+  ; 升级保留用户配置，同时补齐新版本提供的缺省文件。
   SetOutPath "$INSTDIR"
-  File /r "${STAGE_DIR}\*.*"
-
-  ${If} $R0 == "1"
-    CopyFiles /SILENT "$TEMP\fast-https.config.bak" "$INSTDIR\config\fast-https.json"
-    Delete "$TEMP\fast-https.config.bak"
-  ${EndIf}
+  File /r /x "config" "${STAGE_DIR}\*.*"
+  SetOutPath "$INSTDIR\config"
+  SetOverwrite off
+  File /r "${STAGE_DIR}\config\*.*"
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
 
   ; 运行期目录，压缩包里可能只有占位文件
   CreateDirectory "$INSTDIR\logs"
@@ -267,11 +272,10 @@ Section "Uninstall"
   ; 与安装时一致：卸载项与安装信息都在 64 位视图
   SetRegView 64
 
-  ; 顺序与安装一致：Monitor 先停，避免它把卸载过程记成一条假的「不可达」
-  nsExec::ExecToLog 'taskkill /F /IM ${AGENT_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM ${MONITOR_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM ${DESKTOP_EXE}'
-  nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
+  !insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"
+  !insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"
+  !insertmacro RequireIdle "$INSTDIR\${DESKTOP_EXE}"
+  !insertmacro RequireIdle "$INSTDIR\${APP_EXE}"
 
   ; PATH 清理用的向导脚本从插件目录提取（$INSTDIR 马上要被删）。
   ; 卸载引擎已提权（uninstall.exe 以管理员运行），写 HKLM 环境成立。

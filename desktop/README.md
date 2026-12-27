@@ -1,6 +1,6 @@
 # Fast-Https Desktop（Wails v3）
 
-本机图形化管理端。**单窗口 + 后台托盘**：从 Windows 开始菜单或 Linux 应用菜单点开；点窗口关闭按钮会弹窗询问「隐藏到后台 / 直接退出 / 取消」，隐藏后程序继续在托盘运行，左键单击托盘图标可显示／隐藏主界面，托盘右键菜单里的「退出」等同于「直接退出」。桌面端始终不接管 fast-https 服务进程。
+本机图形化管理端。关闭窗口可以隐藏到托盘，左键托盘图标可恢复原页面。Windows 下从监控中心启动网站后，进入「智能运维」检查程序和采集状态，预览并启用本机只读诊断。只停 Agent 会保留网站和 Monitor。退出并停服会依次核实三个组件，归属不明时请先通过原托管工具处理。详见[首次启用与退出](../docs/feature/22-ai-agent.md#windows-桌面首次启用)。
 
 - Wails v3 CLI：`v3.1.0`（`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`，`@latest` 指向周更稳定版，不跟 nightly）
 - 独立 Go module `fast-https-desktop`，**不 import 主项目的 `config` 包**，主项目 `go.mod` 不受影响
@@ -72,7 +72,7 @@ go build -tags production -trimpath -ldflags="-w -s -H windowsgui" -o bin/fast-h
 - **中英双语**：向导文案按系统语言切换。
 - **调样式工具**：`wizard.ps1 -SelfTest` 无头自检（XAML 与命名元素可加载）；`-PreviewPng x.png [-PreviewScreen welcome|working|done|error] [-Uninstall]` 把界面无头渲染成 PNG，改样式后截图留档，不用手点安装包。
 - **品牌图**：欢迎/完成页侧边图（164×314）与页眉图（150×57）由应用图标生成（`desktop/build/windows/nsis/gen-wizard-bitmaps.ps1`），供残留的 MUI 卸载页等场景使用。
-- **干净卸载**：先 taskkill 掉 `fast-https-monitor.exe` / `fast-https-desktop.exe` / `fast-https.exe` 三个进程（服务占着 exe、日志与 pid 时删不干净），再回收桌面/开始菜单快捷方式（含用户后加的 `*.lnk`）、注册表卸载项、WebView2 配置目录 `%APPDATA%\fast-https-desktop.exe`，最后删程序目录（连同 `config` / `logs` / `state`）。Linux 全量包共用主包脚本：`preremove.sh` 停进程，`postremove.sh` 仅在 `purge` / `rpm -e` 时清数据，`/etc/fast-https` 只删空目录（用户的 `.bak` 备份保留）。
+- **干净卸载**：安装器只检查目标目录的程序占用情况。先退出并停服，卸载时会回收桌面/开始菜单快捷方式（含用户后加的 `*.lnk`）、注册表卸载项、WebView2 配置目录 `%APPDATA%\fast-https-desktop.exe`，最后删程序目录（连同 `config` / `logs` / `state`）。Linux 全量包共用主包脚本：`preremove.sh` 停进程，`postremove.sh` 仅在 `purge` / `rpm -e` 时清数据，`/etc/fast-https` 只删空目录（用户的 `.bak` 备份保留）。
 
 这些语义由 `tests/packaging/desktop_nsi_test.go` 与 `postremove_test.go` 锁定。`wails3 task windows:create:nsis:installer` 产出的桌面端独立安装器（`desktop/build/windows/nsis/project.nsi`）暂仍是品牌化 MUI 向导，后续可平移到同一套自绘向导。
 

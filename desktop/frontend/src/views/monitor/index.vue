@@ -92,12 +92,12 @@ const health = computed<HealthCard[]>(() => {
     },
     {
       title: 'Monitor', ico: Activity, ok: !!monitor.value?.healthy,
-      status: monitor.value?.healthy ? t('monitor.statusRunning') : t('monitor.notInstalled'),
-      desc: monitor.value?.healthy ? t('monitor.collectEnabled') : t('monitor.notInstalled'),
+      status: monitor.value?.healthy ? t('monitor.statusRunning') : monitor.value?.status === 'stale' ? t('monitor.statusStale') : t('agent.noSample'),
+      desc: monitor.value?.healthy ? t('monitor.collectEnabled') : t('agent.checkMonitor'),
       meta: monitor.value?.last_collect_at
         ? `${t('monitor.lastCollect')} ${monitor.value.last_collect_at.replace('T', ' ').slice(11, 19)}`
         : '',
-      action: t('monitor.viewEvents'), pane: 'operations',
+      action: t('agent.title'), pane: 'agent',
     },
     {
       title: t('nav.sites'), ico: Globe, ok: true, status: t('settings.current'),

@@ -73,6 +73,8 @@ func command(dir string, args []string) (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
+	// 桌面只访问当前机器，不能继承命令行测试所用的远程快照地址。
+	cmd.Env = append(os.Environ(), "FASTHTTPS_RUNTIME_URL=http://127.0.0.1:9088/runtime")
 	// 主程序是控制台子系统，桌面端每次调 CLI 都要隐藏窗口，否则频闪。
 	hideConsole(cmd)
 	return cmd, nil
@@ -223,12 +225,20 @@ func envelopeError(out []byte) error {
 // RunJSON 执行一条命令并解出 --json 的 data。
 // args 里不用带 --json，这里统一补上。
 func RunJSON[T any](dir string, args ...string) (T, []string, error) {
+	return RunJSONWithMonitorDir[T](dir, "", args...)
+}
+
+// RunJSONWithMonitorDir 只为当前子进程指定采集目录，不能改管理端的全局环境。
+func RunJSONWithMonitorDir[T any](dir, output string, args ...string) (T, []string, error) {
 	var zero T
 	full := withLang(args)
 	full = append(full, "--json")
 	cmd, err := command(dir, full)
 	if err != nil {
 		return zero, nil, err
+	}
+	if output != "" && len(args) > 0 && args[0] == "monitor" {
+		cmd.Env = append(cmd.Env, "FASTHTTPS_MONITOR_DIR="+output)
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

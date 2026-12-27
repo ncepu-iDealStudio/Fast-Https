@@ -2,6 +2,7 @@
 // 业务层只依赖这个接口，不接触生成物，也不使用 any。
 import type { Overview, Site, Cert, LogEntry, RuntimePaths } from '../../types/model';
 import type { ConfigForm } from '../../types/config';
+import type { AgentAction, AgentPanel } from './agent';
 
 export type { ConfigForm };
 
@@ -95,6 +96,8 @@ export interface DesktopServiceContract {
   ToggleMaximiseWindow(): Promise<void>;
   HideWindow(): Promise<void>;
   QuitApp(): Promise<void>;
+  QuitConsole(): Promise<void>;
+  AgentControl(action: AgentAction, seconds: number, auto: boolean, revision: string): Promise<AgentPanel>;
   SetLanguage(lang: string): Promise<void>;
   OpenHelp(): Promise<string>;
   OpenRepo(): Promise<void>;

@@ -25,6 +25,7 @@ var ErrNotFound = errors.New("agent task not found")
 
 // Status 是 agent status 的数据。库文件不存在时为 not_running。
 type Status struct {
+	PID         int    `json:"pid,omitempty"`
 	Status      string `json:"status"`
 	Source      string `json:"source"`
 	Tasks       int    `json:"tasks,omitempty"`
@@ -138,6 +139,8 @@ func readStatusAt(dir string, now time.Time) (Status, error) {
 	}
 	if now.Sub(at) <= heartbeatFresh {
 		out.Status = "online"
+		// 旧状态库可能没有 pid，保留原有心跳判定。
+		_ = db.QueryRow("SELECT pid FROM agent_heartbeat WHERE id=1").Scan(&out.PID)
 		return out, nil
 	}
 	out.Status = "offline"

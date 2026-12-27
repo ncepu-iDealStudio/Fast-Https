@@ -9,6 +9,7 @@ import LogsView from './views/logs/index.vue';
 import OperationsView from './views/operations/index.vue';
 import AuditView from './views/audit/index.vue';
 import MonitorView from './views/monitor/index.vue';
+import AgentView from './views/agent/index.vue';
 import SettingsView from './views/settings/index.vue';
 import { useAppStore, type PaneKey } from './stores/app';
 import { useI18n } from './composables/useI18n';
@@ -17,6 +18,7 @@ const app = useAppStore();
 const { t } = useI18n();
 
 const PANE_TITLES: Record<PaneKey, string> = {
+  agent: 'agent.title',
   monitor: 'monitor.center', sites: 'nav.sites', cache: 'nav.cache',
   certs: 'nav.certs', logs: 'nav.logs',
   operations: 'nav.operations',
@@ -50,6 +52,7 @@ onMounted(() => {
       :title="paneTitle"
     />
     <MonitorView v-if="app.pane === 'monitor'" />
+    <AgentView v-else-if="app.pane === 'agent'" />
     <SitesView v-else-if="app.pane === 'sites'" />
     <CacheView v-else-if="app.pane === 'cache'" />
     <CertsView v-else-if="app.pane === 'certs'" />

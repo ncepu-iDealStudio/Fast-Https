@@ -845,6 +845,12 @@ Windows 没有 `SIGHUP`。这条断线语义只在 Unix 上实现，Windows 上�
 | Monitor 进程 | 采集进程是独立二进制 `fast-https-monitor`，随 deb / rpm / apk 与归档发布，包内另有独立单元 `fast-https-monitor.service`；CLI 不启停它，只读 `status.json` 与 `events.jsonl`，文件不存在时 `monitor status` 为 `not_installed` |
 | Agent 进程 | 独立二进制 `fast-https-agent`，单元 `fast-https-agent.service`。配置 `/etc/fast-https/agent.json`，状态库 `/var/lib/fast-https/agent`，事件目录 `/var/log/fast-https/monitor`。安装后不自动 enable。`apt remove` 保留配置和状态库，`purge` 才删 `agent.json` 和 `/var/lib/fast-https` |
 
+### Windows 桌面智能运维
+
+在监控中心启动本机网站，进入「智能运维」，检查采集目录、采样间隔和随服务启动选项。预览通过后确认启用。采集、历史和规则诊断在本机运行，桌面会话关闭飞书、模型与卡死自动恢复。等待首轮采样时可继续访问网站。
+
+默认每 5 秒采集，数据位于 `logs/monitor` 和 `state/agent`。管理端可修改 `config/monitor.json` 的 `interval` 与 `desktop_agent_start`。后者默认关闭。修改间隔只重启 Monitor。停用 Agent 会保留历史和网站服务。隐藏到托盘会保留所有进程，退出并停服只停止当前实例已核实的组件。
+
 ## 14. 版本与许可
 
 版本号取自 `config/consts.go` 的 `CURRENT_VERSION`，启动横幅会打印。许可证见发行包内的 `LICENSE`。

@@ -1135,6 +1135,7 @@ systemd 依赖它们的文本输出。
 | runtime status / stats | `runtime.status` / `runtime.stats` | §5.1 / §5.2 |
 | diagnose | `diagnose` | `diagnose.Report` |
 | monitor status / events | `monitor.status` / `monitor.events` | `monview.Status` / `monview.EventsResult` |
+| agent status | `agent.status` | `agentview.Status`，在线心跳可含整数 `pid`，缺库或无心跳返回 `status=unknown` |
 | cert list / check | `cert.list` / `cert.check` | `view.CertListData` / `view.CertCheckData` |
 | acme show | **无 JSON（纯文本）** | — |
 | logs access / error / query | `logs.access` / `logs.error` / `logs.query` | `logquery.Result` |

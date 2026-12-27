@@ -50,67 +50,14 @@ func TestStartMonitorMissingBinary(t *testing.T) {
 	}
 }
 
-// 状态文件不存在时，monitorStatusFresh 必须为 false。
-// 这是「进程在跑 ≠ 面板有数据」的判据：只靠进程会刷出中间的空白态。
-func TestMonitorStatusFreshWithoutFile(t *testing.T) {
-	dir := writeSiteWorkspace(t)
-	if monitorStatusFresh(dir) {
-		t.Fatalf("没有状态文件却报告新鲜")
+func TestMonitorDoesNotSearchUnrelatedParents(t *testing.T) {
+	root := t.TempDir()
+	touchMonitorBinary(t, root)
+	if MonitorInstalled(filepath.Join(root, "a", "b")) {
+		t.Fatal("unexpected binary in unrelated parent")
 	}
-}
-
-// 状态文件存在但为空时同样不算新鲜（Monitor 写文件是原子的，
-// 空文件只可能是写了一半或被人清空）。
-func TestMonitorStatusFreshEmptyFile(t *testing.T) {
-	dir := writeSiteWorkspace(t)
-	mdir := filepath.Join(dir, "logs", "monitor")
-	if err := os.MkdirAll(mdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mdir, "status.json"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if monitorStatusFresh(dir) {
-		t.Fatalf("空状态文件不该算新鲜")
-	}
-}
-
-func TestMonitorStatusFreshWithContent(t *testing.T) {
-	dir := writeSiteWorkspace(t)
-	mdir := filepath.Join(dir, "logs", "monitor")
-	if err := os.MkdirAll(mdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := `{"schema_version":"1","status":"running"}`
-	if err := os.WriteFile(filepath.Join(mdir, "status.json"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !monitorStatusFresh(dir) {
-		t.Fatalf("有状态文件却报告不新鲜")
-	}
-}
-
-// 用户把日志目录配到别处时，要按 log_root 找状态文件，而不是死认 ./logs。
-func TestMonitorStatusFreshHonoursLogRoot(t *testing.T) {
-	dir := t.TempDir()
-	etc := filepath.Join(dir, "config")
-	if err := os.MkdirAll(etc, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	custom := filepath.Join(dir, "custom-logs")
-	body := `{"log_root":"` + filepath.ToSlash(custom) + `"}`
-	if err := os.WriteFile(filepath.Join(etc, "fast-https.json"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mdir := filepath.Join(custom, "monitor")
-	if err := os.MkdirAll(mdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mdir, "status.json"), []byte(`{"status":"running"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !monitorStatusFresh(dir) {
-		t.Fatalf("改了 log_root 后没找到状态文件")
+	if !MonitorInstalled(filepath.Join(root, "desktop", "bin")) {
+		t.Fatal("missing development binary")
 	}
 }
 

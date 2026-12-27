@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"fast-https-desktop/internal/cli"
 
@@ -20,7 +19,7 @@ import (
 
 // DesktopService 是前端能调用的 Go 方法集合，由 wails3 generate bindings
 // 生成 frontend/bindings 下的 JS 客户端。数据都是进程外读取，操作转交主程序
-// CLI 或 Wails 窗口 API，桌面端不接管 fast-https 服务进程。
+// CLI 或 Wails 窗口 API，桌面只管理已核实归属的实例。
 
 // mainWindow 由 main.go 创建窗口后设置。用包级变量而不是 Service 字段，
 // 是为了避免 bindings 生成器去分析 *WebviewWindow 这种不可序列化类型。
@@ -65,17 +64,33 @@ func (s *DesktopService) HideWindow() {
 	}
 }
 
-// QuitApp 真正结束桌面端进程。关闭弹窗里的「直接退出」走这里；
-// 置位 appQuitting 后 WindowClosing hook 才不会把关闭再拦回隐藏。
-// 注意：这只结束桌面端，fast-https 服务由主程序独立管理，不受影响。
-func (s *DesktopService) QuitApp() {
+// QuitApp 先复核本实例停止结果，失败时保留管理界面。
+func (s *DesktopService) QuitApp() error {
+	if _, err := view.StopServerWithMonitor(s.baseDir); err != nil {
+		return err
+	}
+	exitWindow()
+	return nil
+}
+
+func exitWindow() {
 	appQuitting.Store(true)
-	// 先停服务与 Monitor 再退出：桌面端拉起服务后，关掉窗口不应该把端口或
-	// 后台采集进程一直留着。服务若不是本端启动，stop 找不到 pid，属于空操作。
-	_, _ = view.StopServerWithMonitor(s.baseDir)
 	if appRef != nil {
 		appRef.Quit()
 	}
+}
+
+func (s *DesktopService) QuitConsole() error {
+	p := view.InspectAgent(s.baseDir)
+	if !p.Verified {
+		return fmt.Errorf("无法确认独立托管状态")
+	}
+	exitWindow()
+	return nil
+}
+
+func (s *DesktopService) AgentControl(action string, seconds int, auto bool, revision string) (view.AgentPanel, error) {
+	return view.ManageAgent(s.baseDir, action, seconds, auto, revision)
 }
 
 // ------------------------------------------------------------ 账户菜单：帮助文档
@@ -212,8 +227,7 @@ func (s *DesktopService) Paths() (model.RuntimePaths, error) {
 	return view.ResolvePaths(s.baseDir), nil
 }
 
-// StartServer 启动服务，并顺带把独立的 Monitor 进程拉起来。
-// Monitor 只负责采集本机动态，起不来不该阻止开站，所以它失败只忽略。
+// StartServer 启动网站并恢复受管采集。部分失败时保留网站并返回提示。
 func (s *DesktopService) StartServer() (string, error) {
 	return view.StartServerWithMonitor(s.baseDir)
 }
@@ -239,7 +253,7 @@ func (s *DesktopService) ReloadServer() (string, error) {
 	}
 
 	if runtime.GOOS == "windows" {
-		return s.restartForReload()
+		return view.RestartInstance(s.baseDir)
 	}
 
 	data, _, err := cli.RunJSON[any](s.baseDir, "service", "reload")
@@ -250,7 +264,7 @@ func (s *DesktopService) ReloadServer() (string, error) {
 		}
 		// 其它平台也可能因为拿不到信号而失败，同样回退到重启
 		if strings.Contains(msg, "not supported") {
-			return s.restartForReload()
+			return view.RestartInstance(s.baseDir)
 		}
 		return "", err
 	}
@@ -263,29 +277,6 @@ func (s *DesktopService) ReloadServer() (string, error) {
 		msg += "（操作 " + id + "）"
 	}
 	return msg, nil
-}
-
-// restartForReload 用「停止 + 启动」应用新配置，等新进程真正就绪再返回。
-// 这是 Windows 上唯一可靠的配置生效方式。
-func (s *DesktopService) restartForReload() (string, error) {
-	if _, stopErr := view.StopServerWithMonitor(s.baseDir); stopErr != nil {
-		return "", fmt.Errorf("重载失败：停止服务时出错（%v）", stopErr)
-	}
-	if _, startErr := view.StartServer(s.baseDir); startErr != nil {
-		return "", fmt.Errorf("重载失败：服务已停止但启动失败（%v），请手动启动", startErr)
-	}
-	// 等端口真正可连，避免界面刷新时读到「启动中」的中间态
-	if view.WaitServerRunning(s.baseDir, 8*time.Second) {
-		// 服务已就绪，把 Monitor 重新拉起来
-		if view.MonitorInstalled(s.baseDir) {
-			if err := view.StartMonitor(s.baseDir); err != nil {
-				return "已重启服务，新配置已生效；Monitor 未能启动", nil
-			}
-			view.WaitMonitorRunning(s.baseDir, 6*time.Second)
-		}
-		return "已重启服务，新配置已生效", nil
-	}
-	return "服务正在启动，配置将在就绪后生效", nil
 }
 
 func (s *DesktopService) ServerStatus() (string, error) {

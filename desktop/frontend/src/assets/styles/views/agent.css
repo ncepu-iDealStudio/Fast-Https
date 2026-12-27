@@ -1,0 +1,13 @@
+.agent-page, .agent-page .box { display: flex; flex-direction: column; gap: 12px; }
+.agent-page { overflow: auto; font-size: 13px; line-height: 1.5; }
+.agent-page > * { flex-shrink: 0; }
+.agent-page .row, .agent-page label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.agent-page .grow { flex: 1; }
+.agent-page strong { font-size: 16px; }
+.agent-page .processes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.agent-page .box { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.agent-page .box p, .agent-page small { color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.agent-page .good { color: var(--ok); }
+.agent-page .change, .agent-page .row svg { color: var(--accent); }
+.agent-page .warning { color: var(--warn); background: var(--accent-soft); padding: 10px 14px; border-radius: var(--radius-sm); }
+.agent-page input[type=number] { width: 78px; background: var(--bg); color: var(--text); padding: 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); }

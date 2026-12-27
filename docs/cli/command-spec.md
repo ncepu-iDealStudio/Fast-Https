@@ -89,6 +89,16 @@
 | `agent approve` / `agent reconcile` / `agent reject` | `agent.approve` / `agent.reconcile` / `agent.reject` | 已实现（需 `--yes`，审批执行/核对/拒绝上游摘除或恢复） |
 | `agent audit` / `agent escalations` / `agent resolve` | `agent.audit` / `agent.escalations` / `agent.resolve` | 已实现（审计查询、待人工处理清单与人工结案） |
 
+### 桌面托管的独立程序接口
+
+主程序 `agent status --json` 在在线心跳含有进程号时增加可选整数 `data.pid`。只用来交叉核实归属，不能单独用来停止进程。
+
+独立程序不经过主程序命令树。以下查询成功时直接返回 JSON，协议版本为 `Protocol=1`。
+
+- `fast-https-agent -desktop-info` 查看目录、本机接口标记和已有模型、通知、恢复开关。输出不包含端点与密钥。
+- `fast-https-monitor -settings` 查看间隔、目录及启动偏好。使用 `-interval-seconds` 或 `-agent-start` 预览，再带相同参数、`-yes` 和 `-revision` 保存。详见[采集设置](../feature/21-monitor.md#桌面采集设置)。
+- 两个程序的 `-desktop-session` 由管理端生成，用于识别这一轮进程的协作停止请求。桌面 Agent 固定使用只读运行策略。
+
 ## 环境与路径
 
 | 变量 | 作用 |

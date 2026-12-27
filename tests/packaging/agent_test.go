@@ -84,12 +84,12 @@ func TestSpecInstallsAgent(t *testing.T) {
 	}
 }
 
-func TestNSISStopsAgent(t *testing.T) {
+func TestNSISChecksAgent(t *testing.T) {
 	nsi := readPkgFile(t, "build/installer/windows/fast-https.nsi")
 	if !strings.Contains(nsi, `!define AGENT_EXE "fast-https-agent.exe"`) {
 		t.Fatal("未定义 AGENT_EXE")
 	}
-	if strings.Count(nsi, "taskkill /F /IM ${AGENT_EXE}") != 2 {
-		t.Fatal("安装和卸载都应结束 Agent 进程")
+	if strings.Count(nsi, `!insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"`) != 2 {
+		t.Fatal("安装和卸载都应检查本实例 Agent 文件占用")
 	}
 }
