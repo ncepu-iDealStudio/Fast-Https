@@ -230,6 +230,11 @@ func RunJSON[T any](dir string, args ...string) (T, []string, error) {
 
 // RunJSONWithMonitorDir 只为当前子进程指定采集目录，不能改管理端的全局环境。
 func RunJSONWithMonitorDir[T any](dir, output string, args ...string) (T, []string, error) {
+	return RunJSONWithInput[T](dir, output, "", args...)
+}
+
+// RunJSONWithInput 支持通过标准输入传递含密钥的 JSON 载荷，避免密钥出现在进程命令行参数中。
+func RunJSONWithInput[T any](dir, output, stdinJSON string, args ...string) (T, []string, error) {
 	var zero T
 	full := withLang(args)
 	full = append(full, "--json")
@@ -239,6 +244,9 @@ func RunJSONWithMonitorDir[T any](dir, output string, args ...string) (T, []stri
 	}
 	if output != "" && len(args) > 0 && args[0] == "monitor" {
 		cmd.Env = append(cmd.Env, "FASTHTTPS_MONITOR_DIR="+output)
+	}
+	if stdinJSON != "" {
+		cmd.Stdin = strings.NewReader(stdinJSON)
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

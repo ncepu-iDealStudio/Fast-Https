@@ -87,15 +87,21 @@ export interface ReportSummary {
   classification?: string;
 }
 
+export type ModelProtocol = 'openai' | 'openai_responses' | 'anthropic' | 'gemini';
+
 export interface ModelSettingsView {
   config_path?: string;
   config_source: string;
   model_disabled: boolean;
   model_analysis: boolean;
   explain_still_active: boolean;
+  local_provider_name?: string;
+  local_protocol?: ModelProtocol | string;
   local_url?: string;
   local_model?: string;
   local_key_source: string;
+  external_provider_name?: string;
+  external_protocol?: ModelProtocol | string;
   external_url?: string;
   external_model?: string;
   external_key_source: string;
@@ -103,12 +109,53 @@ export interface ModelSettingsView {
 
 export interface ModelTestResult {
   target: string;
+  protocol?: string;
   url?: string;
   model?: string;
   ok: boolean;
   latency_ms: number;
   error?: string;
 }
+
+export interface ModelFetchResult {
+  protocol: string;
+  url: string;
+  models: string[];
+  latency_ms: number;
+}
+
+export interface ModelDetectResult {
+  detected: boolean;
+  protocol?: ModelProtocol | string;
+  models?: string[];
+  latency_ms: number;
+  error?: string;
+}
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  protocol: ModelProtocol;
+  baseUrl: string;
+  sampleModel: string;
+}
+
+export const MODEL_PROTOCOLS: readonly { id: ModelProtocol; labelKey: string }[] = [
+  { id: 'openai', labelKey: 'agent.model.proto.openai' },
+  { id: 'openai_responses', labelKey: 'agent.model.proto.openai_responses' },
+  { id: 'anthropic', labelKey: 'agent.model.proto.anthropic' },
+  { id: 'gemini', labelKey: 'agent.model.proto.gemini' },
+];
+
+export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  { id: 'ollama', name: 'Ollama', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', sampleModel: 'qwen2.5:7b' },
+  { id: 'lmstudio', name: 'LM Studio', protocol: 'openai', baseUrl: 'http://127.0.0.1:1234/v1', sampleModel: 'local-model' },
+  { id: 'openai', name: 'OpenAI', protocol: 'openai_responses', baseUrl: 'https://api.openai.com/v1', sampleModel: 'gpt-5-mini' },
+  { id: 'anthropic', name: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', sampleModel: 'claude-sonnet-4-5' },
+  { id: 'gemini', name: 'Gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', sampleModel: 'gemini-2.5-flash' },
+  { id: 'deepseek', name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', sampleModel: 'deepseek-chat' },
+  { id: 'dashscope', name: 'Qwen (DashScope)', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', sampleModel: 'qwen-plus' },
+];
 
 export interface ReportRequestOpts {
   stateDir: string;

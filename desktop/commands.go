@@ -42,8 +42,15 @@ var textOnlyCommands = []string{
 // （cli.FriendlyError），界面不再显示英文错误码或 Go 技术细节。
 func (s *DesktopService) RunCommand(args []string) (CommandResult, error) {
 	clean := make([]string, 0, len(args))
-	for _, a := range args {
-		if v := strings.TrimSpace(a); v != "" {
+	var stdinJSON string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--stdin-json" && i+1 < len(args) {
+			stdinJSON = args[i+1]
+			clean = append(clean, "--stdin")
+			i++
+			continue
+		}
+		if v := strings.TrimSpace(args[i]); v != "" {
 			clean = append(clean, v)
 		}
 	}
@@ -64,7 +71,7 @@ func (s *DesktopService) RunCommand(args []string) (CommandResult, error) {
 	if clean[0] == "monitor" {
 		output = view.MonitorOutput(s.baseDir)
 	}
-	data, warnings, err := cli.RunJSONWithMonitorDir[any](s.baseDir, output, clean...)
+	data, warnings, err := cli.RunJSONWithInput[any](s.baseDir, output, stdinJSON, clean...)
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("%s", cli.FriendlyError(err, name))
 	}
