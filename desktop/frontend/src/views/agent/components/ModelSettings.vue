@@ -114,8 +114,8 @@ onMounted(() => { void load(); });
 
         <div class="row">
           <span class="fault-pill fault-pill--info">{{ t('agent.model.source') }}: {{ settings.config_source }}</span>
-          <span class="fault-pill">{{ t('agent.model.structured') }}: {{ settings.model_analysis ? t('agent.on') : t('agent.off') }}</span>
-          <span class="fault-pill">{{ t('agent.model.hardDisable') }}: {{ settings.model_disabled ? t('agent.on') : t('agent.off') }}</span>
+          <span class="fault-pill">{{ t('agent.model.structured') }}: {{ settings.model_analysis ? t('common.on') : t('common.off') }}</span>
+          <span class="fault-pill">{{ t('agent.model.hardDisable') }}: {{ settings.model_disabled ? t('common.on') : t('common.off') }}</span>
         </div>
 
         <div v-if="testResult" class="probe-once-res">

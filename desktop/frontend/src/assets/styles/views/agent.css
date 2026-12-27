@@ -14,6 +14,7 @@
 .agent-page input:not([type=checkbox]):not([type=number]), .agent-page select {
   background: var(--bg); color: var(--text); padding: 6px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); font: inherit;
 }
+.agent-page input.mono { min-width: 210px; }
 
 .agent-tabs {
   display: inline-flex; gap: 4px; padding: 3px; border-radius: var(--radius-md);
