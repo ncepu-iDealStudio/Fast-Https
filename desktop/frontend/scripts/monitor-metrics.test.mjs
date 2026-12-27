@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readHistory, seriesFor, windowValues, visibleDisks, hasGap } from '../src/views/monitor/metrics.ts';
+import { readHistory, seriesFor, windowValues, visibleDisks, hasGap, granularityForRange, correlateEvents } from '../src/views/monitor/metrics.ts';
 
 const at = n => new Date(1700000000000 + n * 1000).toISOString();
 const point = n => ({ sampled_at: at(n), interval_ms: 1000, instance: 'A', runtime_ok: true, qps: n });
@@ -90,4 +90,29 @@ test('业务接口失败时保留单独采集到的资源，切换状态时断�
   assert.equal(seriesFor(samples,'qps').length,2);
   assert.deepEqual(seriesFor(samples,'cpu_busy_ratio').map(p=>p.move),[true,true,false,true]);
   assert.equal(seriesFor(samples,'memory_bytes').length,4);
+});
+
+test('按查询跨度选择聚合粒度，事件关联过滤并按时间排序', () => {
+  assert.equal(granularityForRange(6 * 3600 * 1000), 'raw');
+  assert.equal(granularityForRange(24 * 3600 * 1000), '1m');
+  assert.equal(granularityForRange(7 * 86400 * 1000), '1m');
+  assert.equal(granularityForRange(14 * 86400 * 1000), '1h');
+
+  const correlated = correlateEvents([
+    { id: '1', time: 500, source: 'monitor', kind: 'restarted', severity: 'warn', label: 'restarted', detail: 'restarted', pane: 'logs' },
+    { id: '2', time: 2000, source: 'operation', kind: 'config.apply', severity: 'info', label: 'config.apply', detail: 'ok', pane: 'audit' },
+    { id: '3', time: 1500, source: 'agent', kind: 'hang_restart', severity: 'warn', label: 'hang_restart', detail: 'deferred', pane: 'agent' },
+    { id: '4', time: 5000, source: 'monitor', kind: 'high_load', severity: 'warn', label: 'high_load', detail: 'overload', pane: 'logs' },
+  ], 1000, 3000);
+  assert.deepEqual(correlated.map(e => e.id), ['3', '2']);
+});
+
+test('P95 与吞吐曲线受 runtime_ok 与缺口约束', () => {
+  const samples = [
+    { ...point(0), p95_le_ms: 10, in_bytes_per_second: 1024 },
+    { ...point(1), runtime_ok: false, p95_le_ms: 25, in_bytes_per_second: 2048 },
+    { ...point(2), p95_le_ms: 50, in_bytes_per_second: 4096 },
+  ];
+  assert.deepEqual(seriesFor(samples, 'p95_le_ms').map(p => [p.value, p.move]), [[10, true], [50, true]]);
+  assert.deepEqual(seriesFor(samples, 'in_bytes_per_second').map(p => p.value), [1024, 4096]);
 });

@@ -283,6 +283,26 @@
 .trends__plot svg { display: block; width: 100%; height: 100%; }
 .trends__plot i { position: absolute; width: 9px; height: 9px; border-radius: 50%;
   transform: translate(-50%, -50%); border: 2px solid var(--bg); background: var(--accent); pointer-events: none; }
+.trends__marker {
+  position: absolute; top: 3px; width: 8px; height: 8px; padding: 0; border-radius: 50%;
+  transform: translateX(-50%); border: 1.5px solid var(--bg); cursor: pointer; z-index: 2;
+  background: var(--muted);
+}
+.trends__marker--warn { background: var(--warn); }
+.trends__marker--err { background: var(--err, #dc2626); }
+.trends__event-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  padding: 8px 12px; border-radius: var(--radius-md); background: var(--surface);
+  border: 1px solid var(--line); font-size: 12px; color: var(--muted);
+}
+.trends__src {
+  font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: var(--radius-pill);
+  background: var(--accent-soft); color: var(--accent);
+}
+.trends__event-detail { flex: 1; min-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trends__event-link {
+  border: none; background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; padding: 0;
+}
 .trends__foot { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; font-size: 11px; }
 
 /* ---------------------------------------------------------------- 组件健康 */

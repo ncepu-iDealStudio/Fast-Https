@@ -91,3 +91,42 @@ func TestHistoryOldSchemaClockReversalAndRecovery(t *testing.T) {
 		t.Fatalf("bad recovery: %+v", h)
 	}
 }
+
+func TestReadMetricHistoryRollupGranularities(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL);
+		CREATE TABLE rollups_1m(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));
+		CREATE TABLE rollups_1h(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));
+	`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Hour)
+	old1h := now.Add(-15 * 24 * time.Hour)
+	if _, err := db.Exec("INSERT INTO rollups_1h VALUES(?,?,?)", old1h.UnixNano(), "9:1", `{"interval_ms":3600000,"runtime_ok":true,"instance":"9:1","qps":12.5,"p95_le_ms":25,"sample_count":720}`); err != nil {
+		t.Fatal(err)
+	}
+	h, err := ReadMetricHistoryQuery(dir, MetricHistoryQuery{
+		Since:       now.Add(-20 * 24 * time.Hour),
+		Until:       now,
+		Limit:       100,
+		Granularity: "1h",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Granularity != "1h" || len(h.Samples) != 1 || h.Samples[0].QPS == nil || *h.Samples[0].QPS != 12.5 || h.Samples[0].P95MS == nil || *h.Samples[0].P95MS != 25 {
+		t.Fatalf("1h rollup query unexpected: %+v", h)
+	}
+	if h.EarliestAt == nil || !h.EarliestAt.Equal(old1h) {
+		t.Fatalf("EarliestAt = %v, want %v", h.EarliestAt, old1h)
+	}
+	if _, err := ReadMetricHistoryQuery(dir, MetricHistoryQuery{Limit: 10, Granularity: "invalid"}); err != ErrFilter {
+		t.Fatalf("invalid granularity err = %v, want ErrFilter", err)
+	}
+}

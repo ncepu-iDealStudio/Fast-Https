@@ -5,12 +5,39 @@ import FhButton from '../../../components/ui/FhButton.vue';
 import { useI18n } from '../../../composables/useI18n';
 import { usePolling } from '../../../composables/usePolling';
 import { runCommand } from '../../../services/api/command';
-import { hasGap, readHistory, seriesFor, type Metric, type Sample, type HistoryPage } from '../metrics';
+import {
+  correlateEvents,
+  granularityForRange,
+  hasGap,
+  readHistory,
+  seriesFor,
+  type Granularity,
+  type HistoryPage,
+  type Metric,
+  type Sample,
+  type TimelineEvent,
+} from '../metrics';
 
-const props = defineProps<{ directory: string; instance?: number }>();
+const props = defineProps<{
+  directory: string;
+  instance?: number;
+  timelineEvents?: TimelineEvent[];
+}>();
+const emit = defineEmits<{ 'open-pane': [pane: string] }>();
+
 const { t, lang } = useI18n();
 const metric = ref<Metric>('qps');
-const choices: Metric[] = ['qps', 'http_5xx_ratio', 'cpu_busy_ratio', 'memory_used_ratio', 'cpu_cores', 'memory_bytes'];
+const choices: Metric[] = [
+  'qps',
+  'p95_le_ms',
+  'http_5xx_ratio',
+  'in_bytes_per_second',
+  'out_bytes_per_second',
+  'cpu_busy_ratio',
+  'memory_used_ratio',
+  'cpu_cores',
+  'memory_bytes',
+];
 const minutes = ref(15);
 const now = Date.now();
 const localInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -18,17 +45,20 @@ const from = ref(localInput(now - 3600000));
 const to = ref(localInput(now));
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const range = ref({ start: now - 900000, end: now });
+const activeGranularity = ref<Granularity>('raw');
 const samples = shallowRef<Sample[]>([]);
 const loading = ref(false);
 const pending = ref(false);
 const error = ref('');
 const cursor = ref<number>();
+const selectedEvent = ref<TimelineEvent | null>(null);
 let revision = 0;
 
 function clear() {
   ++revision;
   samples.value = [];
   cursor.value = undefined;
+  selectedEvent.value = null;
   loading.value = false;
   pending.value = false;
   error.value = '';
@@ -51,25 +81,34 @@ async function refresh() {
   if (!dir || loading.value) return;
   const end = minutes.value ? Date.now() : Date.parse(to.value);
   const start = minutes.value ? end - minutes.value * 60000 : Date.parse(from.value);
+  const span = end - start;
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end || end > Date.now() ||
-    end - start > 7 * 86400000) {
+    span > 30 * 86400000) {
     error.value = 'invalid';
     return;
   }
+  const gran = granularityForRange(span);
   const current = ++revision;
   loading.value = true;
   pending.value = false;
   error.value = '';
   try {
     const data = await readHistory(async until => {
-      const result = await runCommand(['agent', 'metrics', 'history', '--state-dir', dir,
-        '--since', new Date(start).toISOString(), '--until', until, '--limit', '1000']);
+      const result = await runCommand([
+        'agent', 'metrics', 'history', '--state-dir', dir,
+        '--granularity', gran,
+        '--since', new Date(start).toISOString(),
+        '--until', until,
+        '--limit', '1000',
+      ]);
       return result.data as HistoryPage;
     }, new Date(end).toISOString(), () => current !== revision);
     if (current !== revision) return;
+    activeGranularity.value = gran;
     samples.value = data;
     range.value = { start, end };
     cursor.value = undefined;
+    selectedEvent.value = null;
   } catch {
     if (current === revision) {
       samples.value = [];
@@ -82,11 +121,19 @@ async function refresh() {
 usePolling(() => void refresh(), 60000, computed(() => !!props.directory && minutes.value > 0));
 
 const line = computed(() => seriesFor(samples.value, metric.value));
-const gaps = computed(() => samples.value.filter((s, i, all) => hasGap(s, all[i-1])).length);
+const gaps = computed(() => samples.value.filter((s, i, all) => hasGap(s, all[i - 1])).length);
+const markers = computed(() => correlateEvents(props.timelineEvents ?? [], range.value.start, range.value.end));
+
 const valueText = (v: number) => {
   const n = (x: number) => x.toLocaleString(undefined, { maximumFractionDigits: 2 });
   if (metric.value.endsWith('_ratio')) return n(v * 100) + '%';
   if (metric.value === 'memory_bytes') return n(v / 1048576) + ' MiB';
+  if (metric.value === 'p95_le_ms') return '≤ ' + n(v) + ' ms';
+  if (metric.value === 'in_bytes_per_second' || metric.value === 'out_bytes_per_second') {
+    if (v >= 1048576) return n(v / 1048576) + ' MiB/s';
+    if (v >= 1024) return n(v / 1024) + ' KiB/s';
+    return n(v) + ' B/s';
+  }
   return n(v);
 };
 const title = computed(() => t(`metrics.plot.${metric.value}`));
@@ -102,6 +149,7 @@ const path = computed(() => line.value.map((p, i, points) => {
   return start + x(p.time).toFixed(3) + ',' + y(p.value).toFixed(2) + dot;
 }).join(' '));
 function hover(e: PointerEvent) {
+  if (!line.value.length) return;
   const box = (e.currentTarget as Element).getBoundingClientRect();
   const target = (e.clientX - box.left) / box.width * 1000;
   let a = 0;
@@ -129,7 +177,7 @@ const ticks = computed(() => [0, .25, .5, .75, 1].map(part => {
 <template>
   <div class="sec-head">
     <h2>{{ t('metrics.trends') }}</h2>
-    <span class="sec-head__note">{{ t('metrics.raw') }} · {{ zone }}</span>
+    <span class="sec-head__note">{{ t(`metrics.granularity.${activeGranularity}`) }} · {{ zone }}</span>
   </div>
   <section class="trends">
     <div class="trends__tools">
@@ -137,7 +185,7 @@ const ticks = computed(() => [0, .25, .5, .75, 1].map(part => {
         <option v-for="key in choices" :key="key" :value="key">{{ t(`metrics.plot.${key}`) }}</option>
       </select>
       <div class="trends__ranges">
-        <button v-for="n in [15, 60, 360, 0]" :key="n" :aria-pressed="minutes === n"
+        <button v-for="n in [15, 60, 360, 1440, 10080, 0]" :key="n" :aria-pressed="minutes === n"
           @click="minutes = n">{{ t(`metrics.range.${n}`) }}</button>
       </div>
       <FhButton size="small" :loading="loading" :disabled="!directory" @click="refresh">
@@ -170,13 +218,31 @@ const ticks = computed(() => [0, .25, .5, .75, 1].map(part => {
           @keydown.home.prevent="cursor = 0" @keydown.end.prevent="cursor = line.length - 1">
           <svg viewBox="0 0 1000 158" preserveAspectRatio="none" aria-hidden="true">
             <path d="M0 9H1000 M0 79H1000 M0 149H1000" stroke="var(--line-strong)" stroke-dasharray="4 4" />
+            <path v-for="ev in markers" :key="'ln-' + ev.id"
+              :d="'M' + x(ev.time).toFixed(2) + ' 9V149'"
+              :stroke="ev.severity === 'err' ? 'var(--err, #dc2626)' : ev.severity === 'warn' ? 'var(--warn)' : 'var(--muted)'"
+              stroke-opacity="0.45" stroke-dasharray="2 3" />
             <path :d="path" stroke="var(--accent)" stroke-linecap="round" stroke-linejoin="round"
               stroke-width="2" vector-effect="non-scaling-stroke" fill="none" />
             <path :d="'M'+x(chosen.time)+' 9V149'" stroke="var(--muted)" stroke-dasharray="2 4" />
           </svg>
+          <button v-for="ev in markers" :key="ev.id" type="button"
+            class="trends__marker" :class="'trends__marker--' + ev.severity"
+            :style="{ left: (x(ev.time) / 10).toFixed(2) + '%' }"
+            :title="stamp(ev.time) + ' · ' + ev.detail"
+            @click.stop="selectedEvent = ev" />
           <i :style="{ left: x(chosen.time)/10 + '%', top: y(chosen.value)/158*100 + '%' }" />
         </div>
         <div class="trends__ticks"><span v-for="(tick,i) in ticks" :key="i">{{ tick }}</span></div>
+      </div>
+      <div v-if="selectedEvent" class="trends__event-bar">
+        <span class="trends__src">{{ t(`metrics.eventSource.${selectedEvent.source}`) }}</span>
+        <b>{{ selectedEvent.label }}</b>
+        <span>{{ stamp(selectedEvent.time) }}</span>
+        <span class="trends__event-detail">{{ selectedEvent.detail }}</span>
+        <button type="button" class="trends__event-link" @click="emit('open-pane', selectedEvent.pane)">
+          {{ t('metrics.eventInspect') }}
+        </button>
       </div>
     </template>
     <div v-if="samples.length" class="trends__foot">

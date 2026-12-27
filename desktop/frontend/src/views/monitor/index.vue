@@ -25,7 +25,7 @@ import DiagnoseDialog from '../../components/common/DiagnoseDialog.vue';
 
 const { t, lang } = useI18n();
 const app = useAppStore();
-const { ov, rt, monitor, events, panel, metrics, historyDir, load } = useMonitorData();
+const { ov, rt, monitor, events, timelineEvents, panel, metrics, historyDir, load } = useMonitorData();
 
 const busy = ref(false);
 const notice = ref('');
@@ -219,7 +219,7 @@ usePolling(() => { void load(); }, 5000, computed(() => true));
       <span>5xx <b>{{ short(resp['5xx_total']) }}</b></span>
       <span>{{ t('metrics.rejected') }} <b>{{ short(conns.rejected_total) }}</b></span>
     </div>
-    <TrendPanel :directory="historyDir" :instance="ov.data?.pid" />
+    <TrendPanel :directory="historyDir" :instance="ov.data?.pid" :timeline-events="timelineEvents" @open-pane="go" />
 
     <div class="sec-head">
       <h2>{{ t('monitor.sectionHealth') }}</h2>

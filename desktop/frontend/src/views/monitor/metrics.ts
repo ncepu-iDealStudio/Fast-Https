@@ -56,7 +56,43 @@ export function visibleDisks(disks: Disk[] = []): Disk[] {
   return shared ? [shared] : disks.filter(d => d.role === 'logs' || d.role === 'state');
 }
 
-export type Metric = 'qps' | 'http_5xx_ratio' | 'cpu_busy_ratio' | 'memory_used_ratio' | 'cpu_cores' | 'memory_bytes';
+export type Metric =
+  | 'qps'
+  | 'p95_le_ms'
+  | 'http_5xx_ratio'
+  | 'in_bytes_per_second'
+  | 'out_bytes_per_second'
+  | 'cpu_busy_ratio'
+  | 'memory_used_ratio'
+  | 'cpu_cores'
+  | 'memory_bytes';
+
+export type Granularity = 'raw' | '1m' | '1h';
+
+export function granularityForRange(spanMs: number): Granularity {
+  if (spanMs <= 6 * 3600 * 1000) return 'raw';
+  if (spanMs <= 7 * 86400 * 1000) return '1m';
+  return '1h';
+}
+
+export interface TimelineEvent {
+  id: string;
+  time: number;
+  source: 'monitor' | 'operation' | 'agent';
+  kind: string;
+  severity: 'info' | 'warn' | 'err';
+  label: string;
+  detail: string;
+  pane: 'logs' | 'audit' | 'agent';
+}
+
+export function correlateEvents(events: TimelineEvent[], start: number, end: number): TimelineEvent[] {
+  if (!events.length || !(end > start)) return [];
+  return events
+    .filter(e => Number.isFinite(e.time) && e.time >= start && e.time <= end)
+    .sort((a, b) => a.time - b.time);
+}
+
 export interface Sample extends Partial<Record<Metric, number>> {
   sampled_at: string;
   interval_ms: number;
@@ -64,8 +100,15 @@ export interface Sample extends Partial<Record<Metric, number>> {
   instance?: string;
   gap_before?: boolean;
   segment?: number;
+  sample_count?: number;
 }
-export interface HistoryPage { samples: Sample[]; has_more: boolean }
+export interface HistoryPage {
+  granularity?: Granularity;
+  samples: Sample[];
+  has_more: boolean;
+  earliest_at?: string;
+  latest_at?: string;
+}
 
 /** 命令返回最新一页，页内升序且两端均包含。使用原始 RFC3339Nano 边界，
  * 保留相邻页重叠点的较早页版本，它有前一个样本，可正确判定断采。
@@ -99,7 +142,12 @@ export function hasGap(p: Sample, prev?: Sample): boolean {
 export function seriesFor(samples: Sample[], metric: Metric): PlotPoint[] {
   const out: PlotPoint[] = [];
   const instantaneous = metric === 'memory_used_ratio' || metric === 'memory_bytes';
-  const needsRuntime = metric === 'qps' || metric === 'http_5xx_ratio';
+  const needsRuntime =
+    metric === 'qps' ||
+    metric === 'p95_le_ms' ||
+    metric === 'http_5xx_ratio' ||
+    metric === 'in_bytes_per_second' ||
+    metric === 'out_bytes_per_second';
   let disconnected = true;
   for (const [i, p] of samples.entries()) {
     const previous = samples[i - 1];

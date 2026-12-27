@@ -60,7 +60,7 @@ func printResources(w io.Writer, r agentview.Resources) {
 }
 
 func newMetricsHistoryCmd() *cobra.Command {
-	var since, until string
+	var since, until, granularity string
 	var limit int
 	c := &cobra.Command{Use: "history", Short: cli.T("按时间范围查看资源与流量历史", "query resource and traffic history"), Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -79,9 +79,14 @@ func newMetricsHistoryCmd() *cobra.Command {
 				}
 			}
 			dir, _ := cmd.Flags().GetString("state-dir")
-			h, err := agentview.ReadMetricHistory(agentview.ResolveDir(dir), start, end, limit)
+			h, err := agentview.ReadMetricHistoryQuery(agentview.ResolveDir(dir), agentview.MetricHistoryQuery{
+				Since:       start,
+				Until:       end,
+				Limit:       limit,
+				Granularity: granularity,
+			})
 			if errors.Is(err, agentview.ErrFilter) {
-				return cli.UsageError(fmt.Errorf("invalid time range or limit (1-1000)"))
+				return cli.UsageError(fmt.Errorf("invalid time range, granularity (raw|1m|1h) or limit (1-1000)"))
 			}
 			if err != nil {
 				return err
@@ -90,8 +95,8 @@ func newMetricsHistoryCmd() *cobra.Command {
 				return cli.EmitOK(cmd, "agent.metrics.history", h, nil)
 			}
 			w := cmd.OutOrStdout()
-			fmt.Fprintf(w, "samples: %d  runtime: %d  process: %d  system: %d  gaps: %d  more: %t\n", len(h.Samples), h.RuntimeSamples, h.ProcessSamples, h.SystemSamples, h.Gaps, h.HasMore)
-			fmt.Fprintln(w, "time\tsegment\tinstance\truntime\tcores\tCPU%\tmemory%\tQPS")
+			fmt.Fprintf(w, "granularity: %s  samples: %d  runtime: %d  process: %d  system: %d  gaps: %d  more: %t\n", h.Granularity, len(h.Samples), h.RuntimeSamples, h.ProcessSamples, h.SystemSamples, h.Gaps, h.HasMore)
+			fmt.Fprintln(w, "time\tsegment\tinstance\truntime\tcores\tCPU%\tmemory%\tQPS\tP95(ms)")
 			num := func(p *float64, scale float64) string {
 				if p == nil {
 					return "-"
@@ -102,7 +107,7 @@ func newMetricsHistoryCmd() *cobra.Command {
 				if p.Gap {
 					fmt.Fprintln(w, "--- gap ---")
 				}
-				fmt.Fprintf(w, "%s\t%d\t%s\t%t\t%s\t%s\t%s\t%s\n", p.At.Format(time.RFC3339Nano), p.Segment, p.Instance, p.RuntimeOK, num(p.CPU, 1), num(p.HostCPU, 100), num(p.HostMemory, 100), num(p.QPS, 1))
+				fmt.Fprintf(w, "%s\t%d\t%s\t%t\t%s\t%s\t%s\t%s\t%s\n", p.At.Format(time.RFC3339Nano), p.Segment, p.Instance, p.RuntimeOK, num(p.CPU, 1), num(p.HostCPU, 100), num(p.HostMemory, 100), num(p.QPS, 1), num(p.P95MS, 1))
 			}
 			return nil
 		}}
@@ -110,5 +115,6 @@ func newMetricsHistoryCmd() *cobra.Command {
 	f.StringVar(&since, "since", "", cli.T("起始时间（RFC3339）", "start timestamp (RFC3339)"))
 	f.StringVar(&until, "until", "", cli.T("结束时间（RFC3339）", "end timestamp (RFC3339)"))
 	f.IntVar(&limit, "limit", 100, cli.T("最新样本条数（1-1000）", "most recent samples (1-1000)"))
+	f.StringVar(&granularity, "granularity", "raw", cli.T("聚合粒度：raw / 1m / 1h", "granularity: raw, 1m, or 1h"))
 	return c
 }

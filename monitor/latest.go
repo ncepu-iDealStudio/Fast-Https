@@ -5,6 +5,7 @@ import "time"
 type ConnectionsInfo struct {
 	Active   int64  `json:"active"`
 	Accepted uint64 `json:"accepted_total"`
+	Rejected uint64 `json:"rejected_total,omitempty"`
 }
 
 type Histogram struct {

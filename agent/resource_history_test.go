@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,5 +69,86 @@ func TestHistoryFailureKeepsLatest(t *testing.T) {
 	var n int
 	if err = st.db.QueryRow("SELECT count(*) FROM agent_observation").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("lost latest %d %v", n, err)
+	}
+}
+
+func TestHistoryRollupsMergeHistogramAndRecomputeRates(t *testing.T) {
+	dir := t.TempDir()
+	db, err := openHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	base := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute)
+	var b historyBudget
+	// 样本 1：10s 窗口，100 请求，100 完成响应，1 个 5xx（1%），直方图 99 条 <=10ms, 1 条 <=500ms（P95=10ms）
+	w1, req1, comp1, err1, lat1 := 10.0, uint64(100), uint64(100), uint64(1), uint64(100)
+	in1, out1 := uint64(10000), uint64(20000)
+	p10, mf := 10.0, 500.0
+	r1 := historyRecord{
+		at: base.Add(5 * time.Second).UnixNano(),
+		point: historyPoint{
+			Interval: 5000, Instance: "100:1", RuntimeOK: true,
+			WindowSeconds: &w1, RequestsDelta: &req1, Completed: &comp1, Responses5xx: &err1,
+			InBytesDelta: &in1, OutBytesDelta: &out1,
+			P95MS: &p10, MaxFiniteMS: &mf, LatencySamples: &lat1,
+			LatencyBounds: []float64{10, 100, 500},
+			LatencyCounts: []uint64{99, 99, 100, 100},
+		},
+	}
+	// 样本 2：10s 窗口，10 请求，10 完成响应，9 个 5xx（90%），直方图 0 条 <=10ms, 10 条 <=500ms（P95=500ms）
+	// 合并后总计 110 完成响应、10 个 5xx（10/110=9.09%，而非 (1%+90%)/2=45.5%）；
+	// 合并后直方图 <=10ms 有 99 条，ceil(0.95*110)=105 > 99 -> 合并 P95 必须为 500ms（而非 (10+500)/2=255ms）。
+	w2, req2, comp2, err2, lat2 := 10.0, uint64(10), uint64(10), uint64(9), uint64(10)
+	in2, out2 := uint64(2000), uint64(4000)
+	p500 := 500.0
+	r2 := historyRecord{
+		at: base.Add(15 * time.Second).UnixNano(),
+		point: historyPoint{
+			Interval: 5000, Instance: "100:1", RuntimeOK: true,
+			WindowSeconds: &w2, RequestsDelta: &req2, Completed: &comp2, Responses5xx: &err2,
+			InBytesDelta: &in2, OutBytesDelta: &out2,
+			P95MS: &p500, MaxFiniteMS: &mf, LatencySamples: &lat2,
+			LatencyBounds: []float64{10, 100, 500},
+			LatencyCounts: []uint64{0, 0, 10, 10},
+		},
+	}
+	now := base.Add(time.Minute)
+	if err := b.write(db, r1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.write(db, r2, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var raw string
+	if err := db.QueryRow("SELECT sample FROM rollups_1m WHERE instance='100:1'").Scan(&raw); err != nil {
+		t.Fatalf("read 1m rollup: %v", err)
+	}
+	var got historyPoint
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SampleCount != 2 {
+		t.Fatalf("SampleCount = %d, want 2", got.SampleCount)
+	}
+	if got.QPS == nil || *got.QPS != 5.5 {
+		t.Fatalf("QPS = %v, want 5.5 (110/20)", got.QPS)
+	}
+	wantErr := 10.0 / 110.0
+	if got.ErrorRatio == nil || *got.ErrorRatio < wantErr-0.001 || *got.ErrorRatio > wantErr+0.001 {
+		t.Fatalf("ErrorRatio = %v, want %.4f (10/110)", got.ErrorRatio, wantErr)
+	}
+	if got.P95MS == nil || *got.P95MS != 500 {
+		t.Fatalf("merged P95 = %v, want 500", got.P95MS)
+	}
+	if got.InBPS == nil || *got.InBPS != 600 || got.OutBPS == nil || *got.OutBPS != 1200 {
+		t.Fatalf("InBPS/OutBPS = %v/%v, want 600/1200", got.InBPS, got.OutBPS)
+	}
+	// 小时汇总表也应有同一实例记录
+	var n1h int
+	if err := db.QueryRow("SELECT count(*) FROM rollups_1h WHERE instance='100:1'").Scan(&n1h); err != nil || n1h != 1 {
+		t.Fatalf("rollups_1h count = %d err=%v, want 1", n1h, err)
 	}
 }
