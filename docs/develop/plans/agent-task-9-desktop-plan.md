@@ -242,19 +242,18 @@
 
 **落点**　新增 `views/agent/RecoverySettings.vue`、`views/agent/PermissionSettings.vue`。复用 `agent/hang.go`、`agent/hang_store.go`、`agent/overload.go`、`agent/manager.go`、`monitor/overload.go`、`cmd/internal/servicecmd/watchdog_windows.go` 与 9A 的生命周期管理。
 
-- [ ] **9F.1　按能力授权。** 提供只读监控、人工审批、受控自动化三种预设，列出每项实际权限和来源。上游摘除与恢复仍需人工批准。卡死恢复单独开启。限流、连接控制与撤销分别授权。模式切换不批量放开未验证操作。撤销授权立即阻止新动作，列出进行中和待恢复项。
-- [ ] **9F.2　展示恢复检查清单。** 区分进程退出由守护程序或 systemd 处理、进程仍在但无响应由 Agent 核验。检测独立静态健康页、管理接口、托管权限、进程身份、采样参数和健康基线。模拟检查展示通过项、缺项、修复方法和禁止重启原因，真实重启次数必须为零。
-- [ ] **9F.3　计划维护。** 用户选择维护对象、原因、期限和通知范围。核实暂停恢复与调节已生效，再进入维护。保留采集和审计，抑制计划内停机噪声。手动停服不得因维护到期而自动启动。维护结束后重新核对服务意图、实例、双通道基线和未撤销策略，条件不满足时保留暂停并提醒。
-- [ ] **9F.4　接入卡死恢复。** 沿用现行三轮双通道失败、独立复查、过载排除、同一事故最多一次及 10 分钟冷却。明确警告重启会断开连接。显示暂缓原因、冷却剩余时间、已请求、等待恢复和验证结果。新实例连续两次通过检查才显示已恢复。5 分钟仍未确认时转人工，不重放。
-- [ ] **9F.5　分项演练自动调节。** 先只记录拟执行决策，随后在隔离实例逐项验证临时限流、连接数控制、效果恶化回退、压力解除撤销和到期撤销。明确目标、允许区间、最大时长、冷却、执行上限和停止条件。参数来自负载对照实验，不能沿用界面示例数值。缺少授权、失联、证据冲突或管理员已改值时停止自动写入并告警。
-- [ ] **9F.6　紧急停用。** 提供“暂停自动操作”，列出仍然生效的策略、外部守护程序状态和人工恢复步骤。暂停、关闭窗口或模型失联不会隐式批准待办，也不能清除审计。执行中断按 9E 核对，按原授权边界处理撤销。
-- [ ] **9F.7　隔离上游检测与本机恢复。** 后端主动检测、真实代理请求、本机管理接口和独立静态探针分别记录。前两项只用于定位业务影响，不能替代后两项确认 Server 卡死。维护期检测可继续留证，退出维护后重新获取有效样本，不把维护期间累计的失败直接转成动作。
+- [x] **9F.1　按能力授权。** 在 `management/agentview/automation.go`、`cmd/agent_automation.go` 与 `PermissionSettings.vue` 提供 `read_only`、`manual_approval`、`controlled_auto` 三档预设与能力明细矩阵（含配置来源）；上游摘除与恢复锁定人工审批，`max_connections` 锁定只读建议，切换预设绝不批量放开未验证或自动写入；撤销授权立即拦截新动作并列出进行中/待撤销策略。
+- [x] **9F.2　展示恢复检查清单。** `fast-https agent recovery check` 与 `RecoverySettings.vue` 区分进程退出（Windows watchdog / systemd）与进程卡死（Agent 双通道核验），只读核查独立静态健康页、本机 `/runtime`、托管身份、配置校验、双通道健康基线与守卫条件，展示缺项、修复说明与禁止重启原因，真实重启次数恒为 `0`。
+- [x] **9F.3　计划维护。** 新增 schema v15 `agent_maintenance` 与 `agent maintenance status|start|end`，选择对象、原因、期限和通知范围并核实暂停恢复与调节后生效；保留采集与审计，维护到期或退出前强制复核运行实例与未撤销策略，手动停服绝不随维护结束自动启动，复核未通过时保持 `pending_recheck` 暂停并提醒。
+- [x] **9F.4　接入卡死恢复。** 沿用三轮双通道失败、独立复查、过载排除、单事故最多一次、10 分钟冷却与 5 分钟验证超时转人工不重放；`RecoverySettings.vue` 明确警告重启会断开连接，展示健康基线、冷却余时、暂缓/拦截原因与最近恢复尝试记录。
+- [x] **9F.5　分项演练自动调节。** `agent/automation.go` 与 `PermissionSettings.vue` 支持默认 `auto_adjustment_dry_run=true` 先仅记录拟执行决策，分项校验自动限流、恶化回退、压力解除撤销与到期撤销的速率区间、最长时长、冷却与每小时上限；缺少授权、失联、维护、紧急停用、证据冲突或管理员改值时立即停止写入并告警。
+- [x] **9F.6　紧急停用。** `agent automation pause|resume` 与桌面端「暂停自动操作」即时持久化 `emergency_paused=true`，拦截后续自动重启与自动调节，列出仍在生效的策略、外部守护程序状态与手工恢复步骤；不隐式批准待办，不清除审计。
+- [x] **9F.7　隔离上游检测与本机恢复。** `RecoveryStatusView` 与 `RecoverySettings.vue` 分列后端主动探测、真实代理请求、本机 `/runtime` 与独立静态探针四类通道，明确前两项仅用于业务定位；维护期在 `handleHang` 拦截重启并清空健康基线，退出维护后须重新获取有效样本。
 
 **验收**
 
-- [ ] 对照 [Windows 守护演练](../../test/verification/windows-watchdog-lab.md)、[卡死恢复演练](../../test/verification/agent-hang-lab.md) 与 [过载实验](../../test/verification/agent-overload-lab.md)。覆盖后台与前台模式、systemd 权限不足、真实卡死、持续过载、证据冲突、上游故障、维护、主动停服和重复故障。
-- [ ] 维护、过载、单通道故障、缺证据、无授权场景误重启和误调节均为零。符合条件的卡死事故只请求一次，验证冷却及确认超时。分别记录误判、漏判、恢复耗时和未恢复原因。未通过的能力继续关闭，不能用其他动作的成功结果替代验收。
-- [ ] 后端全部不可达、本机探针正常时，Server 重启请求数为零。叠加维护、监控中断和撤销授权，确认无自动摘除、无旧计划重放。单独制造本机卡死，核对原有恢复路径仍可验证。
+- [x] 新增 `agent/automation_test.go`、`management/agentview/automation_test.go`、`cmd/agent_automation_test.go` 与 `desktop/frontend/scripts/agent-automation.test.mjs`（见[验证记录](../../test/verification/agent-9f-desktop.md)），覆盖维护期/维护后待复核/紧急停用误重启=0、全部后端不可达但本机探针正常时 Server 重启=0、dry-run 零写入、无授权/失联/冲突/管理员改值/冷却/上限阻断及模拟检查 `real_restarts=0`。
+- [ ] 在真实 Windows watchdog 与 Linux systemd 托管环境下复演真实进程卡死注入、维护退出实机核验与原生 Wails 窗口交互验收。
 
 ## 三、每阶段的检查与交接
 

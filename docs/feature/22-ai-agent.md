@@ -116,6 +116,14 @@ Agent 针对持续资源压力与业务质量同时恶化的场景提供分层�
 - **负向守卫与作用域隔离**：健康高流量、短时突发、单纯上游故障不生成限流建议；缺少可信基线（完成响应 `< 20` 或无有效 QPS）不编造建议数值；默认处于只读模式（`allow_manual_adjustment=false`）。单站点检出的异常强制标记 `scope_mismatch=true` 并禁止直批，如需全局临时限流必须通过 `create-global` 单独生成列出全体受影响站点的待批计划后再确认。
 - **前后对照、人工撤销与重启核对**：批准前先持久化操作编号并校验实例 PID/启动时间/配置代次/原值，写入后回读核验；观察期内按同实例前后同口径窗口对比总体及逐站点延迟、完成量、5xx 与拒绝量，出现 CPU 下降但其他站点拒绝激增时显式点名受损站点并提示撤销；撤销前校验当前值与所有者，若管理员已在外部改写则保留管理员新值并转人工复核；Agent 启动或 `reconcile` 时核对未终态记录，跨 Server 重启绝不重放旧计划。
 
+### 维护模式、恢复检查清单与按能力授权（9F）
+
+Agent 在受控自动化前提供按能力授权、计划维护、只读恢复检查清单与紧急停用四重护栏（CLI `fast-https agent permissions|recovery|maintenance|automation` 与桌面端「智能运维 → 维护与权限」）：
+
+- **按能力分层授权（9F.1 / 9F.5）**：提供 `read_only`（默认只读）、`manual_approval`（人工审批）、`controlled_auto`（受控自动化）三档预设并列出每项能力的实际来源。切换至 `controlled_auto` 绝不批量放开未验证能力或自动写入；上游摘除与恢复始终要求人工审批，连接数上限保持只读建议；自动限流与自动撤销默认 `auto_adjustment_dry_run=true`（先仅记录拟执行演练）并受速率区间、最长时长、冷却与每小时次数上限约束，遇失联、冲突或管理员改值立即停止并告警。
+- **恢复检查清单与四通道隔离（9F.2 / 9F.4 / 9F.7）**：`fast-https agent recovery check` 只读核查独立静态健康页、本机 `/runtime`、托管身份、主配置校验、双通道健康基线与守卫条件（真实重启次数恒为 `0`），并明确区分崩溃拉起（Windows watchdog / systemd）与卡死重启（需警告断开连接、10 分钟冷却、5 分钟验证超时转人工且绝不重放）。后端主动探测与真实代理请求仅用于业务定位，绝不替代本机探针触发 Server 重启。
+- **计划维护与紧急停用（9F.3 / 9F.6）**：`agent maintenance start|end` 在 `agent_maintenance`（schema v15）记录维护窗口，生效期拦截自动重启与调节并清空健康基线（退出后须重新获取有效样本）；退出维护时核对运行实例与未撤销策略，手动停服绝不会随维护到期自动启动，未通过复核时保持 `pending_recheck` 暂停状态。`agent automation pause --yes` 立即设置 `emergency_paused=true` 阻止后续自动操作，列出未撤销策略与手工恢复步骤且不清除审计。
+
 ### 无事件时查看运行指标
 
 启动 Server、Monitor 和 Agent，确保 Agent 的 `monitor_dir` 与 Monitor 的输出目录一致。执行 `fast-https agent metrics` 查看简报，或执行 `fast-https agent metrics --json` 查看完整指标。默认采样周期为 5 秒，至少需要两轮连续成功采样才能显示速率。
