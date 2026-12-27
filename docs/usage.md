@@ -725,7 +725,7 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `agent alerts` | 只读查询告警投递队列及每条记录的回执状态（`pending`/`sent`/`failed`/`unknown` 等） |
 | `agent note <task-id> --text ... --yes` | 为指定任务追加一条人工排查备注（最多 500 字，写入审计日志并保留原始证据） |
 | `agent reports create` / `list` / `get` | 基于本地历史库生成可比较趋势报告（支持 `--preset`、`--baseline`、`--site`、`--preview` 与可选 `--use-model`），重复请求复用编号 |
-| `agent model status` / `test` | 只读查看模型端点、凭据来源与 `model_disabled` 开关（不暴露密钥），并用固定无业务样例测试连通性 |
+| `agent model status` / `fetch` / `detect` / `test` / `save` | 查看、拉取模型列表、检测协议、测试连通性并以 `0600` 原子保存多协议模型配置（OpenAI 兼容 / OpenAI Responses / Anthropic 兼容 / Gemini 兼容）；密钥经 `--stdin` 传入且绝不回显 |
 | `agent escalations` | 列出需要人工介入的任务、故障证据、风险和待批步骤 |
 | `agent resolve <task-id> --outcome resolved --yes` | 记录人工结案，误报可用 `false-positive`。有活动审批的任务不能直接结案 |
 | `agent approve <plan-id> --yes` | 只执行计划中唯一的 `upstream drain` 或 `upstream undrain`。审批过期或步骤哈希不一致时退出码 10，名单不变。会摘掉最后一个地址时退出码 6，名单和 `proxy_pass` 都不变 |
@@ -763,7 +763,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文
 
 ### 10.2 机器可读输出与退出码
 
-根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent alerts`、`agent note`、`agent reports list`、`agent reports get`、`agent reports create`、`agent model status`、`agent model test`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`upstream probe`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
+根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent alerts`、`agent note`、`agent reports list`、`agent reports get`、`agent reports create`、`agent model status`、`agent model fetch`、`agent model detect`、`agent model test`、`agent model save`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`upstream probe`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
 
 `--json` 下标准输出只有一个 JSON 文档，控制台日志改到标准错误。采用封套的命令输出如下格式：
 

@@ -26,14 +26,18 @@ type Config struct {
 	FastHTTPSBin         string `json:"fast_https_bin"`
 	RuntimeURL           string `json:"runtime_url"`
 	CertWarnDays         int    `json:"cert_warn_days"`
-	ModelURL             string `json:"model_url"`
-	ModelAnalysis        bool   `json:"model_analysis"`
-	ModelDisabled        bool   `json:"model_disabled"`
-	Model                string `json:"model"`
-	ModelExternalURL     string `json:"model_external_url"`
-	ModelExternal        string `json:"model_external"`
-	ModelExternalKey     string `json:"model_external_key"`
-	ModelKey             string `json:"model_key"`
+	ModelURL                  string `json:"model_url"`
+	ModelProtocol             string `json:"model_protocol"`
+	ModelProviderName         string `json:"model_provider_name"`
+	ModelAnalysis             bool   `json:"model_analysis"`
+	ModelDisabled             bool   `json:"model_disabled"`
+	Model                     string `json:"model"`
+	ModelExternalURL          string `json:"model_external_url"`
+	ModelExternalProtocol     string `json:"model_external_protocol"`
+	ModelExternalProviderName string `json:"model_external_provider_name"`
+	ModelExternal             string `json:"model_external"`
+	ModelExternalKey          string `json:"model_external_key"`
+	ModelKey                  string `json:"model_key"`
 }
 
 func defaultConfig() Config {
@@ -93,11 +97,17 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_URL")); v != "" {
 		cfg.ModelURL = v
 	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_PROTOCOL")); v != "" {
+		cfg.ModelProtocol = v
+	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL")); v != "" {
 		cfg.Model = v
 	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_URL")); v != "" {
 		cfg.ModelExternalURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_PROTOCOL")); v != "" {
+		cfg.ModelExternalProtocol = v
 	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL")); v != "" {
 		cfg.ModelExternal = v
@@ -150,11 +160,23 @@ func mergeConfig(cfg *Config, file Config) {
 	if v := strings.TrimSpace(file.ModelURL); v != "" {
 		cfg.ModelURL = v
 	}
+	if v := strings.TrimSpace(file.ModelProtocol); v != "" {
+		cfg.ModelProtocol = v
+	}
+	if v := strings.TrimSpace(file.ModelProviderName); v != "" {
+		cfg.ModelProviderName = v
+	}
 	if v := strings.TrimSpace(file.Model); v != "" {
 		cfg.Model = v
 	}
 	if v := strings.TrimSpace(file.ModelExternalURL); v != "" {
 		cfg.ModelExternalURL = v
+	}
+	if v := strings.TrimSpace(file.ModelExternalProtocol); v != "" {
+		cfg.ModelExternalProtocol = v
+	}
+	if v := strings.TrimSpace(file.ModelExternalProviderName); v != "" {
+		cfg.ModelExternalProviderName = v
 	}
 	if v := strings.TrimSpace(file.ModelExternal); v != "" {
 		cfg.ModelExternal = v

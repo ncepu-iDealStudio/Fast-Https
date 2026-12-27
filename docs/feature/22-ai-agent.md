@@ -98,7 +98,7 @@ fast-https agent approvals --json
 
 `fast-https agent task get <任务编号>` 显示辅助分析，`--json` 在 `data.analysis` 中提供状态。成功时包含 `possible_causes`、`missing_evidence` 和 `checks`，由本机词表生成中文说明。未入队的任务没有此字段。分析中断、超时或返回无效时可继续查看规则结论。任务已关闭时丢弃迟到的分析。审计只记调用元数据，分析结果不进入审批、阈值或重启决策。详见[标注案例回放](../test/verification/agent-analysis-lab.md)。
 
-如需彻底关闭全部模型调用（同时禁止结构化分析与说明改写），在 `agent.json` 中设置 `"model_disabled": true` 或设置环境变量 `FASTHTTPS_AGENT_MODEL_DISABLED=1`。执行 `fast-https agent model status --json` 可只读核对端点、凭据来源与硬关闭状态（绝不输出密钥原文）；执行 `fast-https agent model test --target local|external` 可用固定无业务内容样例测试连通性（外部模型需 `--yes`）。
+如需彻底关闭全部模型调用（同时禁止结构化分析与说明改写），在 `agent.json` 中设置 `"model_disabled": true` 或设置环境变量 `FASTHTTPS_AGENT_MODEL_DISABLED=1`。模型客户端支持四种协议：`openai`（OpenAI 兼容 `/chat/completions`，默认）、`openai_responses`（`/responses`）、`anthropic`（`/v1/messages`）与 `gemini`（`:generateContent`），通过 `model_protocol` / `model_external_protocol` 配置。执行 `fast-https agent model status --json` 可只读核对端点、协议、凭据来源与硬关闭状态（绝不输出密钥原文）；`agent model fetch` / `detect` / `test` / `save`（均支持 `--stdin` 传递含密钥 JSON，避免密钥进入进程命令行参数）供 CLI 与桌面端「模型与隐私 → 配置供应商」弹窗共用，保存时以 `0600` 权限原子写回 `agent.json` 并保留其他配置项。
 
 ### 可比较历史趋势报告
 

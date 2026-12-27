@@ -249,5 +249,8 @@ func (c Config) models() model.Provider {
 	if c.ModelDisabled {
 		return nil
 	}
-	return model.FromEnv(c.ModelURL, c.Model, c.ModelExternalURL, c.ModelExternal, c.ModelKey, c.ModelExternalKey)
+	return model.FromConfig(
+		model.Endpoint{BaseURL: c.ModelURL, Model: c.Model, APIKey: c.ModelKey, Protocol: c.ModelProtocol},
+		model.Endpoint{BaseURL: c.ModelExternalURL, Model: c.ModelExternal, APIKey: c.ModelExternalKey, Protocol: c.ModelExternalProtocol},
+	)
 }

@@ -1,7 +1,6 @@
 package agentview
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,9 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -840,28 +837,36 @@ func GetReport(dir, id string) (TrendReport, error) {
 
 // ModelSettingsView 只读展示模型连接与隐私边界（绝不返回任何密钥原文）。
 type ModelSettingsView struct {
-	ConfigPath         string `json:"config_path,omitempty"`
-	ConfigSource       string `json:"config_source"` // "file+env" | "file" | "env" | "default"
-	ModelDisabled      bool   `json:"model_disabled"`
-	ModelAnalysis      bool   `json:"model_analysis"`
-	ExplainStillActive bool   `json:"explain_still_active"`
-	LocalURL           string `json:"local_url,omitempty"`
-	LocalModel         string `json:"local_model,omitempty"`
-	LocalKeySource     string `json:"local_key_source"` // "file" | "env" | "none"
-	ExternalURL        string `json:"external_url,omitempty"`
-	ExternalModel      string `json:"external_model,omitempty"`
-	ExternalKeySource  string `json:"external_key_source"` // "file" | "env" | "none"
+	ConfigPath           string `json:"config_path,omitempty"`
+	ConfigSource         string `json:"config_source"` // "file+env" | "file" | "env" | "default"
+	ModelDisabled        bool   `json:"model_disabled"`
+	ModelAnalysis        bool   `json:"model_analysis"`
+	ExplainStillActive   bool   `json:"explain_still_active"`
+	LocalProviderName    string `json:"local_provider_name,omitempty"`
+	LocalProtocol        string `json:"local_protocol,omitempty"`
+	LocalURL             string `json:"local_url,omitempty"`
+	LocalModel           string `json:"local_model,omitempty"`
+	LocalKeySource       string `json:"local_key_source"` // "file" | "env" | "none"
+	ExternalProviderName string `json:"external_provider_name,omitempty"`
+	ExternalProtocol     string `json:"external_protocol,omitempty"`
+	ExternalURL          string `json:"external_url,omitempty"`
+	ExternalModel        string `json:"external_model,omitempty"`
+	ExternalKeySource    string `json:"external_key_source"` // "file" | "env" | "none"
 }
 
 type rawModelConfig struct {
-	ModelURL         string `json:"model_url"`
-	Model            string `json:"model"`
-	ModelKey         string `json:"model_key"`
-	ModelExternalURL string `json:"model_external_url"`
-	ModelExternal    string `json:"model_external"`
-	ModelExternalKey string `json:"model_external_key"`
-	ModelAnalysis    bool   `json:"model_analysis"`
-	ModelDisabled    bool   `json:"model_disabled"`
+	ModelURL                  string `json:"model_url"`
+	ModelProtocol             string `json:"model_protocol"`
+	ModelProviderName         string `json:"model_provider_name"`
+	Model                     string `json:"model"`
+	ModelKey                  string `json:"model_key"`
+	ModelExternalURL          string `json:"model_external_url"`
+	ModelExternalProtocol     string `json:"model_external_protocol"`
+	ModelExternalProviderName string `json:"model_external_provider_name"`
+	ModelExternal             string `json:"model_external"`
+	ModelExternalKey          string `json:"model_external_key"`
+	ModelAnalysis             bool   `json:"model_analysis"`
+	ModelDisabled             bool   `json:"model_disabled"`
 }
 
 func resolveRawModelConfig(configPath string) (rawModelConfig, ModelSettingsView, error) {
@@ -877,6 +882,10 @@ func resolveRawModelConfig(configPath string) (rawModelConfig, ModelSettingsView
 		cfg.ModelURL = v
 		hasEnv = true
 	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_PROTOCOL")); v != "" {
+		cfg.ModelProtocol = v
+		hasEnv = true
+	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL")); v != "" {
 		cfg.Model = v
 		hasEnv = true
@@ -888,6 +897,10 @@ func resolveRawModelConfig(configPath string) (rawModelConfig, ModelSettingsView
 	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_URL")); v != "" {
 		cfg.ModelExternalURL = v
+		hasEnv = true
+	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_PROTOCOL")); v != "" {
+		cfg.ModelExternalProtocol = v
 		hasEnv = true
 	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL")); v != "" {
@@ -917,6 +930,12 @@ func resolveRawModelConfig(configPath string) (rawModelConfig, ModelSettingsView
 			if v := strings.TrimSpace(f.ModelURL); v != "" {
 				cfg.ModelURL = v
 			}
+			if v := strings.TrimSpace(f.ModelProtocol); v != "" {
+				cfg.ModelProtocol = v
+			}
+			if v := strings.TrimSpace(f.ModelProviderName); v != "" {
+				cfg.ModelProviderName = v
+			}
 			if v := strings.TrimSpace(f.Model); v != "" {
 				cfg.Model = v
 			}
@@ -926,6 +945,12 @@ func resolveRawModelConfig(configPath string) (rawModelConfig, ModelSettingsView
 			}
 			if v := strings.TrimSpace(f.ModelExternalURL); v != "" {
 				cfg.ModelExternalURL = v
+			}
+			if v := strings.TrimSpace(f.ModelExternalProtocol); v != "" {
+				cfg.ModelExternalProtocol = v
+			}
+			if v := strings.TrimSpace(f.ModelExternalProviderName); v != "" {
+				cfg.ModelExternalProviderName = v
 			}
 			if v := strings.TrimSpace(f.ModelExternal); v != "" {
 				cfg.ModelExternal = v
@@ -952,10 +977,20 @@ func resolveRawModelConfig(configPath string) (rawModelConfig, ModelSettingsView
 	if cfg.ModelExternal == "" && cfg.ModelExternalURL != "" {
 		cfg.ModelExternal = "external"
 	}
+	if lp, ok := NormalizeModelProtocol(cfg.ModelProtocol); ok {
+		cfg.ModelProtocol = lp
+	}
+	if ep, ok := NormalizeModelProtocol(cfg.ModelExternalProtocol); ok {
+		cfg.ModelExternalProtocol = ep
+	}
 	view.ModelDisabled = cfg.ModelDisabled
 	view.ModelAnalysis = cfg.ModelAnalysis
+	view.LocalProviderName = cfg.ModelProviderName
+	view.LocalProtocol = cfg.ModelProtocol
 	view.LocalURL = cfg.ModelURL
 	view.LocalModel = cfg.Model
+	view.ExternalProviderName = cfg.ModelExternalProviderName
+	view.ExternalProtocol = cfg.ModelExternalProtocol
 	view.ExternalURL = cfg.ModelExternalURL
 	view.ExternalModel = cfg.ModelExternal
 	hasEndpoint := cfg.ModelURL != "" || cfg.ModelExternalURL != ""
@@ -972,6 +1007,7 @@ func ReadModelSettings(configPath string) (ModelSettingsView, error) {
 // ModelTestResult 是固定无业务内容连接测试的返回结果。
 type ModelTestResult struct {
 	Target    string `json:"target"`
+	Protocol  string `json:"protocol,omitempty"`
 	URL       string `json:"url,omitempty"`
 	Model     string `json:"model,omitempty"`
 	OK        bool   `json:"ok"`
@@ -979,44 +1015,12 @@ type ModelTestResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// TestModelConnection 发送固定无业务内容样例校验模型接口连通性。
+// TestModelConnection 发送固定无业务内容样例校验已保存模型接口连通性。
 func TestModelConnection(ctx context.Context, configPath, target string) (ModelTestResult, error) {
-	cfg, _, err := resolveRawModelConfig(configPath)
-	if err != nil {
-		return ModelTestResult{}, err
-	}
-	if target != "external" {
-		target = "local"
-	}
-	res := ModelTestResult{Target: target}
-	if cfg.ModelDisabled {
-		res.Error = "model calls are disabled (model_disabled=true)"
-		return res, nil
-	}
-	endpoint, modelName, apiKey := cfg.ModelURL, cfg.Model, cfg.ModelKey
-	if target == "external" {
-		endpoint, modelName, apiKey = cfg.ModelExternalURL, cfg.ModelExternal, cfg.ModelExternalKey
-	}
-	res.URL = endpoint
-	res.Model = modelName
-	if endpoint == "" {
-		res.Error = "model endpoint is not configured"
-		return res, nil
-	}
-	start := time.Now()
-	_, callErr := callOpenAICompat(ctx, endpoint, modelName, apiKey,
-		"Return a JSON object {\"ok\":true}. No business data is included.",
-		`{"ping":"fast-https-connectivity-check"}`, 10*time.Second)
-	res.LatencyMS = time.Since(start).Milliseconds()
-	if callErr != nil {
-		res.Error = scrub(callErr.Error())
-		return res, nil
-	}
-	res.OK = true
-	return res, nil
+	return TestModelEndpoint(ctx, configPath, ModelEndpointInput{Target: target, KeyMode: "keep"}, true)
 }
 
-// EnrichReportWithModel 用严格脱敏后的 OutboundPreview.Payload 调用已配置模型，绝不覆盖规则结论。
+// EnrichReportWithModel 用严格脱敏后的 OutboundPreview.Payload 调用已配置模型（支持全协议），绝不覆盖规则结论。
 func EnrichReportWithModel(ctx context.Context, configPath string, rep *TrendReport) {
 	cfg, _, err := resolveRawModelConfig(configPath)
 	if err != nil {
@@ -1027,13 +1031,13 @@ func EnrichReportWithModel(ctx context.Context, configPath string, rep *TrendRep
 		rep.ModelResult = TrendModelResult{Status: "disabled"}
 		return
 	}
-	type target struct{ name, url, model, key string }
+	type target struct{ name, proto, url, model, key string }
 	var targets []target
 	if cfg.ModelURL != "" {
-		targets = append(targets, target{"local", cfg.ModelURL, cfg.Model, cfg.ModelKey})
+		targets = append(targets, target{"local", cfg.ModelProtocol, cfg.ModelURL, cfg.Model, cfg.ModelKey})
 	}
 	if cfg.ModelExternalURL != "" {
-		targets = append(targets, target{"external", cfg.ModelExternalURL, cfg.ModelExternal, cfg.ModelExternalKey})
+		targets = append(targets, target{"external", cfg.ModelExternalProtocol, cfg.ModelExternalURL, cfg.ModelExternal, cfg.ModelExternalKey})
 	}
 	if len(targets) == 0 {
 		rep.ModelResult = TrendModelResult{Status: "not_configured"}
@@ -1042,7 +1046,7 @@ func EnrichReportWithModel(ctx context.Context, configPath string, rep *TrendRep
 	userJSON, _ := json.Marshal(rep.OutboundPreview.Payload)
 	system := `你是只读历史趋势分析员。根据脱敏数值摘要输出 JSON 对象，严格包含 possible_causes、missing_evidence、checks 三个键，各为 1 到 3 个简短中文或英文短语数组。严禁输出命令、配置修改、审批结论或虚构指标。`
 	for _, tgt := range targets {
-		content, callErr := callOpenAICompat(ctx, tgt.url, tgt.model, tgt.key, system, string(userJSON), 30*time.Second)
+		content, callErr := callModelProtocol(ctx, tgt.proto, tgt.url, tgt.model, tgt.key, system, string(userJSON), 30*time.Second)
 		if callErr != nil {
 			continue
 		}
@@ -1101,62 +1105,4 @@ func containsMutationPhrase(s string) bool {
 		}
 	}
 	return false
-}
-
-func callOpenAICompat(ctx context.Context, baseURL, modelName, apiKey, system, user string, timeout time.Duration) (json.RawMessage, error) {
-	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	payload := map[string]any{
-		"model":           modelName,
-		"temperature":     0,
-		"max_tokens":      256,
-		"response_format": map[string]string{"type": "json_object"},
-		"messages": []map[string]string{
-			{"role": "system", "content": system},
-			{"role": "user", "content": user},
-		},
-	}
-	if strings.HasPrefix(strings.ToLower(modelName), "qwen") {
-		payload["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, base+"/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	client := &http.Client{
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("model HTTP %d", resp.StatusCode)
-	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Choices) == 0 {
-		return nil, fmt.Errorf("model response has no choices")
-	}
-	return json.RawMessage(parsed.Choices[0].Message.Content), nil
 }

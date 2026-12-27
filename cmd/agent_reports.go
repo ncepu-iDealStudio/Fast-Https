@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -202,14 +204,14 @@ func resolveReportWindow(preset, since, until string, now time.Time) (time.Time,
 func newAgentModelCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "model",
-		Short:        cli.T("查看模型连接状态与执行无业务内容连通测试", "inspect model settings and run non-business connectivity test"),
+		Short:        cli.T("查看、配置并测试多协议模型供应商", "inspect, configure, and test multi-protocol model providers"),
 		SilenceUsage: true,
 		RunE:         func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	var cfgPath string
 	statusCmd := &cobra.Command{
 		Use:          "status",
-		Short:        cli.T("只读查看模型端点、凭据来源与隐私开关（不暴露密钥）", "inspect configured model endpoints, credential sources, and privacy switches"),
+		Short:        cli.T("只读查看模型端点、协议、凭据来源与隐私开关（不暴露密钥）", "inspect configured model endpoints, protocols, credential sources, and privacy switches"),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -220,42 +222,175 @@ func newAgentModelCmd() *cobra.Command {
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, "agent.model.status", view, nil)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "source=%s  disabled=%t  analysis=%t  local=%s  external=%s\n",
-				view.ConfigSource, view.ModelDisabled, view.ModelAnalysis, view.LocalURL, view.ExternalURL)
+			fmt.Fprintf(cmd.OutOrStdout(), "source=%s  disabled=%t  analysis=%t  local=%s(%s)  external=%s(%s)\n",
+				view.ConfigSource, view.ModelDisabled, view.ModelAnalysis, view.LocalURL, view.LocalProtocol, view.ExternalURL, view.ExternalProtocol)
 			return nil
 		},
 	}
 	statusCmd.Flags().StringVar(&cfgPath, "agent-config", "agent.json", cli.T("Agent 配置文件路径", "path to agent.json"))
 
-	var testCfg, target string
-	var yes bool
+	var testCfg, target, testProto, testURL, testModel string
+	var yes, testStdin bool
 	testCmd := &cobra.Command{
 		Use:          "test",
-		Short:        cli.T("用固定无业务内容样例测试模型连接", "test model connectivity with a fixed zero-business-data ping"),
+		Short:        cli.T("用固定无业务内容样例测试模型连接（支持已保存或 --stdin 临时配置）", "test model connectivity with a fixed zero-business-data ping"),
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if target != "local" && target != "external" {
+			in := agentview.ModelEndpointInput{
+				Target:   target,
+				Protocol: testProto,
+				URL:      testURL,
+				Model:    testModel,
+				KeyMode:  "keep",
+			}
+			if testStdin {
+				raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+				if err != nil {
+					return cli.UsageError(err)
+				}
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return cli.UsageError(fmt.Errorf("invalid stdin JSON: %w", err))
+				}
+			}
+			if in.Target == "" {
+				in.Target = "local"
+			}
+			if in.Target != "local" && in.Target != "external" {
 				return cli.UsageError(errors.New("--target must be local or external"))
 			}
-			if target == "external" && !yes {
+			if in.Target == "external" && !yes {
 				return cli.UsageError(errors.New("--yes is required before sending a connectivity ping to external model"))
 			}
-			res, err := agentview.TestModelConnection(context.Background(), testCfg, target)
+			res, err := agentview.TestModelEndpoint(context.Background(), testCfg, in, !testStdin && testURL == "")
 			if err != nil {
 				return &cli.CLIError{Command: "agent.model.test", Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, "agent.model.test", res, nil)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s\tok=%t\tlatency=%dms\t%s\n", res.Target, res.OK, res.LatencyMS, res.Error)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\tok=%t\tlatency=%dms\t%s\n", res.Target, res.Protocol, res.OK, res.LatencyMS, res.Error)
 			return nil
 		},
 	}
 	testCmd.Flags().StringVar(&testCfg, "agent-config", "agent.json", cli.T("Agent 配置文件路径", "path to agent.json"))
 	testCmd.Flags().StringVar(&target, "target", "local", cli.T("测试目标：local 或 external", "target endpoint: local or external"))
+	testCmd.Flags().StringVar(&testProto, "protocol", "", cli.T("可选覆盖协议：openai / openai_responses / anthropic / gemini", "optional protocol override"))
+	testCmd.Flags().StringVar(&testURL, "url", "", cli.T("可选临时 Base URL", "optional temporary base URL"))
+	testCmd.Flags().StringVar(&testModel, "model", "", cli.T("可选临时模型 ID", "optional temporary model ID"))
+	testCmd.Flags().BoolVar(&testStdin, "stdin", false, cli.T("从标准输入读取临时端点 JSON（含 api_key，避免进入进程参数）", "read temporary endpoint JSON from stdin"))
 	testCmd.Flags().BoolVar(&yes, "yes", false, cli.T("确认向外部模型发送连通测试", "confirm sending connectivity test to external model"))
 
-	root.AddCommand(statusCmd, testCmd)
+	var fetchCfg, fetchTarget, fetchProto, fetchURL string
+	var fetchStdin bool
+	fetchCmd := &cobra.Command{
+		Use:          "fetch",
+		Short:        cli.T("从供应商接口拉取可用模型 ID 列表", "fetch available model IDs from provider"),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			in := agentview.ModelEndpointInput{
+				Target:   fetchTarget,
+				Protocol: fetchProto,
+				URL:      fetchURL,
+				KeyMode:  "keep",
+			}
+			if fetchStdin {
+				raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+				if err != nil {
+					return cli.UsageError(err)
+				}
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return cli.UsageError(fmt.Errorf("invalid stdin JSON: %w", err))
+				}
+			}
+			res, err := agentview.FetchModels(context.Background(), fetchCfg, in)
+			if err != nil {
+				return &cli.CLIError{Command: "agent.model.fetch", Code: cli.CodeOperationFailed, Message: err.Error(), Cause: err}
+			}
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.model.fetch", res, nil)
+			}
+			for _, id := range res.Models {
+				fmt.Fprintln(cmd.OutOrStdout(), id)
+			}
+			return nil
+		},
+	}
+	fetchCmd.Flags().StringVar(&fetchCfg, "agent-config", "agent.json", cli.T("Agent 配置文件路径", "path to agent.json"))
+	fetchCmd.Flags().StringVar(&fetchTarget, "target", "local", cli.T("复用已存密钥的目标槽位：local 或 external", "slot whose saved key may be reused"))
+	fetchCmd.Flags().StringVar(&fetchProto, "protocol", "", cli.T("协议：openai / openai_responses / anthropic / gemini", "protocol"))
+	fetchCmd.Flags().StringVar(&fetchURL, "url", "", cli.T("供应商 Base URL", "provider base URL"))
+	fetchCmd.Flags().BoolVar(&fetchStdin, "stdin", false, cli.T("从标准输入读取临时端点 JSON", "read endpoint JSON from stdin"))
+
+	var detectCfg, detectTarget, detectURL string
+	var detectStdin bool
+	detectCmd := &cobra.Command{
+		Use:          "detect",
+		Short:        cli.T("自动检测供应商 Base URL 支持的模型协议", "detect compatible protocol for a provider base URL"),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			in := agentview.ModelEndpointInput{Target: detectTarget, URL: detectURL, KeyMode: "keep"}
+			if detectStdin {
+				raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+				if err != nil {
+					return cli.UsageError(err)
+				}
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return cli.UsageError(fmt.Errorf("invalid stdin JSON: %w", err))
+				}
+			}
+			res, err := agentview.DetectModelProtocol(context.Background(), detectCfg, in)
+			if err != nil {
+				return &cli.CLIError{Command: "agent.model.detect", Code: cli.CodeOperationFailed, Message: err.Error(), Cause: err}
+			}
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.model.detect", res, nil)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "detected=%t  protocol=%s  models=%d  %s\n", res.Detected, res.Protocol, len(res.Models), res.Error)
+			return nil
+		},
+	}
+	detectCmd.Flags().StringVar(&detectCfg, "agent-config", "agent.json", cli.T("Agent 配置文件路径", "path to agent.json"))
+	detectCmd.Flags().StringVar(&detectTarget, "target", "local", cli.T("槽位：local 或 external", "slot: local or external"))
+	detectCmd.Flags().StringVar(&detectURL, "url", "", cli.T("供应商 Base URL", "provider base URL"))
+	detectCmd.Flags().BoolVar(&detectStdin, "stdin", false, cli.T("从标准输入读取临时端点 JSON", "read endpoint JSON from stdin"))
+
+	var saveCfg string
+	var saveYes, saveStdin bool
+	saveCmd := &cobra.Command{
+		Use:          "save",
+		Short:        cli.T("以 0600 权限原子保存模型配置到 agent.json（保留其他配置项）", "atomically save model settings to agent.json (0600, preserving other fields)"),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !saveYes || !saveStdin {
+				return cli.UsageError(errors.New("--yes and --stdin (JSON body) are required"))
+			}
+			raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 64<<10))
+			if err != nil {
+				return cli.UsageError(err)
+			}
+			var in agentview.ModelSaveInput
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return cli.UsageError(fmt.Errorf("invalid stdin JSON: %w", err))
+			}
+			view, err := agentview.SaveModelSettings(saveCfg, in)
+			if err != nil {
+				return &cli.CLIError{Command: "agent.model.save", Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
+			}
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.model.save", view, nil)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "saved %s (disabled=%t analysis=%t)\n", saveCfg, view.ModelDisabled, view.ModelAnalysis)
+			return nil
+		},
+	}
+	saveCmd.Flags().StringVar(&saveCfg, "agent-config", "agent.json", cli.T("Agent 配置文件路径", "path to agent.json"))
+	saveCmd.Flags().BoolVar(&saveYes, "yes", false, cli.T("确认写入模型配置", "confirm saving model settings"))
+	saveCmd.Flags().BoolVar(&saveStdin, "stdin", false, cli.T("从标准输入读取模型配置 JSON", "read model settings JSON from stdin"))
+
+	root.AddCommand(statusCmd, testCmd, fetchCmd, detectCmd, saveCmd)
 	return root
 }
