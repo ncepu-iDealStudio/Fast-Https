@@ -246,5 +246,8 @@ func beatStore(st *Store, now time.Time, sawEvent bool, runErr error) {
 var processStarted = time.Now()
 
 func (c Config) models() model.Provider {
+	if c.ModelDisabled {
+		return nil
+	}
 	return model.FromEnv(c.ModelURL, c.Model, c.ModelExternalURL, c.ModelExternal, c.ModelKey, c.ModelExternalKey)
 }

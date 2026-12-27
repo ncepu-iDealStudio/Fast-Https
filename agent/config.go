@@ -28,6 +28,7 @@ type Config struct {
 	CertWarnDays         int    `json:"cert_warn_days"`
 	ModelURL             string `json:"model_url"`
 	ModelAnalysis        bool   `json:"model_analysis"`
+	ModelDisabled        bool   `json:"model_disabled"`
 	Model                string `json:"model"`
 	ModelExternalURL     string `json:"model_external_url"`
 	ModelExternal        string `json:"model_external"`
@@ -107,12 +108,18 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_KEY")); v != "" {
 		cfg.ModelKey = v
 	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_DISABLED"))); v == "1" || v == "true" {
+		cfg.ModelDisabled = true
+	}
 }
 
 func mergeConfig(cfg *Config, file Config) {
 	cfg.AutoRestartHang = file.AutoRestartHang
 	cfg.HealthPort = file.HealthPort
 	cfg.ModelAnalysis = file.ModelAnalysis
+	if file.ModelDisabled {
+		cfg.ModelDisabled = true
+	}
 	cfg.AlertChannel = file.AlertChannel
 	cfg.AlertLocalPort = file.AlertLocalPort
 	cfg.AlertCredentialsFile = file.AlertCredentialsFile

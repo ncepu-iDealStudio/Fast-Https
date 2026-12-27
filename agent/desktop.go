@@ -15,13 +15,14 @@ type desktopProfile struct {
 }
 
 func desktopInfo(c Config) desktopProfile {
-	return desktopProfile{Protocol: 1, MonitorDir: c.MonitorDir, StateDir: c.StateDir, PidFile: c.PidFile, Local: c.RuntimeURL == localRuntime, Model: c.ModelURL != "" || c.ModelExternalURL != "", Alerts: c.AlertChannel != "" && c.AlertChannel != "off", Recovery: c.AutoRestartHang}
+	return desktopProfile{Protocol: 1, MonitorDir: c.MonitorDir, StateDir: c.StateDir, PidFile: c.PidFile, Local: c.RuntimeURL == localRuntime, Model: !c.ModelDisabled && (c.ModelURL != "" || c.ModelExternalURL != ""), Alerts: c.AlertChannel != "" && c.AlertChannel != "off", Recovery: c.AutoRestartHang}
 }
 
 // 桌面首次接入固定只读。即使文件或环境已配置端点，也不能发送说明改写请求。
 func restrictDesktop(c *Config) {
 	c.AutoRestartHang = false
 	c.ModelAnalysis = false
+	c.ModelDisabled = true
 	c.ModelURL, c.ModelExternalURL, c.ModelKey, c.ModelExternalKey = "", "", "", ""
 	c.AlertChannel = "off"
 	c.FastHTTPSBin = filepath.Join(".", "fast-https")
