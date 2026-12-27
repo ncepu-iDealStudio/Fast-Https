@@ -328,6 +328,12 @@ func TestServerInstallerCompiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stage, "fast-https.exe"), []byte("dummy"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(stage, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "config", "fast-https.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "fast-https-setup.exe")
 
 	cmd := exec.Command(makensis,
