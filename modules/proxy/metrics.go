@@ -136,11 +136,12 @@ type AddrStats struct {
 // Stats 是 /runtime 的 upstream 分段。没有代理流量时各字段为 0，那是真实的零。
 // 四个总和等于已列出地址之和，再加上超出上限后只进总数的部分。
 type Stats struct {
-	DialFailTotal    uint64      `json:"dial_fail_total"`
-	SendTimeoutTotal uint64      `json:"send_timeout_total"`
-	ReadTimeoutTotal uint64      `json:"read_timeout_total"`
-	IdleConns        int64       `json:"idle_conns"`
-	Upstreams        []AddrStats `json:"upstreams,omitempty"`
+	DialFailTotal    uint64              `json:"dial_fail_total"`
+	SendTimeoutTotal uint64              `json:"send_timeout_total"`
+	ReadTimeoutTotal uint64              `json:"read_timeout_total"`
+	IdleConns        int64               `json:"idle_conns"`
+	Upstreams        []AddrStats         `json:"upstreams,omitempty"`
+	ActiveProbes     []ActiveProbeResult `json:"active_probes,omitempty"`
 }
 
 // Snapshot 供组合根挂进 /runtime。始终 ok=true。
@@ -210,6 +211,7 @@ func Snapshot() (Stats, bool) {
 		ReadTimeoutTotal: readTimeoutTotal.Load(),
 		IdleConns:        upstreamPool().idleCount.Load(),
 		Upstreams:        rows,
+		ActiveProbes:     ActiveProbeSnapshot(),
 	}, true
 }
 

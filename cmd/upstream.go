@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"fast-https/cmd/internal/cli"
 	"fmt"
+	"strings"
+	"time"
 
 	"fast-https/config"
 	"fast-https/management/operation"
@@ -14,12 +17,80 @@ import (
 func newUpstreamCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "upstream",
-		Short:        cli.T("临时摘除或恢复一个上游地址", "drain or restore one upstream address"),
+		Short:        cli.T("管理上游摘除名单或执行单次健康探测", "manage upstream drain list or run a one-shot health probe"),
 		SilenceUsage: true,
 		RunE:         func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
-	root.AddCommand(newUpstreamDrainCmd(true), newUpstreamDrainCmd(false))
+	root.AddCommand(newUpstreamDrainCmd(true), newUpstreamDrainCmd(false), newUpstreamProbeCmd())
 	return root
+}
+
+func newUpstreamProbeCmd() *cobra.Command {
+	var scheme, path, host, ca, serverName string
+	var expect []int
+	var timeoutMS int
+	var insecure bool
+	c := &cobra.Command{
+		Use:          "probe <address>",
+		Short:        cli.T("对指定上游节点执行一次只读健康探测（不改配置、不影响计数）", "run a one-shot read-only health probe against one upstream"),
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if timeoutMS < 100 || timeoutMS > 30000 {
+				return cli.UsageError(fmt.Errorf("--timeout-ms must be 100..30000"))
+			}
+			for _, code := range expect {
+				if code < 100 || code > 599 {
+					return cli.UsageError(fmt.Errorf("--expect contains invalid HTTP status %d", code))
+				}
+			}
+			rawAddr := strings.TrimSpace(args[0])
+			if scheme == "" {
+				if strings.HasPrefix(rawAddr, "https://") {
+					scheme = "https"
+				} else {
+					scheme = "http"
+				}
+			}
+			res := proxy.ProbeOnce(context.Background(), proxy.ProbeOnceRequest{
+				Address:      rawAddr,
+				Scheme:       scheme,
+				Path:         path,
+				Host:         host,
+				ExpectStatus: expect,
+				Timeout:      time.Duration(timeoutMS) * time.Millisecond,
+				ProxySSL: config.ProxySSL{
+					CA:                 ca,
+					ServerName:         serverName,
+					InsecureSkipVerify: insecure,
+				},
+			})
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "upstream.probe", res, nil)
+			}
+			status := "FAIL"
+			if res.OK {
+				status = "OK"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s://%s%s\tstatus=%d\tlatency=%dms\tphase=%s",
+				status, res.Scheme, res.Address, res.Path, res.HTTPStatus, res.LatencyMS, res.Phase)
+			if res.Error != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "\terror=%s", res.Error)
+			}
+			fmt.Fprintln(cmd.OutOrStdout())
+			return nil
+		},
+	}
+	f := c.Flags()
+	f.StringVar(&scheme, "scheme", "", cli.T("探测协议：http 或 https", "probe scheme: http or https"))
+	f.StringVar(&path, "path", "/health", cli.T("只读相对健康检查路径", "read-only relative health check path"))
+	f.StringVar(&host, "host", "", cli.T("可选 Host 请求头", "optional Host header"))
+	f.IntSliceVar(&expect, "expect", []int{200}, cli.T("期望的 HTTP 状态码列表", "expected HTTP status codes"))
+	f.IntVar(&timeoutMS, "timeout-ms", 1000, cli.T("单次超时毫秒数（100-30000）", "probe timeout in milliseconds (100-30000)"))
+	f.StringVar(&ca, "ca", "", cli.T("HTTPS 自定义 CA 证书路径", "custom CA path for HTTPS probe"))
+	f.StringVar(&serverName, "server-name", "", cli.T("HTTPS SNI 主机名", "TLS SNI server name"))
+	f.BoolVar(&insecure, "insecure", false, cli.T("跳过 HTTPS 上游证书校验", "skip TLS certificate verification"))
+	return c
 }
 
 func newUpstreamDrainCmd(drain bool) *cobra.Command {

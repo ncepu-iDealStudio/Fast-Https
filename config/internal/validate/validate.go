@@ -530,6 +530,10 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 			return err
 		}
 
+		if err := validateLocationHealthCheck(typeStr, loc.ProxyPass.First(), &loc.HealthCheck, where, i); err != nil {
+			return err
+		}
+
 		if err := validateLocationAuth(&loc.Auth, where, i); err != nil {
 			return err
 		}
@@ -576,6 +580,63 @@ func validateLocationProxySSL(typeStr, proxyPass string, pssl *model.ProxySSL, b
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pemBytes) {
 		return fmt.Errorf("%s: location[%d].proxy_ssl.ca contains no valid PEM certificate: %s", where, index, ca)
+	}
+	return nil
+}
+
+// validateLocationHealthCheck 校验反向代理上游的主动健康检查配置：
+// 只允许用于 HTTP/HTTPS 反向代理，路径必须为无副作用相对路径且不允许含方案或控制字符。
+func validateLocationHealthCheck(typeStr, proxyPass string, hc *model.ProxyHealthCheck, where string, index int) error {
+	if hc == nil || hc.IsZero() {
+		return nil
+	}
+	first := strings.TrimSpace(proxyPass)
+	if typeStr != "proxy" || (!strings.HasPrefix(first, "http://") && !strings.HasPrefix(first, "https://")) {
+		return fmt.Errorf("%s: location[%d].health_check is only valid for http:// or https:// proxy_pass", where, index)
+	}
+	path := strings.TrimSpace(hc.Path)
+	if hc.Enabled && path == "" {
+		return fmt.Errorf("%s: location[%d].health_check.path is required when enabled", where, index)
+	}
+	if path != "" {
+		if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") ||
+			strings.Contains(path, "://") || strings.ContainsAny(path, " \t\r\n#") || strings.Contains(path, "..") {
+			return fmt.Errorf("%s: location[%d].health_check.path must be a safe relative path starting with '/': %q", where, index, path)
+		}
+	}
+	if strings.ContainsAny(hc.Host, " \t\r\n/") {
+		return fmt.Errorf("%s: location[%d].health_check.host is invalid: %q", where, index, hc.Host)
+	}
+	if hc.IntervalSec < 0 || hc.IntervalSec > 300 {
+		return fmt.Errorf("%s: location[%d].health_check.interval_seconds must be 1..300", where, index)
+	}
+	if hc.TimeoutMS < 0 || hc.TimeoutMS > 30000 {
+		return fmt.Errorf("%s: location[%d].health_check.timeout_ms must be 100..30000", where, index)
+	}
+	if hc.TimeoutMS > 0 && hc.TimeoutMS < 100 {
+		return fmt.Errorf("%s: location[%d].health_check.timeout_ms must be 100..30000", where, index)
+	}
+	effIntervalMS := hc.IntervalSec * 1000
+	if effIntervalMS == 0 {
+		effIntervalMS = 5000
+	}
+	effTimeoutMS := hc.TimeoutMS
+	if effTimeoutMS == 0 {
+		effTimeoutMS = 1000
+	}
+	if effTimeoutMS >= effIntervalMS {
+		return fmt.Errorf("%s: location[%d].health_check.timeout_ms (%d) must be less than interval (%d ms)", where, index, effTimeoutMS, effIntervalMS)
+	}
+	if hc.UnhealthyThreshold < 0 || hc.UnhealthyThreshold > 20 {
+		return fmt.Errorf("%s: location[%d].health_check.unhealthy_threshold must be 1..20", where, index)
+	}
+	if hc.HealthyThreshold < 0 || hc.HealthyThreshold > 20 {
+		return fmt.Errorf("%s: location[%d].health_check.healthy_threshold must be 1..20", where, index)
+	}
+	for _, code := range hc.ExpectStatus {
+		if code < 100 || code > 599 {
+			return fmt.Errorf("%s: location[%d].health_check.expect_status contains invalid status code: %d", where, index, code)
+		}
 	}
 	return nil
 }

@@ -115,11 +115,31 @@ type ServiceMetrics struct {
 		} `json:"buckets"`
 	} `json:"request_duration,omitempty"`
 	Upstream *struct {
-		Healthy   int `json:"healthy"`
-		Unhealthy int `json:"unhealthy"`
-		Unknown   int `json:"unknown"`
-		Drained   int `json:"drained"`
-		HTTP5xx   int `json:"last_http_5xx"`
+		Healthy         int `json:"healthy"`
+		Unhealthy       int `json:"unhealthy"`
+		Unknown         int `json:"unknown"`
+		Drained         int `json:"drained"`
+		HTTP5xx         int `json:"last_http_5xx"`
+		ActiveHealthy   int `json:"active_healthy,omitempty"`
+		ActiveUnhealthy int `json:"active_unhealthy,omitempty"`
+		ActiveUnknown   int `json:"active_unknown,omitempty"`
+		ActiveProbes    []struct {
+			GroupKey         string `json:"group_key"`
+			SiteKey          string `json:"site_key"`
+			Location         string `json:"location"`
+			Address          string `json:"address"`
+			Scheme           string `json:"scheme"`
+			Path             string `json:"path"`
+			Status           string `json:"status"`
+			LastHTTPStatus   int    `json:"last_http_status,omitempty"`
+			LatencyMS        int64  `json:"latency_ms,omitempty"`
+			Phase            string `json:"phase,omitempty"`
+			Error            string `json:"error,omitempty"`
+			ConsecutiveOK    int    `json:"consecutive_ok"`
+			ConsecutiveFail  int    `json:"consecutive_fail"`
+			LastCheckedAt    string `json:"last_checked_at,omitempty"`
+			ConfigGeneration uint64 `json:"config_generation"`
+		} `json:"active_probes,omitempty"`
 	} `json:"upstream,omitempty"`
 	Sites *SitesMetrics `json:"sites,omitempty"`
 }

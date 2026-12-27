@@ -115,6 +115,32 @@ type Try struct {
 	Next  string   `json:"next"`
 }
 
+// ProxyHealthCheck 配置反向代理上游的隔离主动健康检测。
+// 默认关闭（Enabled=false）；开启后只发只读相对路径 GET，不改变选路与摘除名单，
+// 也不计入业务流量、缓存或被动健康计数。
+type ProxyHealthCheck struct {
+	Enabled            bool   `json:"enabled,omitempty"`
+	Path               string `json:"path,omitempty"`
+	Host               string `json:"host,omitempty"`
+	ExpectStatus       []int  `json:"expect_status,omitempty"`
+	IntervalSec        int    `json:"interval_seconds,omitempty"`
+	TimeoutMS          int    `json:"timeout_ms,omitempty"`
+	UnhealthyThreshold int    `json:"unhealthy_threshold,omitempty"`
+	HealthyThreshold   int    `json:"healthy_threshold,omitempty"`
+}
+
+// IsZero 报告是否完全未配置主动健康检查。
+func (h ProxyHealthCheck) IsZero() bool {
+	return !h.Enabled &&
+		strings.TrimSpace(h.Path) == "" &&
+		strings.TrimSpace(h.Host) == "" &&
+		len(h.ExpectStatus) == 0 &&
+		h.IntervalSec == 0 &&
+		h.TimeoutMS == 0 &&
+		h.UnhealthyThreshold == 0 &&
+		h.HealthyThreshold == 0
+}
+
 // ProxySSL 配置反向代理连接 HTTPS 上游时的 TLS 校验策略。
 // 零值代表默认开启严格校验（系统根 CA + 从 proxy_pass 拆出的主机名）。
 type ProxySSL struct {
@@ -151,6 +177,7 @@ type Path struct {
 	ProxyPassPath  string
 	ProxySetHeader []Header
 	ProxySSL       ProxySSL
+	HealthCheck    ProxyHealthCheck
 	AppFireWall    []string
 	ProxyCache     string
 	Limit          PathLimit

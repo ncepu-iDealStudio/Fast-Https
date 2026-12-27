@@ -30,7 +30,8 @@ type (
 	TLSConfig       = model.TLSConfig
 	Certificate     = model.Certificate
 	ProxyConfig     = model.ProxyConfig
-	ProxySSL        = model.ProxySSL
+	ProxySSL         = model.ProxySSL
+	ProxyHealthCheck = model.ProxyHealthCheck
 	ForwardedFor    = model.ForwardedForConfig
 
 	SiteLocation = sitefile.SiteLocation
