@@ -18,6 +18,13 @@ import Analysis from './components/Analysis.vue';
 import ModelSettings from './components/ModelSettings.vue';
 import Recommendations from './components/Recommendations.vue';
 import AdjustmentDetail from './components/AdjustmentDetail.vue';
+import RecoverySettings from './components/RecoverySettings.vue';
+import PermissionSettings from './components/PermissionSettings.vue';
+import type {
+  MaintenanceStatusView,
+  PermissionsView,
+  RecoveryStatusView,
+} from './automation';
 import {
   activeAdjustments,
   type AdjustmentItem,
@@ -35,12 +42,13 @@ import {
   type TaskSummary,
 } from './incidents';
 
-type AgentTab = 'overview' | 'incidents' | 'recommendations' | 'analysis' | 'model' | 'notifications' | 'setup';
+type AgentTab = 'overview' | 'incidents' | 'recommendations' | 'recovery' | 'analysis' | 'model' | 'notifications' | 'setup';
 
 const { t, te } = useI18n();
 const app = useAppStore();
 const panel = ref<AgentPanel>();
 const tab = ref<AgentTab>('overview');
+const recoverySubTab = ref<'recovery' | 'permissions'>('recovery');
 const incidentFilter = ref<IncidentFilter>('all');
 const selectedTaskId = ref('');
 const selectedAdjustmentId = ref('');
@@ -56,6 +64,9 @@ const adjustments = ref<AdjustmentItem[]>([]);
 const adjustmentPolicy = ref<AdjustmentPolicyView | undefined>(undefined);
 const adjustmentCaps = ref<ControlCapability[]>([]);
 const liveControl = ref<LiveControlState | undefined>(undefined);
+const permissions = ref<PermissionsView | undefined>(undefined);
+const maintenance = ref<MaintenanceStatusView | undefined>(undefined);
+const recoveryStatus = ref<RecoveryStatusView | undefined>(undefined);
 
 const busy = ref('');
 const error = ref('');
@@ -110,13 +121,14 @@ async function loadFaultData(stateDir: string, current: number): Promise<void> {
     app.setAgentAttentionCount(0);
     return;
   }
-  const [tRes, eRes, aRes, alRes, mRes, adjRes] = await Promise.all([
+  const [tRes, eRes, aRes, alRes, mRes, adjRes, autoRes] = await Promise.all([
     runCommand(['agent', 'tasks', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'escalations', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'approvals', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'alerts', '--state-dir', stateDir, '--limit', '50']).catch(() => null),
     runCommand(['agent', 'metrics', '--state-dir', stateDir]).catch(() => null),
     runCommand(['agent', 'adjustments', 'list', '--state-dir', stateDir]).catch(() => null),
+    runCommand(['agent', 'automation', 'status', '--state-dir', stateDir]).catch(() => null),
   ]);
   if (current !== generation) return;
   tasks.value = ((tRes?.data as { tasks?: TaskSummary[] } | undefined)?.tasks) ?? [];
@@ -134,6 +146,14 @@ async function loadFaultData(stateDir: string, current: number): Promise<void> {
   adjustmentPolicy.value = adjData?.policy;
   adjustmentCaps.value = adjData?.capabilities ?? [];
   liveControl.value = adjData?.live_control;
+  const autoData = autoRes?.data as {
+    permissions?: PermissionsView;
+    maintenance?: MaintenanceStatusView;
+    recovery?: RecoveryStatusView;
+  } | undefined;
+  permissions.value = autoData?.permissions;
+  maintenance.value = autoData?.maintenance;
+  recoveryStatus.value = autoData?.recovery;
   app.setAgentAttentionCount(uniqueAttentionCount(escalations.value));
 }
 
@@ -225,6 +245,10 @@ function openMonitorForSite(siteKey: string): void {
         {{ t('agent.tab.recommendations') }}
         <span v-if="activeAdjList.length > 0" class="agent-tab__badge mono">{{ activeAdjList.length }}</span>
       </button>
+      <button type="button" role="tab" :aria-selected="tab === 'recovery'" @click="tab = 'recovery'">
+        {{ t('agent.tab.recovery') }}
+        <span v-if="permissions?.emergency_paused || maintenance?.automation_paused" class="agent-tab__badge mono">!</span>
+      </button>
       <button type="button" role="tab" :aria-selected="tab === 'analysis'" @click="tab = 'analysis'">
         {{ t('agent.tab.analysis') }}
       </button>
@@ -293,6 +317,40 @@ function openMonitorForSite(siteKey: string): void {
         @refresh="inspect(true)"
         @select="(id) => { selectedAdjustmentId = id; }"
         @open-pane="openPane"
+      />
+    </template>
+
+    <template v-else-if="tab === 'recovery'">
+      <div class="incident-filters">
+        <button
+          type="button"
+          :aria-pressed="recoverySubTab === 'recovery'"
+          @click="recoverySubTab = 'recovery'"
+        >
+          {{ t('agent.rec.subRecovery') }}
+        </button>
+        <button
+          type="button"
+          :aria-pressed="recoverySubTab === 'permissions'"
+          @click="recoverySubTab = 'permissions'"
+        >
+          {{ t('agent.rec.subPermissions') }}
+        </button>
+      </div>
+      <RecoverySettings
+        v-if="recoverySubTab === 'recovery'"
+        :state-dir="panel?.StateDir || ''"
+        :maintenance="maintenance"
+        :recovery="recoveryStatus"
+        @refresh="inspect(true)"
+      />
+      <PermissionSettings
+        v-else
+        :state-dir="panel?.StateDir || ''"
+        :permissions="permissions"
+        :active-adjustments="activeAdjList"
+        @refresh="inspect(true)"
+        @open-adjustment="(id) => { selectedAdjustmentId = id; tab = 'recommendations'; }"
       />
     </template>
 

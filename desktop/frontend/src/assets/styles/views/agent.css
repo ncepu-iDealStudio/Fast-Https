@@ -163,6 +163,20 @@
 .adj-table tr:last-child td { border-bottom: none; }
 .adj-table tr.is-regressed { background: var(--warn-soft); }
 
+/* ---- 9F 维护模式、恢复清单与按能力授权 ---- */
+.perm-page, .rec-page, .rec-check-box { display: flex; flex-direction: column; gap: 12px; }
+.perm-emergency-on { border-color: var(--warn) !important; }
+.perm-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.perm-preset-card {
+  display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 12px 14px;
+  border-radius: var(--radius-md); border: 1px solid var(--line); background: var(--bg);
+  color: var(--text); font: inherit; cursor: pointer;
+}
+.perm-preset-card:hover { border-color: var(--line-strong); }
+.perm-preset-card.is-active { background: var(--accent-soft); border-color: var(--accent); }
+.perm-toggles { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.perm-bounds { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 4px; }
+
 @media (max-width: 900px) {
-  .fault-kpis, .probe-split, .detail-grid, .adj-cap-grid, .adj-kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fault-kpis, .probe-split, .detail-grid, .adj-cap-grid, .adj-kv, .perm-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
