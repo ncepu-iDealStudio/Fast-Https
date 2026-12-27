@@ -2,7 +2,9 @@
 /**
  * 统一风格下拉选择器：基于 Reka UI headless Select 原语（键盘导航、定位、无障碍由它负责），
  * 外观沿用 .account-menu 的毛玻璃浮层与设计令牌，替代突兀的系统原生 select 弹框。
+ * 内部自动把空字符串值映射为哨兵常量，兼容 Reka UI SelectItem 不允许空值字符串的限制。
  */
+import { computed } from 'vue';
 import {
   SelectContent,
   SelectItem,
@@ -21,28 +23,51 @@ export interface SelectOption {
   label: string;
 }
 
-withDefaults(defineProps<{
+const EMPTY_VALUE = '__fh_select_empty__';
+
+const props = withDefaults(defineProps<{
   modelValue: string;
   options: readonly SelectOption[];
   ariaLabel?: string;
+  title?: string;
   disabled?: boolean;
   mono?: boolean;
+  fullWidth?: boolean;
+  triggerClass?: string;
 }>(), {
   ariaLabel: '',
+  title: '',
   disabled: false,
   mono: false,
+  fullWidth: false,
+  triggerClass: '',
 });
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+
+const internalValue = computed(() => (props.modelValue === '' ? EMPTY_VALUE : props.modelValue));
+const mappedOptions = computed(() =>
+  props.options.map((opt) => ({
+    rawValue: opt.value,
+    itemValue: opt.value === '' ? EMPTY_VALUE : opt.value,
+    label: opt.label,
+  })),
+);
+
+function onChange(v: unknown): void {
+  const s = String(v ?? '');
+  emit('update:modelValue', s === EMPTY_VALUE ? '' : s);
+}
 </script>
 
 <template>
-  <SelectRoot
-    :model-value="modelValue"
-    :disabled="disabled"
-    @update:model-value="(v) => emit('update:modelValue', String(v))"
-  >
-    <SelectTrigger class="fh-select__trigger" :class="{ mono }" :aria-label="ariaLabel">
+  <SelectRoot :model-value="internalValue" :disabled="disabled" @update:model-value="onChange">
+    <SelectTrigger
+      class="fh-select__trigger"
+      :class="[{ mono, 'fh-select__trigger--full': fullWidth }, triggerClass]"
+      :aria-label="ariaLabel || title || undefined"
+      :title="title || undefined"
+    >
       <SelectValue />
       <ChevronDown :size="13" class="fh-select__arrow" aria-hidden="true" />
     </SelectTrigger>
@@ -50,9 +75,9 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
       <SelectContent class="fh-select__content" position="popper" :side-offset="5" align="start">
         <SelectViewport class="fh-select__viewport">
           <SelectItem
-            v-for="opt in options"
-            :key="opt.value"
-            :value="opt.value"
+            v-for="opt in mappedOptions"
+            :key="opt.itemValue"
+            :value="opt.itemValue"
             class="fh-select__item"
             :class="{ mono }"
           >

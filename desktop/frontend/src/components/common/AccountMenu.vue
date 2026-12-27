@@ -13,6 +13,7 @@ import { LANGS } from '../../i18n/config';
 import { hideWindow, getAutoStart, setAutoStart } from '../../services/api/app';
 import { messageOf } from '../../services/api/base';
 import HelpDialog from './HelpDialog.vue';
+import FhSelect from '../ui/FhSelect.vue';
 import type { Lang } from '../../types/i18n';
 
 const { t } = useI18n();
@@ -102,6 +103,7 @@ function onDocClick(e: MouseEvent): void {
   // 防御：target 为空视为菜单内，不关闭。
   const target = e.target as Node | null;
   if (!target) return;
+  if (target instanceof Element && target.closest('.fh-select__content')) return;
   const el = root.value;
   if (el && !el.contains(target)) close();
 }
@@ -148,12 +150,13 @@ onBeforeUnmount(() => {
       <div class="menu-row">
         <span class="menu-row__label">{{ t('common.language') }}</span>
         <div class="menu-select">
-          <select
-            :value="app.lang" aria-label="Language"
-            @change="pickLang(($event.target as HTMLSelectElement).value as Lang)"
-          >
-            <option v-for="l in langItems" :key="l.code" :value="l.code">{{ l.label }}</option>
-          </select>
+          <FhSelect
+            :model-value="app.lang"
+            :options="langItems.map((l) => ({ value: l.code, label: l.label }))"
+            aria-label="Language"
+            full-width
+            @update:model-value="(v) => pickLang(v as Lang)"
+          />
         </div>
       </div>
 

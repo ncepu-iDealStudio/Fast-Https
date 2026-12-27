@@ -2,6 +2,7 @@
 /** 单个配置字段：按 fieldSpec.type 选控件，值由父级 values 驱动。 */
 import { computed, ref, watch } from 'vue';
 import { Plus, Minus, X, FolderOpen, CircleAlert } from '@lucide/vue';
+import FhSelect from '../../../components/ui/FhSelect.vue';
 import { useI18n } from '../../../composables/useI18n';
 import type { ConfigField as Field } from '../../../types/config';
 
@@ -132,12 +133,14 @@ function delRow(i: number): void {
         <span>{{ t('settings.formOn') }}</span>
       </label>
       <!-- 下拉 -->
-      <select v-else-if="field.type === 'select'" :value="value"
-              @change="emit('change', ($event.target as HTMLSelectElement).value)">
-        <option v-for="o in (field.options ?? [])" :key="o" :value="o">
-          {{ o === '' ? t('settings.formUnset') : o }}
-        </option>
-      </select>
+      <FhSelect
+        v-else-if="field.type === 'select'"
+        :model-value="value"
+        :options="(field.options ?? []).map((o) => ({ value: o, label: o === '' ? t('settings.formUnset') : o }))"
+        :aria-label="field.label"
+        full-width
+        @update:model-value="(v) => emit('change', v)"
+      />
       <!-- 路径列表 -->
       <div v-else-if="field.type === 'pathlist'" class="path-list">
         <div v-for="(row, i) in rows" :key="i" class="path-row">

@@ -19,6 +19,7 @@
     background-color var(--dur-1) var(--ease),
     box-shadow var(--dur-1) var(--ease);
 }
+.fh-select__trigger--full { width: 100%; }
 .fh-select__trigger:hover:not(:disabled) {
   border-color: var(--line-strong);
   background: var(--surface);
@@ -44,7 +45,7 @@
 }
 
 .fh-select__content {
-  z-index: 80;
+  z-index: 95;
   min-width: max(var(--reka-select-trigger-width), 112px);
   max-height: 280px;
   overflow: hidden;
@@ -60,6 +61,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: 270px;
+  overflow-y: auto;
 }
 .fh-select__item {
   display: flex;

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 /** 日志页工具栏：四类切换 / 重置 / 筛选框 / 高级筛选。 */
+import { computed } from 'vue';
 import { RotateCcw, ChevronDown, Search } from '@lucide/vue';
+import FhSelect from '../../../components/ui/FhSelect.vue';
 import { useI18n } from '../../../composables/useI18n';
 
 interface Filters {
@@ -56,10 +58,31 @@ function pickTime(key: 'since' | 'until', e: Event): void {
 }
 
 // 下拉都是固定枚举，选完即应用，不用再点搜索。
-function pick(key: keyof Filters, e: Event): void {
-  set(key, (e.target as HTMLSelectElement).value);
+function pickValue(key: keyof Filters, value: string): void {
+  set(key, value);
   emit('apply');
 }
+
+const levelOptions = computed(() => [
+  { value: '', label: t('logs.levelAll') },
+  ...LEVELS.map((l) => ({ value: l, label: levelLabel(l) })),
+]);
+const statusOptions = computed(() => [
+  { value: '', label: t('logs.statusAll') },
+  ...STATUSES.map((s) => ({ value: s, label: statusLabel(s) })),
+]);
+const methodOptions = computed(() => [
+  { value: '', label: t('logs.methodAll') },
+  ...METHODS.map((m) => ({ value: m, label: m })),
+]);
+const reasonOptions = computed(() => [
+  { value: '', label: t('logs.reasonAll') },
+  ...SAFE_REASONS.map((r) => ({ value: r, label: reasonLabel(r) })),
+]);
+const rejectReasonOptions = computed(() => [
+  { value: '', label: t('logs.rejectReasonAll') },
+  ...REJECT_REASONS.map((r) => ({ value: r, label: reasonLabel(r) })),
+]);
 
 // 原因代码转中文；字典缺项时回退原代码，避免出现空选项。
 function reasonLabel(code: string): string {
@@ -98,20 +121,26 @@ function statusLabel(code: string): string {
   </div>
 
   <div class="filter-bar">
-    <select :value="filters.level" :title="t('logs.level')" @change="pick('level', $event)">
-      <option value="">{{ t('logs.levelAll') }}</option>
-      <option v-for="l in LEVELS" :key="l" :value="l">{{ levelLabel(l) }}</option>
-    </select>
-    <select :value="filters.status" :title="t('logs.status')" @change="pick('status', $event)">
-      <option value="">{{ t('logs.statusAll') }}</option>
-      <option v-for="s in STATUSES" :key="s" :value="s">{{ statusLabel(s) }}</option>
-    </select>
+    <FhSelect
+      :model-value="filters.level"
+      :options="levelOptions"
+      :title="t('logs.level')"
+      @update:model-value="(v) => pickValue('level', v)"
+    />
+    <FhSelect
+      :model-value="filters.status"
+      :options="statusOptions"
+      :title="t('logs.status')"
+      @update:model-value="(v) => pickValue('status', v)"
+    />
     <input :value="filters.host" type="text" :placeholder="t('logs.hostPh')"
            @input="set('host', ($event.target as HTMLInputElement).value)" @keyup.enter="emit('apply')" />
-    <select :value="filters.method" :title="t('logs.method')" @change="pick('method', $event)">
-      <option value="">{{ t('logs.methodAll') }}</option>
-      <option v-for="m in METHODS" :key="m" :value="m">{{ m }}</option>
-    </select>
+    <FhSelect
+      :model-value="filters.method"
+      :options="methodOptions"
+      :title="t('logs.method')"
+      @update:model-value="(v) => pickValue('method', v)"
+    />
     <input :value="filters.pathPrefix" type="text" :placeholder="t('logs.pathPh')"
            @input="set('pathPrefix', ($event.target as HTMLInputElement).value)" @keyup.enter="emit('apply')" />
     <span class="filter-actions">
@@ -130,14 +159,18 @@ function statusLabel(code: string): string {
   </button>
 
   <div v-if="advanced" class="filter-bar">
-    <select :value="filters.reason" :title="t('logs.reason')" @change="pick('reason', $event)">
-      <option value="">{{ t('logs.reasonAll') }}</option>
-      <option v-for="r in SAFE_REASONS" :key="r" :value="r">{{ reasonLabel(r) }}</option>
-    </select>
-    <select :value="filters.rejectReason" :title="t('logs.rejectReason')" @change="pick('rejectReason', $event)">
-      <option value="">{{ t('logs.rejectReasonAll') }}</option>
-      <option v-for="r in REJECT_REASONS" :key="r" :value="r">{{ reasonLabel(r) }}</option>
-    </select>
+    <FhSelect
+      :model-value="filters.reason"
+      :options="reasonOptions"
+      :title="t('logs.reason')"
+      @update:model-value="(v) => pickValue('reason', v)"
+    />
+    <FhSelect
+      :model-value="filters.rejectReason"
+      :options="rejectReasonOptions"
+      :title="t('logs.rejectReason')"
+      @update:model-value="(v) => pickValue('rejectReason', v)"
+    />
     <input class="date-input" type="datetime-local" :value="toLocalInput(filters.since)"
            :title="t('logs.since')" :aria-label="t('logs.since')"
            @change="pickTime('since', $event)" />

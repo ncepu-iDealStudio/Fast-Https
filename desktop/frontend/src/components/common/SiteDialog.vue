@@ -4,6 +4,7 @@ import { Trash2 } from '@lucide/vue';
 import { useI18n } from '../../composables/useI18n';
 import FhDialog from '../ui/FhDialog.vue';
 import FhButton from '../ui/FhButton.vue';
+import FhSelect from '../ui/FhSelect.vue';
 import { addSite, readSiteDetail, saveSiteDetail } from '../../services/api/site';
 import { listCacheZones } from '../../services/api/cache';
 import { pickAbsPath } from '../../services/api/app';
@@ -357,10 +358,16 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
       <div class="fset__row">
         <label class="fset__label"><span>{{ t('dialog.site.type') }}</span></label>
         <div class="fset__ctrl">
-          <select v-model="form.type" class="mid">
-            <option value="local">{{ t('dialog.site.typeLocal') }}</option>
-            <option value="proxy">{{ t('dialog.site.typeProxy') }}</option>
-          </select>
+          <FhSelect
+            :model-value="form.type"
+            :options="[
+              { value: 'local', label: t('dialog.site.typeLocal') },
+              { value: 'proxy', label: t('dialog.site.typeProxy') },
+            ]"
+            :aria-label="t('dialog.site.type')"
+            trigger-class="mid"
+            @update:model-value="(v) => { form.type = v === 'proxy' ? 'proxy' : 'local'; }"
+          />
         </div>
       </div>
 
@@ -384,10 +391,17 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
         </label>
         <div class="fset__ctrl">
           <div class="joined">
-            <select v-model="form.proxyScheme" class="scheme">
-              <option value="http://">http://</option>
-              <option value="https://">https://</option>
-            </select>
+            <FhSelect
+              :model-value="form.proxyScheme"
+              :options="[
+                { value: 'http://', label: 'http://' },
+                { value: 'https://', label: 'https://' },
+              ]"
+              :aria-label="t('dialog.site.proto')"
+              mono
+              trigger-class="scheme"
+              @update:model-value="(v) => { form.proxyScheme = v; }"
+            />
             <input v-model="form.proxy" type="text" placeholder="127.0.0.1:8080" />
           </div>
         </div>
@@ -496,12 +510,18 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
         <div class="adv__block">
           <div class="adv__title">{{ t('dialog.site.symlink') }}</div>
           <label class="stack-field">
-            <select v-model="form.symlinkPolicy">
-              <option value="">{{ t('dialog.site.symlinkDefault') }}</option>
-              <option value="check-at-load">check-at-load</option>
-              <option value="reject">reject</option>
-              <option value="allow">allow</option>
-            </select>
+            <FhSelect
+              :model-value="form.symlinkPolicy"
+              :options="[
+                { value: '', label: t('dialog.site.symlinkDefault') },
+                { value: 'check-at-load', label: 'check-at-load' },
+                { value: 'reject', label: 'reject' },
+                { value: 'allow', label: 'allow' },
+              ]"
+              :aria-label="t('dialog.site.symlink')"
+              full-width
+              @update:model-value="(v) => { form.symlinkPolicy = v; }"
+            />
           </label>
           <small class="field-note">{{ t('dialog.site.symlinkHint') }}</small>
         </div>
@@ -560,12 +580,16 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
           <div class="adv__title">{{ t('dialog.site.cache') }}</div>
           <label class="stack-field">
             <span>{{ t('dialog.site.cacheZone') }}</span>
-            <select v-model="form.cacheZone">
-              <option value="">{{ t('dialog.site.cacheOff') }}</option>
-              <option v-for="z in zones" :key="z.name" :value="z.name">
-                {{ z.name }} · {{ z.path }}
-              </option>
-            </select>
+            <FhSelect
+              :model-value="form.cacheZone"
+              :options="[
+                { value: '', label: t('dialog.site.cacheOff') },
+                ...zones.map((z) => ({ value: z.name, label: `${z.name} · ${z.path}` })),
+              ]"
+              :aria-label="t('dialog.site.cacheZone')"
+              full-width
+              @update:model-value="(v) => { form.cacheZone = v; }"
+            />
           </label>
           <small class="field-note">{{ t('dialog.site.cacheZoneHint') }}</small>
           <small v-if="zones.length === 0" class="field-note">{{ t('dialog.site.cacheNone') }}</small>
@@ -576,10 +600,15 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
           <div v-if="!extraLocations.length" class="field-note">{{ t('dialog.site.pathEmpty') }}</div>
           <div v-for="(loc, i) in extraLocations" :key="i" class="path-rule">
             <input v-model="loc.url" type="text" :placeholder="t('dialog.site.pathUrlPh')" />
-            <select v-model="loc.type">
-              <option value="proxy">{{ t('dialog.site.pathTypeProxy') }}</option>
-              <option value="local">{{ t('dialog.site.pathTypeLocal') }}</option>
-            </select>
+            <FhSelect
+              :model-value="loc.type"
+              :options="[
+                { value: 'proxy', label: t('dialog.site.pathTypeProxy') },
+                { value: 'local', label: t('dialog.site.pathTypeLocal') },
+              ]"
+              :aria-label="t('dialog.site.type')"
+              @update:model-value="(v) => { loc.type = v === 'local' ? 'local' : 'proxy'; }"
+            />
             <div v-if="loc.type === 'local'" class="joined">
               <input v-model="loc.root" type="text" :placeholder="t('dialog.site.pathRootPh')" />
               <FhButton size="small" @click="browseLocationRoot(loc)">{{ t('dialog.site.browse') }}</FhButton>

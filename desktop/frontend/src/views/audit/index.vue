@@ -3,6 +3,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from '../../composables/useI18n';
 import { usePolling } from '../../composables/usePolling';
+import FhSelect from '../../components/ui/FhSelect.vue';
 import { agentControl } from '../../services/api/agent';
 import { runCommand } from '../../services/api/command';
 import OpsTable from '../operations/components/OpsTable.vue';
@@ -32,8 +33,12 @@ const { t } = useI18n();
 function statusLabel(s: string): string {
   return t(STATUS_LABEL[s] ?? s);
 }
-function onStatus(e: Event): void {
-  status.value = (e.target as HTMLSelectElement).value;
+const statusOptions = computed(() => [
+  { value: '', label: t('ops.filterAll') },
+  ...STATUSES.map((s) => ({ value: s, label: statusLabel(s) })),
+]);
+function onStatusValue(val: string): void {
+  status.value = val;
   void load();
 }
 
@@ -98,10 +103,13 @@ usePolling(() => {
       @toggle="toggleDetail" @more="loadMore" @diff="toggleDiff"
     >
       <template #toolbar>
-        <select class="ops-filter" :value="status" :title="t('common.status')" @change="onStatus">
-          <option value="">{{ t('ops.filterAll') }}</option>
-          <option v-for="s in STATUSES" :key="s" :value="s">{{ statusLabel(s) }}</option>
-        </select>
+        <FhSelect
+          :model-value="status"
+          :options="statusOptions"
+          :title="t('common.status')"
+          trigger-class="ops-filter"
+          @update:model-value="onStatusValue"
+        />
       </template>
       <template #detail="{ op }">
         <OpsDetail audit v-if="openId === op.operation_id" :op="op" />
