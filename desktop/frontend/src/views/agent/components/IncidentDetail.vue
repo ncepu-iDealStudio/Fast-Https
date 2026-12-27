@@ -27,6 +27,7 @@ const emit = defineEmits<{
   back: [];
   changed: [];
   'open-pane': [pane: 'logs' | 'monitor' | 'audit'];
+  analyze: [incidentId: string];
 }>();
 
 const { t } = useI18n();
@@ -134,6 +135,7 @@ async function addNote(): Promise<void> {
       <b class="grow mono">{{ taskId }}</b>
       <FhButton size="small" @click="emit('open-pane', 'logs')"><ScrollText :size="13" /> {{ t('nav.logs') }}</FhButton>
       <FhButton size="small" @click="emit('open-pane', 'monitor')">{{ t('monitor.center') }}</FhButton>
+      <FhButton size="small" @click="emit('analyze', detail?.incident_id || taskId)">{{ t('agent.tab.analysis') }}</FhButton>
       <FhButton size="small" @click="emit('open-pane', 'audit')"><ClipboardList :size="13" /> {{ t('nav.audit') }}</FhButton>
     </div>
 

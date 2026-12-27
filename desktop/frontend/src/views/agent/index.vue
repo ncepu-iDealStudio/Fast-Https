@@ -14,6 +14,8 @@ import Overview, { type UpstreamMetricsSummary } from './components/Overview.vue
 import IncidentList from './components/IncidentList.vue';
 import IncidentDetail from './components/IncidentDetail.vue';
 import NotificationSettings from './components/NotificationSettings.vue';
+import Analysis from './components/Analysis.vue';
+import ModelSettings from './components/ModelSettings.vue';
 import {
   groupIncidents,
   uniqueAttentionCount,
@@ -24,7 +26,7 @@ import {
   type TaskSummary,
 } from './incidents';
 
-type AgentTab = 'overview' | 'incidents' | 'notifications' | 'setup';
+type AgentTab = 'overview' | 'incidents' | 'analysis' | 'model' | 'notifications' | 'setup';
 
 const { t, te } = useI18n();
 const app = useAppStore();
@@ -32,6 +34,8 @@ const panel = ref<AgentPanel>();
 const tab = ref<AgentTab>('overview');
 const incidentFilter = ref<IncidentFilter>('all');
 const selectedTaskId = ref('');
+const analysisSite = ref('');
+const analysisIncident = ref('');
 
 const tasks = ref<TaskSummary[]>([]);
 const escalations = ref<Escalation[]>([]);
@@ -160,6 +164,16 @@ function inspectTask(taskId: string): void {
 function openPane(pane: PaneKey): void {
   app.activate(pane);
 }
+
+function openAnalysis(ctx: { site?: string; incidentId?: string }): void {
+  analysisSite.value = ctx.site ?? '';
+  analysisIncident.value = ctx.incidentId ?? '';
+  tab.value = 'analysis';
+}
+
+function openMonitorForSite(siteKey: string): void {
+  app.openMonitorForSite(siteKey);
+}
 </script>
 
 <template>
@@ -179,6 +193,12 @@ function openPane(pane: PaneKey): void {
       <button type="button" role="tab" :aria-selected="tab === 'incidents'" @click="tab = 'incidents'">
         {{ t('agent.tab.incidents') }}
         <span v-if="attentionCount > 0" class="agent-tab__badge mono">{{ attentionCount }}</span>
+      </button>
+      <button type="button" role="tab" :aria-selected="tab === 'analysis'" @click="tab = 'analysis'">
+        {{ t('agent.tab.analysis') }}
+      </button>
+      <button type="button" role="tab" :aria-selected="tab === 'model'" @click="tab = 'model'">
+        {{ t('agent.tab.model') }}
       </button>
       <button type="button" role="tab" :aria-selected="tab === 'notifications'" @click="tab = 'notifications'">
         {{ t('agent.tab.notifications') }}
@@ -210,6 +230,7 @@ function openPane(pane: PaneKey): void {
         @back="selectedTaskId = ''"
         @changed="inspect(true)"
         @open-pane="openPane"
+        @analyze="(inc) => openAnalysis({ incidentId: inc })"
       />
       <IncidentList
         v-else
@@ -220,6 +241,16 @@ function openPane(pane: PaneKey): void {
         @select="(id) => { selectedTaskId = id; }"
       />
     </template>
+
+    <Analysis
+      v-else-if="tab === 'analysis'"
+      :state-dir="panel?.StateDir || ''"
+      :initial-site="analysisSite"
+      :initial-incident-id="analysisIncident"
+      @open-monitor-site="openMonitorForSite"
+    />
+
+    <ModelSettings v-else-if="tab === 'model'" />
 
     <NotificationSettings
       v-else-if="tab === 'notifications'"
