@@ -108,6 +108,14 @@ fast-https agent approvals --json
 - 不加 `--use-model` 时纯本地运行并落盘至 `agent_report` 表；重复提交同一查询参数自动复用已有 `report_id`，避免重复调用模型；
 - 报告只读供排查，绝不生成已批准的执行计划；模型结论与规则事实分歧时显式提示且不覆盖规则。可通过 `fast-https agent reports list` 与 `fast-https agent reports get <report-id>` 回查历史报告。
 
+### 优化建议、受控人工调节与撤销（9E）
+
+Agent 针对持续资源压力与业务质量同时恶化的场景提供分层建议与受控调节（CLI `fast-https agent adjustments ...` 与桌面端「智能运维 → 优化建议」），遵循以下边界：
+
+- **先验证能力边界**：仅已通过运行中实例本机鉴权控制通道（`127.0.0.1:9089/control/rate-limit`，沿用 `renew.token` 环回 Bearer 鉴权）验证读取、预览、写入、复查与撤销（恢复磁盘配置继承）的**全局 per-IP 限流**（`global_rate_limit`，单位明确标注 `req/s per IP + burst`）开放人工批准；连接数上限（`max_connections`）、内存持续增长（`memory_growth`）与磁盘空间不足（`disk_low`）均保持只读建议模式，绝不自动删除文件。
+- **负向守卫与作用域隔离**：健康高流量、短时突发、单纯上游故障不生成限流建议；缺少可信基线（完成响应 `< 20` 或无有效 QPS）不编造建议数值；默认处于只读模式（`allow_manual_adjustment=false`）。单站点检出的异常强制标记 `scope_mismatch=true` 并禁止直批，如需全局临时限流必须通过 `create-global` 单独生成列出全体受影响站点的待批计划后再确认。
+- **前后对照、人工撤销与重启核对**：批准前先持久化操作编号并校验实例 PID/启动时间/配置代次/原值，写入后回读核验；观察期内按同实例前后同口径窗口对比总体及逐站点延迟、完成量、5xx 与拒绝量，出现 CPU 下降但其他站点拒绝激增时显式点名受损站点并提示撤销；撤销前校验当前值与所有者，若管理员已在外部改写则保留管理员新值并转人工复核；Agent 启动或 `reconcile` 时核对未终态记录，跨 Server 重启绝不重放旧计划。
+
 ### 无事件时查看运行指标
 
 启动 Server、Monitor 和 Agent，确保 Agent 的 `monitor_dir` 与 Monitor 的输出目录一致。执行 `fast-https agent metrics` 查看简报，或执行 `fast-https agent metrics --json` 查看完整指标。默认采样周期为 5 秒，至少需要两轮连续成功采样才能显示速率。
