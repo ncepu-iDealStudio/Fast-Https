@@ -251,6 +251,16 @@ SQLite 在请求前登记，同一状态库和托管范围内每个事故最多�
 
 `agent audit` 按记录 ID 从新到旧返回审计。可按 `--task-id`、`--event-id`、`--kind`、`--resource` 和 `--action` 组合过滤。时间区间按 RFC3339 传入，包含 `--since`，不包含 `--until`。默认取 100 条，`--limit` 允许 1 到 500。将上一页末条记录的 ID 传入 `--before-id` 即可翻页。
 
+为故障任务补充排查说明时，可执行 `fast-https agent note <task-id> --text "<备注>" --yes`（最多 500 字，写入 `agent_audit` 中 `kind=note`，保留全部原始诊断证据，读取时自动脱敏）。执行 `fast-https agent alerts --json` 可只读查看 `agent_alert` 队列的投递与回执状态（`pending`/`sending`/`sent`/`retry`/`failed`/`unknown`/`superseded`/`expired`）。
+
+### 后端主动健康检查与单次手测
+
+反向代理 `location` 支持可选的 `health_check` 配置（默认关闭）：指定无副作用相对路径（`path`）、期望状态码（`expect_status`，默认 `[200]`）、间隔（`interval_seconds`，默认 5 秒）、超时（`timeout_ms`，默认 1000 毫秒）与连续确认阈值（`unhealthy_threshold` 默认 3，`healthy_threshold` 默认 2）。
+
+后台探测随服务监听与重载对齐，不跟随重定向、禁用环境代理、不转发访客凭据、不保存响应正文，沿用该代理组的 Host 与 `proxy_ssl` 校验策略，并发上限为 8 且同一目标不重叠。主动探测摘要独立输出在 `/runtime` 的 `upstream.active_probes` 与 `agent metrics` 中，绝不污染业务流量、缓存或被动健康计数，也不直接修改选路或摘除名单。
+
+单次只读手测可执行 `fast-https upstream probe <address> --path /health --expect 200 --timeout-ms 1000 --json`（桌面「智能运维」概览页亦提供入口），仅返回本次耗时、HTTP 状态码与失败阶段（`ok`/`dial`/`tls`/`http`/`status`/`timeout`），不保存配置、不修改定时计数、不触发告警。
+
 ```powershell
 fast-https agent audit --kind verification --action drain --limit 20 --json
 fast-https agent audit --resource 127.0.0.1:8080 --since 2026-12-01T00:00:00Z --json

@@ -716,11 +716,14 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `monitor status` | 只读 Monitor 的 `status.json`。文件不存在时 `status` 为 `not_installed`（退出码 0）；采集时间早于 30 秒为 `stale`。不连接 Monitor 进程，也不负责启停 |
 | `monitor events` | 只读 `events.jsonl`。`--since`、`--limit`（默认 100，上限 1000）、`--severity`（`info`、`warning`、`error`、`critical`）。坏行跳过并计数，事件文本只作为数据返回。有 `snapshot` 时 JSON 带回白名单摘要 |
 | `upstream drain <address>` / `upstream undrain <address>` | 把地址放进或移出摘除名单，必须 `--yes`。不改 `proxy_pass`。某个 location 因此没有剩余地址时退出码 6，名单不变 |
+| `upstream probe <address>` | 对单个上游节点执行一次只读健康探测（`--path`、`--expect`、`--timeout-ms`），返回耗时、状态码与失败阶段；不改配置、不污染被动健康计数 |
 | `agent status` | 只读 Agent 状态库。没有库或没有心跳时 `status` 为 `unknown`，心跳超过 30 秒为 `offline`，30 秒内为 `online`（退出码 0）。不启动 Agent，不创建任务 |
 | `agent metrics` | 只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率、5xx 比例与多站点实时表现；支持 `--site <site_key>` 严格筛选单站点。达到三个采样周期时显示 `stale`，独立检查进程与系统读数的时效 |
 | `agent metrics history` | 按 RFC3339 时间范围 `--since` 与 `--until` 查询历史摘要、有效样本数、实例分段和缺口；支持 `--granularity raw\|1m\|1h` 与 `--site <site_key>`。`--limit` 默认 100，范围 1–1000。详见 [Agent 历史指标](feature/22-ai-agent.md#查询历史指标) |
 | `agent tasks` / `agent task get` / `agent approvals` | 只读任务、一条任务的诊断与计划、以及待审批、执行中和待复核计划。审批原因会脱敏 |
 | `agent audit` | 查询审计，按 `--event-id`、`--task-id`、`--resource`、`--action`、`--kind` 或时间范围筛选。默认 100 条，可用 `--before-id` 翻页 |
+| `agent alerts` | 只读查询告警投递队列及每条记录的回执状态（`pending`/`sent`/`failed`/`unknown` 等） |
+| `agent note <task-id> --text ... --yes` | 为指定任务追加一条人工排查备注（最多 500 字，写入审计日志并保留原始证据） |
 | `agent escalations` | 列出需要人工介入的任务、故障证据、风险和待批步骤 |
 | `agent resolve <task-id> --outcome resolved --yes` | 记录人工结案，误报可用 `false-positive`。有活动审批的任务不能直接结案 |
 | `agent approve <plan-id> --yes` | 只执行计划中唯一的 `upstream drain` 或 `upstream undrain`。审批过期或步骤哈希不一致时退出码 10，名单不变。会摘掉最后一个地址时退出码 6，名单和 `proxy_pass` 都不变 |
@@ -758,7 +761,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文
 
 ### 10.2 机器可读输出与退出码
 
-根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
+根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent alerts`、`agent note`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`upstream probe`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
 
 `--json` 下标准输出只有一个 JSON 文档，控制台日志改到标准错误。采用封套的命令输出如下格式：
 
