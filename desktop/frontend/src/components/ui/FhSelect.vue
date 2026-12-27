@@ -43,7 +43,10 @@ const props = withDefaults(defineProps<{
   triggerClass: '',
 });
 
-const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+const emit = defineEmits<{
+  'update:modelValue': [value: string];
+  'update:open': [open: boolean];
+}>();
 
 const internalValue = computed(() => (props.modelValue === '' ? EMPTY_VALUE : props.modelValue));
 const mappedOptions = computed(() =>
@@ -53,6 +56,9 @@ const mappedOptions = computed(() =>
     label: opt.label,
   })),
 );
+const selectedLabel = computed(
+  () => props.options.find((opt) => opt.value === props.modelValue)?.label ?? '',
+);
 
 function onChange(v: unknown): void {
   const s = String(v ?? '');
@@ -61,14 +67,19 @@ function onChange(v: unknown): void {
 </script>
 
 <template>
-  <SelectRoot :model-value="internalValue" :disabled="disabled" @update:model-value="onChange">
+  <SelectRoot
+    :model-value="internalValue"
+    :disabled="disabled"
+    @update:model-value="onChange"
+    @update:open="(v: boolean) => emit('update:open', v)"
+  >
     <SelectTrigger
       class="fh-select__trigger"
       :class="[{ mono, 'fh-select__trigger--full': fullWidth }, triggerClass]"
       :aria-label="ariaLabel || title || undefined"
       :title="title || undefined"
     >
-      <SelectValue />
+      <SelectValue>{{ selectedLabel }}</SelectValue>
       <ChevronDown :size="13" class="fh-select__arrow" aria-hidden="true" />
     </SelectTrigger>
     <SelectPortal>
