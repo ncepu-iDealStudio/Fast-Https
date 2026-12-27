@@ -1,11 +1,60 @@
 package cmd
 
 import (
+	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"fast-https/management/agentview"
 )
+
+// 监控中心以最旧样本的原始 RFC3339Nano 时间作为下一页的闭区间上界。
+func TestHistoryDesktopPageBoundary(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second).Add(123 * time.Nanosecond)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 0; i < 1001; i++ {
+		if _, err := tx.Exec("INSERT INTO points VALUES(?,?)", base.Add(time.Duration(i)*time.Second).UnixNano(), `{"interval_ms":1000,"instance":"1:1","runtime_ok":true,"qps":0}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	read := func(end time.Time) agentview.MetricHistory {
+		t.Helper()
+		out, _, code := runCLI(t, "agent", "metrics", "history", "--state-dir", dir, "--json", "--since", base.Format(time.RFC3339Nano), "--until", end.Format(time.RFC3339Nano), "--limit", "1000")
+		var env struct{ Data agentview.MetricHistory }
+		if code != 0 || json.Unmarshal([]byte(out), &env) != nil {
+			t.Fatalf("history exit %d", code)
+		}
+		return env.Data
+	}
+	p := read(base.Add(1000 * time.Second))
+	if !p.HasMore || len(p.Samples) != 1000 || !p.Samples[0].At.Equal(base.Add(time.Second)) {
+		t.Fatal("unexpected latest page")
+	}
+	older := read(p.Samples[0].At)
+	if older.HasMore || len(older.Samples) != 2 || !older.Samples[0].At.Equal(base) || !older.Samples[1].At.Equal(p.Samples[0].At) {
+		t.Fatal("lost inclusive boundary")
+	}
+}
 
 func TestAgentMetricsHistoryQuery(t *testing.T) {
 	dir := t.TempDir()

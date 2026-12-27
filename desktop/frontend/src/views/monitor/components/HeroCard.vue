@@ -13,6 +13,8 @@ const props = defineProps<{
   uptime: string;
   ports: string;
   monitorHealthy: boolean;
+  agentLabel: string;
+  agentOnline: boolean;
   busy: boolean;
 }>();
 const emit = defineEmits<{ toggle: []; reload: []; diagnose: [] }>();
@@ -24,7 +26,7 @@ const facts = computed(() => [
   { k: 'PROCESS ID', v: props.pid != null && props.pid > 0 ? String(props.pid) : DASH, dim: !(props.pid && props.pid > 0) },
   { k: 'UPTIME', v: props.uptime || DASH, dim: !props.uptime },
   { k: 'LISTENING', v: props.ports || DASH, dim: !props.ports },
-  { k: 'INSTANCE', v: t('nav.account'), dim: false },
+  { k: 'AGENT', v: props.agentLabel, ok: props.agentOnline, dim: !props.agentOnline },
   { k: 'MONITOR', v: props.monitorHealthy ? `\u25cf ${t('monitor.healthy')}` : DASH, ok: props.monitorHealthy, dim: !props.monitorHealthy },
 ]);
 
@@ -76,7 +78,7 @@ const subtitle = computed(() =>
     <div class="hero__facts">
       <div v-for="(f, i) in facts" :key="f.k" class="hf" :style="{ '--i': i }">
         <div class="hf__k">{{ f.k }}</div>
-        <div class="hf__v" :class="{ 'is-dim': f.dim, 'is-ok': f.ok }">{{ f.v }}</div>
+        <div class="hf__v" :title="f.v" :class="{ 'is-dim': f.dim, 'is-ok': f.ok }">{{ f.v }}</div>
       </div>
     </div>
   </section>

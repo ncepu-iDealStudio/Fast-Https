@@ -1,4 +1,4 @@
-/* 监控中心：极光 hero（雷达） + 运行概览四卡（面积趋势） + 组件健康四卡 + 明细/事件双栏。 */
+/* 监控中心：极光 hero（雷达） + 运行概览 + 原始历史趋势 + 组件健康 + 明细/事件双栏。 */
 
 /* 页面根：补齐 .main__body 的内边距与高度约束（本页不走 main__body） */
 .monitor-page {
@@ -205,7 +205,7 @@
 .mcard {
   --tone: #4F5BD5;
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-lg);
-  padding: 14px 16px 0; position: relative; overflow: hidden;
+  padding: 12px 14px; position: relative; overflow: hidden;
   display: flex; flex-direction: column;
   box-shadow: var(--shadow-1);
   transition: transform .2s var(--ease), box-shadow .2s var(--ease), border-color .2s var(--ease);
@@ -238,22 +238,52 @@
 }
 .mcard__sub.is-ok { color: var(--ok); background: var(--ok-soft); }
 .mcard__sub.is-warn { color: var(--warn); background: var(--warn-soft); }
-.mcard__dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: 0 0 5px; }
-.mcard__spark {
-  display: block; width: calc(100% + 32px); height: 36px;
-  margin: 6px -16px 0;
-  color: var(--tone);
+.mcard__val--compact { font-size: clamp(14px, 1.4vw, 20px); line-height: 28px; overflow-wrap: anywhere; }
+.mcard__sub { margin-top: 7px; align-self: flex-start; }
+.metric-totals, .trends__tools, .trends__foot, .trends__readout {
+  display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;
+  color: var(--muted); font-size: 12px;
 }
-.mcard__line {
-  fill: none; stroke: currentColor; stroke-width: 1.6;
-  stroke-linejoin: round; stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
+.metric-totals { padding: 0 2px; }
+.metric-totals b { margin-left: 4px; color: var(--text); font-family: var(--font-mono); }
+.trends {
+  border-radius: var(--radius-lg); border: 1px solid var(--line);
+  box-shadow: var(--shadow-1); background: var(--bg); padding: 16px 18px;
+  display: grid; gap: 14px; flex-shrink: 0;
 }
-.mcard__base {
-  stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 4;
-  vector-effect: non-scaling-stroke;
+.trends__tools { gap: 8px; }
+.trends__tools select, .trends__tools input, .trends__ranges {
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  padding: 6px 9px; border-radius: var(--radius-md); font: inherit;
 }
-.spark-blue, .spark-green, .spark-orange, .spark-purple { color: var(--tone); }
+.trends__ranges { display: flex; gap: 2px; padding: 2px; margin-left: auto; }
+.trends__ranges button {
+  font: inherit; padding: 5px 10px; background: transparent; color: var(--muted);
+  border-radius: var(--radius-sm); border: none; cursor: pointer;
+}
+.trends__ranges button:hover { color: var(--accent); }
+.trends__ranges button[aria-pressed=true] {
+  background: var(--bg); box-shadow: var(--shadow-1); color: var(--accent); font-weight: 600;
+}
+.trends__empty { margin: 10px 0; color: var(--muted); font-size: 13px; text-align: center; }
+.trends__empty[role=alert] { color: var(--warn); }
+.trends__readout b { font: 600 20px var(--font-mono); color: var(--text); }
+.trends__readout span { margin-left: auto; }
+.trends__chart { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; font-size: 11px; color: var(--muted); }
+.trends__axis, .trends__ticks { display: flex; justify-content: space-between; }
+.trends__axis { flex-direction: column; text-align: right; line-height: 18px; }
+.trends__ticks { grid-column: 2; position: relative; height: 16px; }
+.trends__ticks span { position: absolute; transform: translateX(-50%); }
+.trends__ticks span:first-child { left: 0; transform: none; }
+.trends__ticks span:nth-child(2) { left: 25%; }
+.trends__ticks span:nth-child(3) { left: 50%; }
+.trends__ticks span:nth-child(4) { left: 75%; }
+.trends__ticks span:last-child { right: 0; transform: none; }
+.trends__plot { position: relative; height: 158px; cursor: crosshair; }
+.trends__plot svg { display: block; width: 100%; height: 100%; }
+.trends__plot i { position: absolute; width: 9px; height: 9px; border-radius: 50%;
+  transform: translate(-50%, -50%); border: 2px solid var(--bg); background: var(--accent); pointer-events: none; }
+.trends__foot { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; font-size: 11px; }
 
 /* ---------------------------------------------------------------- 组件健康 */
 .comp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
@@ -416,12 +446,15 @@
 
 /* ---------------------------------------------------------------- 窄窗 */
 @media (max-width: 1100px) {
-  .metric-grid, .comp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .comp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .monitor-bottom { grid-template-columns: 1fr; }
   .hero__facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .radar { flex-basis: 104px; width: 104px; height: 104px; }
   .radar__ring--2 { inset: 17px; }
   .radar__ring--3 { inset: 34px; }
+}
+@media (max-width: 920px) {
+  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .hbtn { transition: none; }

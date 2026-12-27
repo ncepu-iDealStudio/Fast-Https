@@ -103,6 +103,8 @@ Win11 的圆角与阴影保留（`DisableFramelessWindowDecorations` 保持默�
 | 历史时间线 / 当前版本 / 差异 / 回滚 | `operation list` / `config versions`（只读当前 active）/ `config diff` / `config rollback`（`--version` 或 `--operation`） |
 | 运行概况 / 状态栏 / 启停重载 | `service status` / `start` / `stop` / `service reload` / `status` |
 | 运行快照卡片 | `runtime status` / `runtime stats` |
+| 监控中心窗口指标和主机资源 | `agent metrics --json`，通过智能运维核实当前实例和状态目录 |
+| 历史趋势 | `agent metrics history --since ... --until ... --limit 1000 --json`，跨页保留原始时间精度 |
 | 健康检查弹窗 | `diagnose` |
 | Monitor 卡片 | `monitor status` / `monitor events` |
 | 证书列表 / 检查 / ACME 设置 | `cert list` / `cert check` / `acme show` |

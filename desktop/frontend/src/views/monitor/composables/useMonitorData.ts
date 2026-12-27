@@ -1,16 +1,8 @@
-import { ref } from 'vue';
+import { agentControl, type AgentPanel } from '../../../services/api/agent';
+import type { Metrics } from '../metrics';
+import { computed, onUnmounted, ref } from 'vue';
 import { runCommand } from '../../../services/api/command';
 import { useOverviewStore } from '../../../stores/overview';
-
-/** 趋势线保留的采样点数。每 2 秒一次 → 约 1 分钟的历史。 */
-const HISTORY_LEN = 30;
-
-export interface RuntimeHistory {
-  connActive: number[];
-  connAccepted: number[];
-  reqTotal: number[];
-  errors: number[];
-}
 
 export interface RuntimeData {
   state?: string;
@@ -20,11 +12,10 @@ export interface RuntimeData {
   requests?: Record<string, number>;
   responses?: Record<string, number>;
   upstream?: Record<string, number>;
-  /** 真实采样历史：每次 load 追加一个点，不编造 */
-  history?: RuntimeHistory;
 }
 
 export interface MonitorStatus {
+  pid?: number;
   status?: string;
   healthy?: boolean;
   version?: string;
@@ -49,85 +40,61 @@ export interface MonitorEvent {
   };
 }
 
-/**
- * 监控中心数据：一次拉齐 overview + runtime status/stats + monitor status/events。
- * 服务未启动时 runtime / monitor 命令失败属正常，静默留空不报错。
- * 趋势线数据来自本会话内累积的真实采样，不做插值或模拟。
- */
+// 分开读取业务快照、采集状态和 Agent。任何一个来源断开时，其余来源仍可显示。
 export function useMonitorData() {
   const ov = useOverviewStore();
-  const rt = ref<RuntimeData | null>(null);
+  const snapshot = ref<RuntimeData | null>(null);
+  const rt = computed(() => snapshot.value?.pid && snapshot.value.pid === ov.data?.pid ? snapshot.value : null);
   const monitor = ref<MonitorStatus | null>(null);
   const events = ref<MonitorEvent[]>([]);
-  const loading = ref(false);
+  const panel = ref<AgentPanel>();
+  const metrics = ref<Metrics>();
+  const historyDir = computed(() => {
+    const p = panel.value;
+    if (!p || ['paths', 'config', 'version', 'missing'].includes(p.Problem)) return '';
+    return p.StateDir;
+  });
+  let generation = 0;
+  let loading = false;
+  onUnmounted(() => { ++generation; });
 
-  const hist: RuntimeHistory = { connActive: [], connAccepted: [], reqTotal: [], errors: [] };
-
-  function pushSample(conns: Record<string, number>, reqs: Record<string, number>, resp: Record<string, number>): void {
-    const push = (arr: number[], v: number): void => {
-      arr.push(v);
-      if (arr.length > HISTORY_LEN) arr.shift();
-    };
-    push(hist.connActive, conns.active ?? 0);
-    push(hist.connAccepted, conns.accepted_total ?? 0);
-    push(hist.reqTotal, reqs.total ?? 0);
-    push(hist.errors, (resp['4xx'] ?? 0) + (resp['5xx'] ?? 0) + (conns.rejected_total ?? 0));
-  }
-
-  function clearHistory(): void {
-    hist.connActive.length = 0;
-    hist.connAccepted.length = 0;
-    hist.reqTotal.length = 0;
-    hist.errors.length = 0;
-  }
-
-  async function load(): Promise<void> {
-    // 轮询可能在上一次还没跑完时触发：直接跳过，避免请求堆积。
-    if (loading.value) return;
-    loading.value = true;
-
+  async function load(force = false) {
+    if (loading && !force) return;
+    const current = ++generation;
+    loading = true;
     try {
-      await ov.refresh(true);
-    } catch { /* 服务未启动不算错误 */ }
-
-    try {
-      const [r, s] = await Promise.all([
-        runCommand(['runtime', 'status']),
-        runCommand(['runtime', 'stats']),
+      const [status, stats, st, ev, p] = await Promise.all([
+        runCommand(['runtime', 'status']).catch(() => null),
+        runCommand(['runtime', 'stats']).catch(() => null),
+        runCommand(['monitor', 'status']).catch(() => null),
+        runCommand(['monitor', 'events', '--limit', '8']).catch(() => null),
+        agentControl('inspect').catch(() => undefined),
+        ov.refresh(true).catch(() => null),
       ]);
-      const sd = (s.data ?? {}) as { responses?: Record<string, number>; upstream?: Record<string, number> };
-      const base = (r.data ?? {}) as RuntimeData;
-      const conns = base.connections ?? {};
-      const reqs = base.requests ?? {};
-      const resp = sd.responses ?? {};
-      pushSample(conns, reqs, resp);
-      rt.value = {
-        ...base,
-        responses: resp,
-        upstream: sd.upstream ?? {},
-        history: {
-          connActive: [...hist.connActive],
-          connAccepted: [...hist.connAccepted],
-          reqTotal: [...hist.reqTotal],
-          errors: [...hist.errors],
-        },
-      };
-    } catch {
-      rt.value = null;
-      // 服务停掉后清空历史，避免恢复时把停机期间的断点连成线
-      clearHistory();
+      if (current !== generation) return;
+      const base = status?.data as RuntimeData | undefined;
+      const detail = stats?.data as RuntimeData | undefined;
+      snapshot.value = base?.pid ? {
+        ...base, responses: detail?.responses, upstream: detail?.upstream,
+        requests: detail?.requests ?? base.requests,
+      } : null;
+      const m = st?.data as MonitorStatus | undefined;
+      monitor.value = m ? {
+        ...m, healthy: !!m.healthy && m.status !== 'stale' &&
+          (p?.Monitor === 'managed' ? !!p.LastCollect && m.pid === p.MonitorPID : p?.Monitor === 'external'),
+      } : null;
+      events.value = (ev?.data as { events?: MonitorEvent[] } | undefined)?.events ?? [];
+      if (p?.AgentPID !== panel.value?.AgentPID || p?.ServerPID !== panel.value?.ServerPID ||
+          p?.MonitorPID !== panel.value?.MonitorPID || p?.StateDir !== panel.value?.StateDir) metrics.value = undefined;
+      panel.value = p;
+      const result = historyDir.value
+        ? await runCommand(['agent', 'metrics', '--state-dir', historyDir.value]).catch(() => null)
+        : null;
+      if (generation === current) metrics.value = result?.data as Metrics | undefined;
+    } finally {
+      if (generation === current) loading = false;
     }
-
-    const [st, ev] = await Promise.all([
-      runCommand(['monitor', 'status']).catch(() => null),
-      runCommand(['monitor', 'events', '--limit', '8']).catch(() => null),
-    ]);
-    monitor.value = st ? ((st.data ?? null) as MonitorStatus | null) : null;
-    if (monitor.value?.status === 'stale') monitor.value.healthy = false;
-    events.value = ev ? (((ev.data ?? {}) as { events?: MonitorEvent[] }).events ?? []) : [];
-
-    loading.value = false;
   }
 
-  return { ov, rt, monitor, events, loading, load };
+  return { ov, rt, monitor, events, panel, metrics, historyDir, load };
 }

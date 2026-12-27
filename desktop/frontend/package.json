@@ -9,6 +9,7 @@
     "build:dev": "vite build --minify false --mode development",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "i18n:check": "node scripts/i18n-check.mjs",
+    "test:metrics": "node --experimental-strip-types --test scripts/monitor-metrics.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
