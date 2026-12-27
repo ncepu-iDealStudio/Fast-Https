@@ -96,6 +96,22 @@ type Snapshot struct {
 	ResponsesUnknown uint64             `json:"responses_unknown_total"`
 	RequestDuration  *DurationHistogram `json:"request_duration,omitempty"`
 	Upstream         *UpstreamInfo      `json:"upstream,omitempty"`
+	Safe             *SafeInfo          `json:"safe,omitempty"`
+}
+
+// SafeInfo 是 /runtime 里的安全控制面只读摘要。
+type SafeInfo struct {
+	GlobalRate        int    `json:"global_rate"`
+	GlobalBurst       int    `json:"global_burst"`
+	ActiveIPBuckets   int    `json:"active_ip_buckets"`
+	OverlayActive     bool   `json:"overlay_active"`
+	ConfigRate        int    `json:"config_rate"`
+	ConfigBurst       int    `json:"config_burst"`
+	Owner             string `json:"owner,omitempty"`
+	TotalChecked      int64  `json:"total_checked"`
+	RateLimitRejected int64  `json:"rate_limit_rejected"`
+	BlacklistRejected int64  `json:"blacklist_rejected"`
+	LocationRejected  int64  `json:"location_rejected"`
 }
 
 // ServerInfo 是快照里的 server 对象。

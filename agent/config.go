@@ -17,7 +17,8 @@ type Config struct {
 	AlertCredentialsFile string `json:"alert_credentials_file"`
 	alerts               *alertSink
 	ManagerScope         string `json:"manager_scope"`
-	AutoRestartHang      bool   `json:"auto_restart_hang"`
+	AutoRestartHang       bool   `json:"auto_restart_hang"`
+	AllowManualAdjustment bool   `json:"allow_manual_adjustment"`
 	HealthPort           int    `json:"health_port"`
 	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
 	MonitorDir           string `json:"monitor_dir"`
@@ -121,10 +122,14 @@ func applyEnv(cfg *Config) {
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_DISABLED"))); v == "1" || v == "true" {
 		cfg.ModelDisabled = true
 	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_ALLOW_MANUAL_ADJUSTMENT"))); v == "1" || v == "true" {
+		cfg.AllowManualAdjustment = true
+	}
 }
 
 func mergeConfig(cfg *Config, file Config) {
 	cfg.AutoRestartHang = file.AutoRestartHang
+	cfg.AllowManualAdjustment = file.AllowManualAdjustment
 	cfg.HealthPort = file.HealthPort
 	cfg.ModelAnalysis = file.ModelAnalysis
 	if file.ModelDisabled {

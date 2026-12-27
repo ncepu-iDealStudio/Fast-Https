@@ -64,6 +64,9 @@ func RegisterServices(stopRenewEndpoint func()) {
 	metrics.RegisterSection("waf", func() (any, bool) {
 		return appfirewall.Snapshot()
 	})
+	metrics.RegisterSection("safe", func() (any, bool) {
+		return safe.RuntimeControlSnapshot(), true
+	})
 }
 
 // rejectWAF 把防火墙的"放行"语义翻译成 Reject 钩子的"拒绝"语义。

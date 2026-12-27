@@ -73,6 +73,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer observations.Close()
+	// 9E.6: 启动时先核对未终态资源调节（跨重启不重放，跨 reload 核验覆盖）。
+	observations.reconcileAdjustmentsFromRuntime(ctx, cfg)
 	// 诊断可能等待外部命令或模型。最新指标独立刷新，不受事件积压影响。
 	done := make(chan struct{})
 	go func() { defer close(done); observations.watchObservations(ctx, cfg) }()

@@ -76,6 +76,7 @@ func startRenewEndpoint(addr string) error {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/renew", serveRenew)
+	mux.HandleFunc("/control/rate-limit", serveControlRateLimit)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
