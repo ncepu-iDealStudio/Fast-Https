@@ -6,6 +6,8 @@ import { useI18n } from '../../../composables/useI18n';
 import { usePolling } from '../../../composables/usePolling';
 import { runCommand } from '../../../services/api/command';
 import {
+  ALL_METRICS,
+  SITE_METRICS,
   correlateEvents,
   granularityForRange,
   hasGap,
@@ -21,23 +23,17 @@ import {
 const props = defineProps<{
   directory: string;
   instance?: number;
+  site?: string;
   timelineEvents?: TimelineEvent[];
 }>();
-const emit = defineEmits<{ 'open-pane': [pane: string] }>();
+const emit = defineEmits<{
+  'open-pane': [pane: string];
+  'clear-site': [];
+}>();
 
 const { t, lang } = useI18n();
 const metric = ref<Metric>('qps');
-const choices: Metric[] = [
-  'qps',
-  'p95_le_ms',
-  'http_5xx_ratio',
-  'in_bytes_per_second',
-  'out_bytes_per_second',
-  'cpu_busy_ratio',
-  'memory_used_ratio',
-  'cpu_cores',
-  'memory_bytes',
-];
+const choices = computed<readonly Metric[]>(() => (props.site ? SITE_METRICS : ALL_METRICS));
 const minutes = ref(15);
 const now = Date.now();
 const localInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -64,7 +60,10 @@ function clear() {
   error.value = '';
 }
 onUnmounted(clear);
-watch([() => props.directory, () => props.instance, minutes], () => {
+watch(() => props.site, (site) => {
+  if (site && !SITE_METRICS.includes(metric.value)) metric.value = 'qps';
+});
+watch([() => props.directory, () => props.instance, () => props.site, minutes], () => {
   clear();
   if (props.directory) void refresh();
 });
@@ -94,13 +93,15 @@ async function refresh() {
   error.value = '';
   try {
     const data = await readHistory(async until => {
-      const result = await runCommand([
+      const args = [
         'agent', 'metrics', 'history', '--state-dir', dir,
         '--granularity', gran,
         '--since', new Date(start).toISOString(),
         '--until', until,
         '--limit', '1000',
-      ]);
+      ];
+      if (props.site) args.push('--site', props.site);
+      const result = await runCommand(args);
       return result.data as HistoryPage;
     }, new Date(end).toISOString(), () => current !== revision);
     if (current !== revision) return;
@@ -180,6 +181,13 @@ const ticks = computed(() => [0, .25, .5, .75, 1].map(part => {
     <span class="sec-head__note">{{ t(`metrics.granularity.${activeGranularity}`) }} · {{ zone }}</span>
   </div>
   <section class="trends">
+    <div v-if="site" class="trends__site-bar">
+      <span class="trends__site-chip mono">{{ t('metrics.sites.filtering', { site }) }}</span>
+      <span class="trends__site-hint">{{ t('metrics.sites.resourceHostOnly') }}</span>
+      <button type="button" class="trends__event-link" @click="emit('clear-site')">
+        {{ t('metrics.sites.showAll') }}
+      </button>
+    </div>
     <div class="trends__tools">
       <select v-model="metric" :aria-label="t('metrics.trends')">
         <option v-for="key in choices" :key="key" :value="key">{{ t(`metrics.plot.${key}`) }}</option>

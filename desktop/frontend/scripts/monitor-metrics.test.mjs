@@ -1,6 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readHistory, seriesFor, windowValues, visibleDisks, hasGap, granularityForRange, correlateEvents } from '../src/views/monitor/metrics.ts';
+import {
+  readHistory,
+  seriesFor,
+  windowValues,
+  visibleDisks,
+  hasGap,
+  granularityForRange,
+  correlateEvents,
+  sortSites,
+  isLowSampleSite,
+  formatSiteP95,
+  SITE_METRICS,
+} from '../src/views/monitor/metrics.ts';
 
 const at = n => new Date(1700000000000 + n * 1000).toISOString();
 const point = n => ({ sampled_at: at(n), interval_ms: 1000, instance: 'A', runtime_ok: true, qps: n });
@@ -115,4 +127,24 @@ test('P95 与吞吐曲线受 runtime_ok 与缺口约束', () => {
   ];
   assert.deepEqual(seriesFor(samples, 'p95_le_ms').map(p => [p.value, p.move]), [[10, true], [50, true]]);
   assert.deepEqual(seriesFor(samples, 'in_bytes_per_second').map(p => p.value), [1024, 4096]);
+});
+
+test('多站点排序支持 QPS、P95 溢出优先、5xx 数量/占比，并标记低样本站点', () => {
+  const sites = [
+    { site_key: 'web.example.com:443', server_name: 'web.example.com', port: '443', active_requests: 2, requests_total: 100, qps: 10, completed_responses: 100, responses_5xx: 0, http_5xx_ratio: 0, latency: { samples: 100, p95_le_ms: 10, max_finite_ms: 5000 } },
+    { site_key: 'api.example.com:443', server_name: 'api.example.com', port: '443', active_requests: 4, requests_total: 60, qps: 6, completed_responses: 60, responses_5xx: 6, http_5xx_ratio: 0.1, latency: { samples: 60, p95_le_ms: 50, max_finite_ms: 5000 } },
+    { site_key: 'slow.example.com:443', server_name: 'slow.example.com', port: '443', active_requests: 1, requests_total: 10, qps: 1, completed_responses: 5, responses_5xx: 2, http_5xx_ratio: 0.4, latency: { samples: 5, max_finite_ms: 5000 } },
+  ];
+  assert.deepEqual(sortSites(sites, 'qps').map(s => s.site_key), ['web.example.com:443', 'api.example.com:443', 'slow.example.com:443']);
+  assert.deepEqual(sortSites(sites, 'p95').map(s => s.site_key), ['slow.example.com:443', 'api.example.com:443', 'web.example.com:443']);
+  assert.deepEqual(sortSites(sites, 'errors').map(s => s.site_key), ['api.example.com:443', 'slow.example.com:443', 'web.example.com:443']);
+  assert.deepEqual(sortSites(sites, 'error_ratio').map(s => s.site_key), ['slow.example.com:443', 'api.example.com:443', 'web.example.com:443']);
+
+  assert.equal(isLowSampleSite(sites[2]), true);
+  assert.equal(isLowSampleSite(sites[1]), false);
+  assert.equal(formatSiteP95(sites[2]), '> 5000 ms');
+  assert.equal(formatSiteP95(sites[1]), '≤ 50 ms');
+  // 站点趋势仅包含可归属指标，不包含实例/主机资源指标
+  assert.equal(SITE_METRICS.includes('cpu_busy_ratio'), false);
+  assert.equal(SITE_METRICS.includes('memory_bytes'), false);
 });

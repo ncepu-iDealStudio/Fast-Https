@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /** 日志页编排壳：筛选状态 / 分页 / 自动刷新，界面交给 LogToolbar + LogTable。 */
-import { computed, nextTick, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from '../../composables/useI18n';
 import { usePolling } from '../../composables/usePolling';
+import { useAppStore } from '../../stores/app';
 import { queryLogs } from '../../services/api/log';
 import { messageOf } from '../../services/api/base';
 import type { LogEntry } from '../../types/model';
@@ -10,6 +11,7 @@ import LogToolbar from './components/LogToolbar.vue';
 import LogTable from './components/LogTable.vue';
 
 const { t } = useI18n();
+const app = useAppStore();
 const KINDS = [
   { key: 'access', label: 'logs.access' }, { key: 'error', label: 'logs.error' },
   { key: 'system', label: 'logs.system' }, { key: 'safe', label: 'logs.safe' },
@@ -90,6 +92,17 @@ function pickKind(k: string): void {
   void load();
   void nextTick(() => { const b = document.querySelector('.logtable__body'); if (b) b.scrollTop = 0; });
 }
+function applyPendingHost(): void {
+  const host = app.consumeLogHostFilter();
+  if (!host) return;
+  filters.kind = 'access';
+  filters.host = host;
+  scrolled.value = false;
+  void load();
+}
+onMounted(applyPendingHost);
+watch(() => app.logHostFilter, (val) => { if (val) applyPendingHost(); });
+
 function reset(): void {
   rollingRange = true;
   scrolled.value = false;

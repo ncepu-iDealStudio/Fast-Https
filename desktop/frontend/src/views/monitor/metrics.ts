@@ -3,6 +3,33 @@ export interface Disk {
   role: string;
   used_ratio?: number;
 }
+export interface SiteMetrics {
+  site_key: string;
+  server_name: string;
+  port: string;
+  upstreams?: string[];
+  active_requests: number;
+  requests_total: number;
+  window_seconds?: number;
+  requests_delta?: number;
+  qps?: number;
+  completed_responses?: number;
+  responses_5xx?: number;
+  http_5xx_ratio?: number;
+  rejected_delta?: number;
+  in_bytes_per_second?: number;
+  out_bytes_per_second?: number;
+  cache_hits_delta?: number;
+  cache_lookups_delta?: number;
+  cache_hit_ratio?: number;
+  latency?: { samples: number; p50_le_ms?: number; p95_le_ms?: number; p99_le_ms?: number; max_finite_ms?: number };
+}
+export interface SitesSummary {
+  config_generation: number;
+  truncated?: boolean;
+  sites: SiteMetrics[];
+  unattributed?: SiteMetrics;
+}
 export interface Metrics {
   agent_status?: string;
   monitor_status?: string;
@@ -16,11 +43,14 @@ export interface Metrics {
     window_seconds: number;
     qps?: number;
     completed_responses?: number;
+    responses_5xx?: number;
+    rejected_delta?: number;
     http_5xx_ratio?: number;
     in_bytes_per_second?: number;
     out_bytes_per_second?: number;
     latency?: { samples: number; p95_le_ms?: number; max_finite_ms?: number };
   };
+  sites?: SitesSummary;
 }
 
 interface WindowValues {
@@ -66,6 +96,66 @@ export type Metric =
   | 'memory_used_ratio'
   | 'cpu_cores'
   | 'memory_bytes';
+
+export const SITE_METRICS: readonly Metric[] = [
+  'qps',
+  'p95_le_ms',
+  'http_5xx_ratio',
+  'in_bytes_per_second',
+  'out_bytes_per_second',
+];
+
+export const ALL_METRICS: readonly Metric[] = [
+  ...SITE_METRICS,
+  'cpu_busy_ratio',
+  'memory_used_ratio',
+  'cpu_cores',
+  'memory_bytes',
+];
+
+export type SiteSortKey = 'qps' | 'p95' | 'errors' | 'error_ratio';
+export const LOW_SAMPLE_THRESHOLD = 20;
+
+export function isLowSampleSite(site: SiteMetrics): boolean {
+  const completed = site.completed_responses ?? 0;
+  return completed > 0 && completed < LOW_SAMPLE_THRESHOLD;
+}
+
+export function formatSiteP95(site: SiteMetrics): string | undefined {
+  const lat = site.latency;
+  if (!lat || !(lat.samples > 0)) return undefined;
+  if (lat.p95_le_ms != null) return '≤ ' + lat.p95_le_ms + ' ms';
+  if (lat.max_finite_ms != null) return '> ' + lat.max_finite_ms + ' ms';
+  return undefined;
+}
+
+function siteP95RankValue(site: SiteMetrics): number {
+  const lat = site.latency;
+  if (!lat || !(lat.samples > 0)) return -1;
+  return lat.p95_le_ms != null ? lat.p95_le_ms : Number.POSITIVE_INFINITY;
+}
+
+export function sortSites(sites: readonly SiteMetrics[], sortBy: SiteSortKey): SiteMetrics[] {
+  return [...sites].sort((a, b) => {
+    let diff = 0;
+    if (sortBy === 'qps') {
+      diff = (b.qps ?? -1) - (a.qps ?? -1);
+    } else if (sortBy === 'p95') {
+      diff = siteP95RankValue(b) - siteP95RankValue(a);
+    } else if (sortBy === 'errors') {
+      diff = (b.responses_5xx ?? 0) - (a.responses_5xx ?? 0);
+      if (diff === 0) diff = (b.http_5xx_ratio ?? -1) - (a.http_5xx_ratio ?? -1);
+    } else if (sortBy === 'error_ratio') {
+      diff = (b.http_5xx_ratio ?? -1) - (a.http_5xx_ratio ?? -1);
+      if (diff === 0) diff = (b.responses_5xx ?? 0) - (a.responses_5xx ?? 0);
+    }
+    if (diff !== 0 && Number.isFinite(diff)) return diff;
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+    const reqDiff = (b.requests_total ?? 0) - (a.requests_total ?? 0);
+    if (reqDiff !== 0) return reqDiff;
+    return a.site_key.localeCompare(b.site_key);
+  });
+}
 
 export type Granularity = 'raw' | '1m' | '1h';
 

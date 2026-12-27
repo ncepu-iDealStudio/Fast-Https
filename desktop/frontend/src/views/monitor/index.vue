@@ -13,6 +13,7 @@ import { messageOf } from '../../services/api/base';
 import { usePolling } from '../../composables/usePolling';
 import { useMonitorData } from './composables/useMonitorData';
 import TrendPanel from './components/TrendPanel.vue';
+import SiteMetrics from './components/SiteMetrics.vue';
 import { visibleDisks, windowValues } from './metrics';
 import HeroCard from './components/HeroCard.vue';
 import MetricCards from './components/MetricCards.vue';
@@ -189,6 +190,23 @@ function go(pane: string): void {
   app.activate(pane as PaneKey);
 }
 
+const activeSites = computed(() => {
+  const p = panel.value;
+  const m = metrics.value;
+  const active = p?.Agent === 'managed' && p.Heartbeat === 'online';
+  if (!active || !p?.Verified || m?.monitor_status !== 'fresh' || m.collection !== 'ok') return undefined;
+  if (!ov.data?.pid || ov.data.pid !== m.server?.pid) return undefined;
+  return m.sites;
+});
+
+function selectSite(siteKey: string): void {
+  app.selectedMonitorSite = siteKey;
+}
+
+function openSiteLogs(host: string): void {
+  app.openLogsForHost(host);
+}
+
 // 监控中心常驻页面：每 5 秒刷新一次运行快照、健康状态与事件。
 usePolling(() => { void load(); }, 5000, computed(() => true));
 </script>
@@ -219,7 +237,25 @@ usePolling(() => { void load(); }, 5000, computed(() => true));
       <span>5xx <b>{{ short(resp['5xx_total']) }}</b></span>
       <span>{{ t('metrics.rejected') }} <b>{{ short(conns.rejected_total) }}</b></span>
     </div>
-    <TrendPanel :directory="historyDir" :instance="ov.data?.pid" :timeline-events="timelineEvents" @open-pane="go" />
+    <TrendPanel
+      :directory="historyDir"
+      :instance="ov.data?.pid"
+      :site="app.selectedMonitorSite"
+      :timeline-events="timelineEvents"
+      @open-pane="go"
+      @clear-site="selectSite('')"
+    />
+
+    <div class="sec-head">
+      <h2>{{ t('metrics.sites.section') }}</h2>
+      <span class="sec-head__note">{{ t('metrics.sites.sectionNote') }}</span>
+    </div>
+    <SiteMetrics
+      :summary="activeSites"
+      :selected-site="app.selectedMonitorSite"
+      @select-site="selectSite"
+      @open-logs="openSiteLogs"
+    />
 
     <div class="sec-head">
       <h2>{{ t('monitor.sectionHealth') }}</h2>

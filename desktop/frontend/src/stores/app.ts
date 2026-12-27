@@ -37,6 +37,8 @@ export const useAppStore = defineStore('app', () => {
   const mode = ref<ThemeMode>(initialMode());
   const lang = ref<Lang>(readStoredLang());
   const pane = ref<PaneKey>(initialPane());
+  const selectedMonitorSite = ref('');
+  const logHostFilter = ref('');
   /** 渚ф爮鎶樺彔锛氭姌鍙犲悗鍙暀鍥炬爣銆傝蹇嗗埌涓嬫鍚姩銆?*/
   // 首次启动（从未保存过）默认折叠：小屏幕上一进来就腾出内容宽度。
   // 用户手动展开后会写入 '0'，之后保持他的选择。
@@ -87,16 +89,30 @@ export const useAppStore = defineStore('app', () => {
     pane.value = next;
     localStorage.setItem(PANE_KEY, next);
   }
+  function openLogsForHost(host: string): void {
+    logHostFilter.value = host;
+    activate('logs');
+  }
+  function consumeLogHostFilter(): string {
+    const host = logHostFilter.value;
+    logHostFilter.value = '';
+    return host;
+  }
+  function openMonitorForSite(siteKey: string): void {
+    selectedMonitorSite.value = siteKey;
+    activate('monitor');
+  }
 
   applyMode();
   document.documentElement.lang = lang.value === 'en-US' ? 'en' : lang.value;
   service.SetLanguage?.(lang.value)?.catch(() => {});
 
   return {
-    mode, lang, pane, railCollapsed,
+    mode, lang, pane, railCollapsed, selectedMonitorSite, logHostFilter,
     isDark: computed(() =>
       mode.value === 'system' ? systemDark.value : mode.value === 'dark',
     ),
     setMode, changeLang, activate, toggleRail,
+    openLogsForHost, consumeLogHostFilter, openMonitorForSite,
   };
 });
