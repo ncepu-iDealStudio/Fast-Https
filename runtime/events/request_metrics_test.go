@@ -246,8 +246,9 @@ func TestClientAbortMidRequest(t *testing.T) {
 	go func() {
 		ev := core.NewEvent(&listener.Listener{}, server)
 		ev.EventWrite = EventWrite
-		done <- parseRequest(ev, filters.NewFilter())
+		code := parseRequest(ev, filters.NewFilter())
 		metrics.ConnClosed()
+		done <- code
 	}()
 	if _, err := client.Write([]byte("GET / HTTP/1.1\r\nHost: ")); err != nil {
 		t.Fatal(err)
