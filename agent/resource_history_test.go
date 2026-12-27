@@ -152,3 +152,75 @@ func TestHistoryRollupsMergeHistogramAndRecomputeRates(t *testing.T) {
 		t.Fatalf("rollups_1h count = %d err=%v, want 1", n1h, err)
 	}
 }
+
+func TestHistorySitePersistenceAndRollups(t *testing.T) {
+	dir := t.TempDir()
+	db, err := openHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	base := time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Minute)
+	var b historyBudget
+	w1, req1, comp1, err1, lat1 := 10.0, uint64(60), uint64(60), uint64(6), uint64(60)
+	p50, mf := 50.0, 500.0
+	w2, req2, comp2, err2, lat2 := 10.0, uint64(40), uint64(40), uint64(0), uint64(40)
+	p10 := 10.0
+	r1 := historyRecord{
+		at:    base.Add(5 * time.Second).UnixNano(),
+		point: historyPoint{Interval: 5000, Instance: "7@2026-01-01T00:00:00Z", RuntimeOK: true},
+		sites: []siteHistoryRecord{{
+			siteKey: "api.example.com:443",
+			point: historyPoint{
+				Interval: 5000, Instance: "7@2026-01-01T00:00:00Z", RuntimeOK: true,
+				WindowSeconds: &w1, RequestsDelta: &req1, Completed: &comp1, Responses5xx: &err1,
+				P95MS: &p50, MaxFiniteMS: &mf, LatencySamples: &lat1,
+				LatencyBounds: []float64{10, 50, 500},
+				LatencyCounts: []uint64{10, 58, 60, 60},
+			},
+		}},
+	}
+	r2 := historyRecord{
+		at:    base.Add(15 * time.Second).UnixNano(),
+		point: historyPoint{Interval: 5000, Instance: "7@2026-01-01T00:00:00Z", RuntimeOK: true},
+		sites: []siteHistoryRecord{{
+			siteKey: "api.example.com:443",
+			point: historyPoint{
+				Interval: 5000, Instance: "7@2026-01-01T00:00:00Z", RuntimeOK: true,
+				WindowSeconds: &w2, RequestsDelta: &req2, Completed: &comp2, Responses5xx: &err2,
+				P95MS: &p10, MaxFiniteMS: &mf, LatencySamples: &lat2,
+				LatencyBounds: []float64{10, 50, 500},
+				LatencyCounts: []uint64{39, 40, 40, 40},
+			},
+		}},
+	}
+	now := base.Add(time.Minute)
+	if err := b.write(db, r1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.write(db, r2, now); err != nil {
+		t.Fatal(err)
+	}
+
+	var nRaw int
+	if err := db.QueryRow("SELECT count(*) FROM site_points WHERE site_key='api.example.com:443'").Scan(&nRaw); err != nil || nRaw != 2 {
+		t.Fatalf("site_points count = %d err=%v, want 2", nRaw, err)
+	}
+	var raw1m string
+	if err := db.QueryRow("SELECT sample FROM site_rollups_1m WHERE site_key='api.example.com:443'").Scan(&raw1m); err != nil {
+		t.Fatalf("read site_rollups_1m: %v", err)
+	}
+	var got historyPoint
+	if err := json.Unmarshal([]byte(raw1m), &got); err != nil {
+		t.Fatal(err)
+	}
+	// 合计 100 请求 / 20 秒 = 5 QPS；6 / 100 = 6% 5xx；<=10ms 共 49 条，<=50ms 共 98 条 -> P95 = 50ms
+	if got.QPS == nil || *got.QPS != 5 || got.ErrorRatio == nil || *got.ErrorRatio != 0.06 || got.P95MS == nil || *got.P95MS != 50 {
+		t.Fatalf("site 1m rollup unexpected: %+v", got)
+	}
+	var n1h int
+	if err := db.QueryRow("SELECT count(*) FROM site_rollups_1h WHERE site_key='api.example.com:443'").Scan(&n1h); err != nil || n1h != 1 {
+		t.Fatalf("site_rollups_1h count = %d err=%v, want 1", n1h, err)
+	}
+}

@@ -69,3 +69,39 @@ func TestAgentMetricsFreshStaleAndInvalid(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestAgentMetricsSiteFilterStrict(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE agent_observation(id INTEGER PRIMARY KEY,sample TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sample := fmt.Sprintf(`{"schema_version":"1","sampled_at":%q,"interval_ms":5000,"collection":"ok","server":{"pid":7,"started_at":"start","state":"running"},"requests":{"total":200},"rates":{"qps":20,"window_seconds":10,"completed_responses":200,"responses_5xx":6,"http_5xx_ratio":0.03},"sites":{"config_generation":2,"sites":[{"site_key":"web.example.com:443","server_name":"web.example.com","port":"443","requests_total":100,"qps":10},{"site_key":"api.example.com:443","server_name":"api.example.com","port":"443","requests_total":60,"qps":6,"completed_responses":60,"responses_5xx":6,"http_5xx_ratio":0.1}]}}`, now)
+	if _, err := db.Exec("INSERT INTO agent_observation VALUES(1,?)", sample); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, code := runCLI(t, "agent", "metrics", "--state-dir", dir, "--site", "api.example.com:443", "--json")
+	if code != 0 {
+		t.Fatalf("code=%d %s", code, out)
+	}
+	data := decodeOneDocument(t, out)["data"].(map[string]any)
+	sites := data["sites"].(map[string]any)["sites"].([]any)
+	if len(sites) != 1 || sites[0].(map[string]any)["site_key"] != "api.example.com:443" {
+		t.Fatalf("expected only api site, got %+v", sites)
+	}
+
+	outMiss, _, codeMiss := runCLI(t, "agent", "metrics", "--state-dir", dir, "--site", "missing.example.com:443", "--json")
+	if codeMiss != 0 {
+		t.Fatalf("code=%d %s", codeMiss, outMiss)
+	}
+	missSites := decodeOneDocument(t, outMiss)["data"].(map[string]any)["sites"].(map[string]any)["sites"].([]any)
+	if len(missSites) != 0 {
+		t.Fatalf("missing site must return empty list, got %+v", missSites)
+	}
+}

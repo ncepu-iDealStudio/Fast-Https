@@ -79,7 +79,7 @@ func TestHistoryFullAndLock(t *testing.T) {
 	var budget historyBudget
 	now := time.Now()
 	for i := range 200 {
-		record := historyRecord{now.UnixNano() - int64(i+1), historyPoint{Interval: 1000, Instance: "1:1234"}}
+		record := historyRecord{at: now.UnixNano() - int64(i+1), point: historyPoint{Interval: 1000, Instance: "1:1234"}}
 		if err = budget.write(db, record, now); err != nil {
 			break
 		}

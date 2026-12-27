@@ -91,10 +91,12 @@ func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 	if key == "" {
 		return 0, false
 	}
+	ev.CacheLookup = true
 	entry, ok := cache.GCacheContainer.ReadCache(key)
 	if !ok {
 		return 0, false
 	}
+	ev.CacheHit = true
 	ev.RR.Res = cachedResponse(entry)
 	return entry.Status, true
 }

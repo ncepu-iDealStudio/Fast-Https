@@ -60,6 +60,7 @@ type Snapshot struct {
 	Upstream      *UpstreamInfo   `json:"upstream"`
 	Duration      *Histogram      `json:"request_duration"`
 	Traffic       *Traffic        `json:"traffic,omitempty"`
+	Sites         *SitesSnapshot  `json:"sites,omitempty"`
 	Responses2xx  uint64          `json:"responses_2xx_total"`
 	Responses3xx  uint64          `json:"responses_3xx_total"`
 	Responses4xx  uint64          `json:"responses_4xx_total"`

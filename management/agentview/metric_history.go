@@ -44,6 +44,7 @@ type HistorySample struct {
 
 type MetricHistory struct {
 	Granularity    string          `json:"granularity"`
+	Site           string          `json:"site,omitempty"`
 	Samples        []HistorySample `json:"samples"`
 	RuntimeSamples int             `json:"runtime_samples"`
 	ProcessSamples int             `json:"process_samples"`
@@ -59,6 +60,7 @@ type MetricHistoryQuery struct {
 	Until       time.Time
 	Limit       int
 	Granularity string // "raw" (默认), "1m", "1h"
+	Site        string // 可选：按站点键筛选，不存在时返回空集合，不回退到全实例
 }
 
 func ReadMetricHistory(dir string, since, until time.Time, limit int) (MetricHistory, error) {
@@ -75,20 +77,30 @@ func ReadMetricHistoryQuery(dir string, q MetricHistoryQuery) (MetricHistory, er
 	if gran == "" {
 		gran = "raw"
 	}
+	site := strings.TrimSpace(q.Site)
 	var table, timeCol string
 	var maxAge time.Duration
 	switch gran {
 	case "raw":
 		table, timeCol, maxAge = "points", "at_ns", 7*24*time.Hour
+		if site != "" {
+			table = "site_points"
+		}
 	case "1m":
 		table, timeCol, maxAge = "rollups_1m", "bucket_ns", 7*24*time.Hour
+		if site != "" {
+			table = "site_rollups_1m"
+		}
 	case "1h":
 		table, timeCol, maxAge = "rollups_1h", "bucket_ns", 30*24*time.Hour
+		if site != "" {
+			table = "site_rollups_1h"
+		}
 	default:
-		return MetricHistory{Granularity: gran, Samples: []HistorySample{}}, ErrFilter
+		return MetricHistory{Granularity: gran, Site: site, Samples: []HistorySample{}}, ErrFilter
 	}
 
-	out := MetricHistory{Granularity: gran, Samples: []HistorySample{}}
+	out := MetricHistory{Granularity: gran, Site: site, Samples: []HistorySample{}}
 	now := time.Now()
 	since, until, limit := q.Since, q.Until, q.Limit
 	if until.IsZero() {
@@ -113,7 +125,12 @@ func ReadMetricHistoryQuery(dir string, q MetricHistoryQuery) (MetricHistory, er
 		return out, err
 	}
 	var minNS, maxNS sql.NullInt64
-	if err = db.QueryRow("SELECT MIN("+timeCol+"), MAX("+timeCol+") FROM "+table).Scan(&minNS, &maxNS); err == nil {
+	if site != "" {
+		err = db.QueryRow("SELECT MIN("+timeCol+"), MAX("+timeCol+") FROM "+table+" WHERE site_key=?", site).Scan(&minNS, &maxNS)
+	} else {
+		err = db.QueryRow("SELECT MIN("+timeCol+"), MAX("+timeCol+") FROM "+table).Scan(&minNS, &maxNS)
+	}
+	if err == nil {
 		if minNS.Valid {
 			t := time.Unix(0, minNS.Int64).UTC()
 			out.EarliestAt = &t
@@ -123,7 +140,12 @@ func ReadMetricHistoryQuery(dir string, q MetricHistoryQuery) (MetricHistory, er
 			out.LatestAt = &t
 		}
 	}
-	rows, err := db.Query("SELECT "+timeCol+",sample FROM "+table+" WHERE "+timeCol+" BETWEEN ? AND ? AND length(sample)<=8192 ORDER BY "+timeCol+" DESC LIMIT ?", since.UnixNano(), until.UnixNano(), limit+1)
+	var rows *sql.Rows
+	if site != "" {
+		rows, err = db.Query("SELECT "+timeCol+",sample FROM "+table+" WHERE site_key=? AND "+timeCol+" BETWEEN ? AND ? AND length(sample)<=8192 ORDER BY "+timeCol+" DESC LIMIT ?", site, since.UnixNano(), until.UnixNano(), limit+1)
+	} else {
+		rows, err = db.Query("SELECT "+timeCol+",sample FROM "+table+" WHERE "+timeCol+" BETWEEN ? AND ? AND length(sample)<=8192 ORDER BY "+timeCol+" DESC LIMIT ?", since.UnixNano(), until.UnixNano(), limit+1)
+	}
 	if err != nil {
 		return out, err
 	}

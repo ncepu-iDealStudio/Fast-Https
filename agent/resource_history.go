@@ -19,6 +19,10 @@ const (
 	rollup1mRows   = 10080 // 7 天 * 1440 分钟
 	rollup1hAge    = 30 * 24 * time.Hour
 	rollup1hRows   = 720 // 30 天 * 24 小时
+	siteRawRows    = 32768
+	siteRollup1m   = 20480
+	siteRollup1h   = 4096
+	maxSitesPerRow = 256
 )
 
 // 仅归档数值和已校验的实例标识。事件、URL、路径、模型输出不进入历史库。
@@ -83,9 +87,15 @@ type rollupState struct {
 	GCPauseN       int     `json:"gc_pause_n,omitempty"`
 }
 
+type siteHistoryRecord struct {
+	siteKey string
+	point   historyPoint
+}
+
 type historyRecord struct {
 	at    int64
 	point historyPoint
+	sites []siteHistoryRecord
 }
 
 func summarize(s *liveSample) (historyRecord, bool) {
@@ -132,6 +142,29 @@ func summarize(s *liveSample) (historyRecord, bool) {
 				BucketCounts []uint64  `json:"bucket_counts"`
 			} `json:"latency"`
 		} `json:"rates"`
+		Sites *struct {
+			Sites []struct {
+				SiteKey       string   `json:"site_key"`
+				WindowSeconds *float64 `json:"window_seconds"`
+				QPS           *float64 `json:"qps"`
+				RequestsDelta *uint64  `json:"requests_delta"`
+				Completed     *uint64  `json:"completed_responses"`
+				Responses5xx  *uint64  `json:"responses_5xx"`
+				RejectedDelta *uint64  `json:"rejected_delta"`
+				ErrorRatio    *float64 `json:"http_5xx_ratio"`
+				InBPS         *float64 `json:"in_bytes_per_second"`
+				OutBPS        *float64 `json:"out_bytes_per_second"`
+				InBytesDelta  *uint64  `json:"in_bytes_delta"`
+				OutBytesDelta *uint64  `json:"out_bytes_delta"`
+				Latency       *struct {
+					Samples      uint64    `json:"samples"`
+					P95          *float64  `json:"p95_le_ms"`
+					MaxFiniteMS  float64   `json:"max_finite_ms"`
+					Bounds       []float64 `json:"bounds_ms"`
+					BucketCounts []uint64  `json:"bucket_counts"`
+				} `json:"latency"`
+			} `json:"sites"`
+		} `json:"sites"`
 	}
 	if json.Unmarshal(s.source, &v) != nil {
 		return historyRecord{}, false
@@ -187,7 +220,46 @@ func summarize(s *liveSample) (historyRecord, bool) {
 			}
 		}
 	}
-	return historyRecord{s.At.UnixNano(), p}, true
+	var siteRecs []siteHistoryRecord
+	if p.RuntimeOK && v.Sites != nil {
+		for _, sr := range v.Sites.Sites {
+			key := strings.TrimSpace(sr.SiteKey)
+			if key == "" || len(siteRecs) >= maxSitesPerRow {
+				continue
+			}
+			sp := historyPoint{
+				Interval:      p.Interval,
+				Instance:      p.Instance,
+				RuntimeOK:     true,
+				WindowSeconds: sr.WindowSeconds,
+				QPS:           sr.QPS,
+				RequestsDelta: sr.RequestsDelta,
+				Completed:     sr.Completed,
+				Responses5xx:  sr.Responses5xx,
+				RejectedDelta: sr.RejectedDelta,
+				ErrorRatio:    sr.ErrorRatio,
+				InBPS:         sr.InBPS,
+				OutBPS:        sr.OutBPS,
+				InBytesDelta:  sr.InBytesDelta,
+				OutBytesDelta: sr.OutBytesDelta,
+			}
+			if sr.Latency != nil && sr.Latency.Samples > 0 {
+				samples := sr.Latency.Samples
+				sp.LatencySamples = &samples
+				sp.P95MS = sr.Latency.P95
+				if sr.Latency.MaxFiniteMS > 0 {
+					mf := sr.Latency.MaxFiniteMS
+					sp.MaxFiniteMS = &mf
+				}
+				if len(sr.Latency.Bounds) > 0 && len(sr.Latency.BucketCounts) == len(sr.Latency.Bounds)+1 {
+					sp.LatencyBounds = append([]float64(nil), sr.Latency.Bounds...)
+					sp.LatencyCounts = append([]uint64(nil), sr.Latency.BucketCounts...)
+				}
+			}
+			siteRecs = append(siteRecs, siteHistoryRecord{siteKey: key, point: sp})
+		}
+	}
+	return historyRecord{at: s.At.UnixNano(), point: p, sites: siteRecs}, true
 }
 
 // 单独的队列和数据库。历史被锁或磁盘写满时不等待，不回滚事故或最新指标。
@@ -242,7 +314,10 @@ func openHistory(dir string) (*sql.DB, error) {
 	_, err = db.Exec(`PRAGMA busy_timeout=200; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA page_size=4096; PRAGMA max_page_count=8192;
  CREATE TABLE IF NOT EXISTS points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rollups_1m(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));
- CREATE TABLE IF NOT EXISTS rollups_1h(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));`)
+ CREATE TABLE IF NOT EXISTS rollups_1h(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));
+ CREATE TABLE IF NOT EXISTS site_points(at_ns INTEGER NOT NULL,site_key TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(at_ns,site_key));
+ CREATE TABLE IF NOT EXISTS site_rollups_1m(bucket_ns INTEGER NOT NULL,site_key TEXT NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,site_key,instance));
+ CREATE TABLE IF NOT EXISTS site_rollups_1h(bucket_ns INTEGER NOT NULL,site_key TEXT NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,site_key,instance));`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -273,6 +348,15 @@ func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Ti
 	if _, err = tx.Exec("DELETE FROM rollups_1h WHERE bucket_ns < ?", now.Add(-rollup1hAge).UnixNano()); err != nil {
 		return err
 	}
+	if _, err = tx.Exec("DELETE FROM site_points WHERE at_ns < ?", cutoff); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM site_rollups_1m WHERE bucket_ns < ?", now.Add(-rollup1mAge).UnixNano()); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM site_rollups_1h WHERE bucket_ns < ?", now.Add(-rollup1hAge).UnixNano()); err != nil {
+		return err
+	}
 	inserted := false
 	if record.at >= cutoff && record.at <= now.UnixNano() {
 		res, err := tx.Exec("INSERT OR IGNORE INTO points(at_ns,sample) VALUES(?,?)", record.at, string(raw))
@@ -289,6 +373,21 @@ func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Ti
 		}
 		if err := upsertRollup(tx, "rollups_1h", time.Hour, record); err != nil {
 			return err
+		}
+		for _, sr := range record.sites {
+			sraw, err := json.Marshal(sr.point)
+			if err != nil {
+				continue
+			}
+			if _, err = tx.Exec("INSERT OR IGNORE INTO site_points(at_ns,site_key,sample) VALUES(?,?,?)", record.at, sr.siteKey, string(sraw)); err != nil {
+				return err
+			}
+			if err := upsertSiteRollup(tx, "site_rollups_1m", time.Minute, record.at, sr); err != nil {
+				return err
+			}
+			if err := upsertSiteRollup(tx, "site_rollups_1h", time.Hour, record.at, sr); err != nil {
+				return err
+			}
 		}
 	}
 	remaining := budget.remaining - 1
@@ -311,6 +410,15 @@ func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Ti
 		if err = trimRollupTable(tx, "rollups_1h", rollup1hRows); err != nil {
 			return err
 		}
+		if err = trimSiteTable(tx, "site_points", "at_ns", siteRawRows); err != nil {
+			return err
+		}
+		if err = trimSiteTable(tx, "site_rollups_1m", "bucket_ns", siteRollup1m); err != nil {
+			return err
+		}
+		if err = trimSiteTable(tx, "site_rollups_1h", "bucket_ns", siteRollup1h); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err == nil {
 		budget.remaining = remaining
@@ -319,6 +427,10 @@ func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Ti
 }
 
 func trimRollupTable(tx *sql.Tx, table string, maxRows int) error {
+	return trimSiteTable(tx, table, "bucket_ns", maxRows)
+}
+
+func trimSiteTable(tx *sql.Tx, table, timeCol string, maxRows int) error {
 	var n int
 	if err := tx.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil {
 		return err
@@ -327,7 +439,30 @@ func trimRollupTable(tx *sql.Tx, table string, maxRows int) error {
 		return nil
 	}
 	excess := n - maxRows + 32
-	_, err := tx.Exec("DELETE FROM "+table+" WHERE rowid IN (SELECT rowid FROM "+table+" ORDER BY bucket_ns LIMIT ?)", excess)
+	_, err := tx.Exec("DELETE FROM "+table+" WHERE rowid IN (SELECT rowid FROM "+table+" ORDER BY "+timeCol+" LIMIT ?)", excess)
+	return err
+}
+
+func upsertSiteRollup(tx *sql.Tx, table string, step time.Duration, atNS int64, sr siteHistoryRecord) error {
+	stepNS := int64(step)
+	bucketNS := (atNS / stepNS) * stepNS
+	inst := sr.point.Instance
+	var st rollupState
+	var existing string
+	err := tx.QueryRow("SELECT sample FROM "+table+" WHERE bucket_ns=? AND site_key=? AND instance=?", bucketNS, sr.siteKey, inst).Scan(&existing)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == nil {
+		_ = json.Unmarshal([]byte(existing), &st)
+	}
+	st.merge(sr.point, step.Milliseconds())
+	encoded, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO "+table+"(bucket_ns,site_key,instance,sample) VALUES(?,?,?,?) ON CONFLICT(bucket_ns,site_key,instance) DO UPDATE SET sample=excluded.sample",
+		bucketNS, sr.siteKey, inst, string(encoded))
 	return err
 }
 

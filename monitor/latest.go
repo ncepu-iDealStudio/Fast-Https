@@ -78,6 +78,7 @@ type Latest struct {
 	Listeners     []ListenerInfo   `json:"listeners,omitempty"`
 	Traffic       *Traffic         `json:"traffic,omitempty"`
 	Rates         *Rates           `json:"rates,omitempty"`
+	Sites         *LatestSites     `json:"sites,omitempty"`
 	Duration      *Histogram       `json:"request_duration,omitempty"`
 	Upstream      *UpstreamSummary `json:"upstream,omitempty"`
 }
@@ -96,6 +97,7 @@ func (r *Runner) latest(obs Observation) Latest {
 	l.Listeners = s.Listeners
 	l.Traffic = s.Traffic
 	l.Rates = deriveRates(r.previous, s, r.cfg.Interval.D())
+	l.Sites = deriveSiteRates(r.previous, s, r.cfg.Interval.D())
 	if s.Go != nil {
 		l.Go = s.Go
 		r.lastGo = s.ObservedAt

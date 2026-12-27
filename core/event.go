@@ -58,10 +58,12 @@ type Event struct {
 	Conn    net.Conn
 	Stream  interface{}
 	LisInfo *listener.Listener
-	Type    uint16
-	Upgrade string
-	RR      RRcircle
-	Reuse   bool
+	Type        uint16
+	Upgrade     string
+	RR          RRcircle
+	Reuse       bool
+	CacheLookup bool
+	CacheHit    bool
 
 	EventWrite func(*Event, []byte) error
 	IsClose    bool

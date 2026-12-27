@@ -130,3 +130,57 @@ func TestReadMetricHistoryRollupGranularities(t *testing.T) {
 		t.Fatalf("invalid granularity err = %v, want ErrFilter", err)
 	}
 }
+
+func TestReadMetricHistorySiteFilterStrict(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL);
+		CREATE TABLE site_points(at_ns INTEGER NOT NULL,site_key TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(at_ns,site_key));
+		CREATE TABLE site_rollups_1m(bucket_ns INTEGER NOT NULL,site_key TEXT NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,site_key,instance));
+	`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Minute)
+	if _, err := db.Exec("INSERT INTO points VALUES(?,?)", now.UnixNano(), `{"interval_ms":5000,"runtime_ok":true,"instance":"1:1","qps":99}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO site_points VALUES(?,?,?)", now.UnixNano(), "api.example.com:443", `{"interval_ms":5000,"runtime_ok":true,"instance":"1:1","qps":6,"http_5xx_ratio":0.1,"p95_le_ms":50}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO site_rollups_1m VALUES(?,?,?,?)", now.UnixNano(), "api.example.com:443", "1:1", `{"interval_ms":60000,"runtime_ok":true,"instance":"1:1","qps":6,"http_5xx_ratio":0.1,"p95_le_ms":50,"sample_count":12}`); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := ReadMetricHistoryQuery(dir, MetricHistoryQuery{
+		Since:       now.Add(-time.Hour),
+		Until:       now.Add(time.Minute),
+		Limit:       100,
+		Granularity: "1m",
+		Site:        "api.example.com:443",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Site != "api.example.com:443" || len(h.Samples) != 1 || h.Samples[0].QPS == nil || *h.Samples[0].QPS != 6 {
+		t.Fatalf("site history unexpected: %+v", h)
+	}
+	// 不存在的站点必须返回空样本，绝不回退为实例总览（points 里有 qps=99）。
+	miss, err := ReadMetricHistoryQuery(dir, MetricHistoryQuery{
+		Since:       now.Add(-time.Hour),
+		Until:       now.Add(time.Minute),
+		Limit:       100,
+		Granularity: "raw",
+		Site:        "missing.example.com:443",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if miss.Site != "missing.example.com:443" || len(miss.Samples) != 0 {
+		t.Fatalf("missing site must return empty samples, got %+v", miss)
+	}
+}

@@ -128,3 +128,75 @@ func TestRateResetOnGap(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveSiteRatesThreeSitesReconciliation(t *testing.T) {
+	// 3 个站点：web(100 req, 0 5xx), api(60 req, 6 5xx -> 10%), static(40 req, 0 5xx, 30/40 cache hit -> 75%)
+	// 总体 200 req, 6 5xx -> 3% 5xx；站点窗口增量之和与总览一致。
+	a := Snapshot{
+		Server:     ServerInfo{PID: 42, StartedAt: "2026-12-01T00:00:00Z"},
+		ObservedAt: "2026-12-01T01:02:00Z",
+		Sites: &SitesSnapshot{
+			ConfigGeneration: 1,
+			Sites: []SiteSnapshot{
+				{SiteKey: "web.example.com:443", ServerName: "web.example.com", Port: "443", Duration: histSample(t, 0, 0, 0, 0)},
+				{SiteKey: "api.example.com:443", ServerName: "api.example.com", Port: "443", Upstreams: []string{"127.0.0.1:9000"}, Duration: histSample(t, 0, 0, 0, 0)},
+				{SiteKey: "static.example.com:443", ServerName: "static.example.com", Port: "443", Duration: histSample(t, 0, 0, 0, 0)},
+			},
+			Unattributed: SiteSnapshot{SiteKey: "_unattributed"},
+		},
+	}
+	b := Snapshot{
+		Server:       ServerInfo{PID: 42, StartedAt: "2026-12-01T00:00:00Z"},
+		ObservedAt:   "2026-12-01T01:02:10Z",
+		Requests:     RequestsInfo{Total: 205},
+		Responses2xx: 194,
+		Responses5xx: 6,
+		Sites: &SitesSnapshot{
+			ConfigGeneration: 1,
+			Sites: []SiteSnapshot{
+				{SiteKey: "web.example.com:443", ServerName: "web.example.com", Port: "443", Requests: 100, Responses2xx: 100, Duration: histSample(t, 100, 90, 98, 100)},
+				{SiteKey: "api.example.com:443", ServerName: "api.example.com", Port: "443", Upstreams: []string{"127.0.0.1:9000"}, Requests: 60, Responses2xx: 54, Responses5xx: 6, Duration: histSample(t, 60, 10, 50, 59)},
+				{SiteKey: "static.example.com:443", ServerName: "static.example.com", Port: "443", Requests: 40, Responses2xx: 40, CacheHits: 30, CacheLookups: 40, Duration: histSample(t, 40, 39, 40, 40)},
+			},
+			Unattributed: SiteSnapshot{SiteKey: "_unattributed", Requests: 5, Responses4xx: 5, Rejected: 5},
+		},
+	}
+	overall := deriveRates(a, b, 5*time.Second)
+	sites := deriveSiteRates(a, b, 5*time.Second)
+	if overall == nil || sites == nil || len(sites.Sites) != 3 {
+		t.Fatalf("overall=%+v sites=%+v", overall, sites)
+	}
+	if overall.ErrorRatio == nil || *overall.ErrorRatio < 0.029 || *overall.ErrorRatio > 0.031 {
+		t.Fatalf("overall 5xx ratio = %v, want 0.03", overall.ErrorRatio)
+	}
+	byKey := map[string]SiteRates{}
+	var sumReq uint64
+	for _, s := range sites.Sites {
+		byKey[s.SiteKey] = s
+		sumReq += s.RequestsDelta
+	}
+	if sumReq != 200 {
+		t.Fatalf("sum site requests = %d, want 200", sumReq)
+	}
+	api := byKey["api.example.com:443"]
+	if api.QPS == nil || *api.QPS != 6 || api.Responses5xx != 6 || api.Completed != 60 || api.ErrorRatio == nil || *api.ErrorRatio != 0.1 {
+		t.Fatalf("api rates unexpected: %+v", api)
+	}
+	if api.Latency == nil || api.Latency.P95 == nil || *api.Latency.P95 != 50 {
+		t.Fatalf("api latency unexpected: %+v", api.Latency)
+	}
+	st := byKey["static.example.com:443"]
+	if st.CacheHitRatio == nil || *st.CacheHitRatio != 0.75 {
+		t.Fatalf("static cache hit ratio = %v, want 0.75", st.CacheHitRatio)
+	}
+	if sites.Unattributed == nil || sites.Unattributed.RejectedDelta != 5 {
+		t.Fatalf("unattributed unexpected: %+v", sites.Unattributed)
+	}
+	// 实例重启（PID 变化）必须清空窗口速率，不得出现负差值。
+	c := b
+	c.Server.PID = 99
+	resetSites := deriveSiteRates(b, c, 5*time.Second)
+	if resetSites == nil || resetSites.Sites[0].QPS != nil {
+		t.Fatalf("instance restart should not emit window QPS: %+v", resetSites)
+	}
+}

@@ -68,9 +68,39 @@ func TestAgentMetricsHistoryQuery(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "metrics.db")); !os.IsNotExist(err) {
 		t.Fatal("read created database")
 	}
-	for _, flags := range [][]string{{"--since", "bad"}, {"--limit", "0"}, {"--limit", "1001"}, {"--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}} {
+	for _, flags := range [][]string{{"--since", "bad"}, {"--limit", "0"}, {"--limit", "1001"}, {"--granularity", "bad"}, {"--since", "2026-01-02T00:00:00Z", "--until", "2026-01-01T00:00:00Z"}} {
 		if out, code := query(flags...); code != 2 {
 			t.Fatalf("%v exit=%d %s", flags, code, out)
 		}
+	}
+}
+
+func TestAgentMetricsHistorySiteFlag(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL);
+		CREATE TABLE site_rollups_1m(bucket_ns INTEGER NOT NULL,site_key TEXT NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,site_key,instance));
+	`); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().UTC().Truncate(time.Minute).Add(-10 * time.Minute)
+	if _, err := db.Exec("INSERT INTO site_rollups_1m VALUES(?,?,?,?)", base.UnixNano(), "api.example.com:443", "1:1", `{"interval_ms":60000,"runtime_ok":true,"instance":"1:1","qps":6,"p95_le_ms":50,"http_5xx_ratio":0.1}`); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := runCLI(t, "agent", "metrics", "history", "--state-dir", dir, "--granularity", "1m", "--site", "api.example.com:443", "--json")
+	if code != 0 {
+		t.Fatalf("code=%d %s", code, out)
+	}
+	var env struct{ Data agentview.MetricHistory }
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Data.Site != "api.example.com:443" || env.Data.Granularity != "1m" || len(env.Data.Samples) != 1 || env.Data.Samples[0].QPS == nil || *env.Data.Samples[0].QPS != 6 {
+		t.Fatalf("unexpected site history: %+v", env.Data)
 	}
 }

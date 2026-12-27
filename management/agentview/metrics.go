@@ -77,6 +77,7 @@ type ServiceMetrics struct {
 	Connections *struct {
 		Accepted uint64 `json:"accepted_total"`
 		Active   int64  `json:"active"`
+		Rejected uint64 `json:"rejected_total,omitempty"`
 	} `json:"connections,omitempty"`
 	Listeners []struct {
 		Port string `json:"port"`
@@ -96,11 +97,14 @@ type ServiceMetrics struct {
 			P99         *float64 `json:"p99_le_ms,omitempty"`
 			MaxFiniteMS float64  `json:"max_finite_ms"`
 		} `json:"latency,omitempty"`
-		Seconds    float64  `json:"window_seconds"`
-		QPS        float64  `json:"qps"`
-		InBPS      *float64 `json:"in_bytes_per_second,omitempty"`
-		OutBPS     *float64 `json:"out_bytes_per_second,omitempty"`
-		ErrorRatio *float64 `json:"http_5xx_ratio,omitempty"`
+		Seconds       float64  `json:"window_seconds"`
+		QPS           float64  `json:"qps"`
+		RequestsDelta *uint64  `json:"requests_delta,omitempty"`
+		Responses5xx  *uint64  `json:"responses_5xx,omitempty"`
+		RejectedDelta *uint64  `json:"rejected_delta,omitempty"`
+		InBPS         *float64 `json:"in_bytes_per_second,omitempty"`
+		OutBPS        *float64 `json:"out_bytes_per_second,omitempty"`
+		ErrorRatio    *float64 `json:"http_5xx_ratio,omitempty"`
 	} `json:"rates,omitempty"`
 	Duration *struct {
 		Unit    string `json:"unit"`
@@ -117,6 +121,44 @@ type ServiceMetrics struct {
 		Drained   int `json:"drained"`
 		HTTP5xx   int `json:"last_http_5xx"`
 	} `json:"upstream,omitempty"`
+	Sites *SitesMetrics `json:"sites,omitempty"`
+}
+
+// SiteMetricsView 是单个站点的实时窗口指标视图。
+type SiteMetricsView struct {
+	SiteKey           string   `json:"site_key"`
+	ServerName        string   `json:"server_name"`
+	Port              string   `json:"port"`
+	Upstreams         []string `json:"upstreams,omitempty"`
+	ActiveRequests    int64    `json:"active_requests"`
+	RequestsTotal     uint64   `json:"requests_total"`
+	WindowSeconds     float64  `json:"window_seconds,omitempty"`
+	RequestsDelta     uint64   `json:"requests_delta,omitempty"`
+	QPS               *float64 `json:"qps,omitempty"`
+	Completed         uint64   `json:"completed_responses,omitempty"`
+	Responses5xx      uint64   `json:"responses_5xx,omitempty"`
+	ErrorRatio        *float64 `json:"http_5xx_ratio,omitempty"`
+	RejectedDelta     uint64   `json:"rejected_delta,omitempty"`
+	InBPS             *float64 `json:"in_bytes_per_second,omitempty"`
+	OutBPS            *float64 `json:"out_bytes_per_second,omitempty"`
+	CacheHitsDelta    uint64   `json:"cache_hits_delta,omitempty"`
+	CacheLookupsDelta uint64   `json:"cache_lookups_delta,omitempty"`
+	CacheHitRatio     *float64 `json:"cache_hit_ratio,omitempty"`
+	Latency           *struct {
+		Samples     uint64   `json:"samples"`
+		P50         *float64 `json:"p50_le_ms,omitempty"`
+		P95         *float64 `json:"p95_le_ms,omitempty"`
+		P99         *float64 `json:"p99_le_ms,omitempty"`
+		MaxFiniteMS float64  `json:"max_finite_ms"`
+	} `json:"latency,omitempty"`
+}
+
+// SitesMetrics 汇总 /runtime→Monitor→Agent 链路上的多站点实时表现。
+type SitesMetrics struct {
+	ConfigGeneration uint64            `json:"config_generation"`
+	Truncated        bool              `json:"truncated,omitempty"`
+	Sites            []SiteMetricsView `json:"sites"`
+	Unattributed     *SiteMetricsView  `json:"unattributed,omitempty"`
 }
 
 func ReadMetrics(dir string) (Metrics, error) {
