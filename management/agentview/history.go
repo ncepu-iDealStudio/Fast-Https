@@ -1,6 +1,7 @@
 package agentview
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -96,7 +97,7 @@ func safeAudit(raw string) map[string]any {
 	}
 	for key, value := range fields {
 		switch key {
-		case "status", "previous_status", "actor", "approval", "previous_approval", "outcome", "decision", "reason", "classification", "action", "resource", "operation_id", "plan_id", "plan_hash", "risk", "monitor_type", "severity", "incident_id", "recovery_task_id", "provider", "purpose", "health":
+		case "status", "previous_status", "actor", "approval", "previous_approval", "outcome", "decision", "reason", "classification", "action", "resource", "operation_id", "plan_id", "plan_hash", "risk", "monitor_type", "severity", "incident_id", "recovery_task_id", "provider", "purpose", "health", "note":
 			if s, ok := value.(string); ok && s != "" {
 				out[key] = scrub(s)
 			}
@@ -137,15 +138,12 @@ func safeAudit(raw string) map[string]any {
 // Escalation is a live projection. Closing the task removes it from the queue.
 type Escalation struct {
 	TaskSummary
-	Severity       string   `json:"severity,omitempty"`
-	Message        string   `json:"message"`
 	Classification string   `json:"classification,omitempty"`
 	Cause          string   `json:"cause,omitempty"`
 	Impact         string   `json:"impact,omitempty"`
 	Evidence       []string `json:"evidence"`
 	Risk           string   `json:"risk,omitempty"`
-	PlanID         string   `json:"plan_id,omitempty"`
-	Approval       string   `json:"approval,omitempty"`
+	ExpiresAt      string   `json:"expires_at,omitempty"`
 	Steps          []string `json:"steps"`
 	NextAction     string   `json:"next_action"`
 }
@@ -160,9 +158,17 @@ func ListEscalations(dir string) ([]Escalation, error) {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT t.task_id,t.event_id,IFNULL(e.monitor_type,''),t.status,t.updated_at,
+	incExpr := "''"
+	if hasColumn(db, "agent_event", "incident_id") {
+		incExpr = "IFNULL(e.incident_id,'')"
+	}
+	expExpr := "''"
+	if hasColumn(db, "agent_approval", "expires_at") {
+		expExpr = "IFNULL(a.expires_at,'')"
+	}
+	rows, err := db.Query(`SELECT t.task_id,t.event_id,` + incExpr + `,IFNULL(e.monitor_type,''),t.status,t.updated_at,
  IFNULL(e.severity,''),IFNULL(e.summary,''),IFNULL(d.classification,''),IFNULL(d.cause,''),IFNULL(d.impact,''),
- IFNULL(d.evidence_json,'[]'),IFNULL(p.risk,''),IFNULL(p.plan_id,''),IFNULL(a.status,''),IFNULL(p.steps_json,'[]')
+ IFNULL(d.evidence_json,'[]'),IFNULL(p.risk,''),IFNULL(p.plan_id,''),IFNULL(a.status,''),` + expExpr + `,IFNULL(p.steps_json,'[]')
  FROM agent_task t LEFT JOIN agent_event e ON e.event_id=t.event_id
  LEFT JOIN agent_diagnosis d ON d.task_id=t.task_id LEFT JOIN agent_plan p ON p.task_id=t.task_id
  LEFT JOIN agent_approval a ON a.plan_id=p.plan_id
@@ -175,7 +181,7 @@ func ListEscalations(dir string) ([]Escalation, error) {
 	for rows.Next() {
 		var e Escalation
 		var evidence, steps string
-		if err := rows.Scan(&e.TaskID, &e.EventID, &e.Type, &e.Status, &e.UpdatedAt, &e.Severity, &e.Message, &e.Classification, &e.Cause, &e.Impact, &evidence, &e.Risk, &e.PlanID, &e.Approval, &steps); err != nil {
+		if err := rows.Scan(&e.TaskID, &e.EventID, &e.IncidentID, &e.Type, &e.Status, &e.UpdatedAt, &e.Severity, &e.Message, &e.Classification, &e.Cause, &e.Impact, &evidence, &e.Risk, &e.PlanID, &e.Approval, &e.ExpiresAt, &steps); err != nil {
 			return nil, err
 		}
 		e.Message, e.Cause, e.Impact = scrub(e.Message), scrub(e.Cause), scrub(e.Impact)
@@ -190,6 +196,83 @@ func ListEscalations(dir string) ([]Escalation, error) {
 			e.NextAction = "investigate"
 		}
 		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func listTaskNotes(db *sql.DB, taskID string) ([]AuditRecord, error) {
+	if !hasTable(db, "agent_audit") {
+		return nil, nil
+	}
+	rows, err := db.Query(`SELECT id,at,IFNULL(task_id,''),kind,IFNULL(payload_json,'') FROM agent_audit WHERE task_id=? AND kind='note' ORDER BY id ASC LIMIT 100`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRecord
+	for rows.Next() {
+		var r AuditRecord
+		var raw string
+		if err := rows.Scan(&r.ID, &r.At, &r.TaskID, &r.Kind, &raw); err != nil {
+			return nil, err
+		}
+		r.Details = safeAudit(raw)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AlertRecord 展示告警队列中按事故与阶段去重后的投递状态（只读）。
+type AlertRecord struct {
+	ID       int64  `json:"id"`
+	Target   string `json:"target"`
+	Incident string `json:"incident_id"`
+	Phase    string `json:"phase"`
+	Kind     string `json:"kind"`
+	TaskID   string `json:"task_id"`
+	EventAt  string `json:"event_at"`
+	Status   string `json:"status"`
+	Attempts int    `json:"attempts"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+func ListAlerts(dir string, limit int) ([]AlertRecord, error) {
+	out := []AlertRecord{}
+	if limit < 1 || limit > 200 {
+		return nil, ErrFilter
+	}
+	db, err := openReadOnly(dir)
+	if os.IsNotExist(err) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	if !hasTable(db, "agent_alert") {
+		return out, nil
+	}
+	detailExpr := "''"
+	if hasColumn(db, "agent_alert", "detail") {
+		detailExpr = "IFNULL(detail,'')"
+	}
+	rows, err := db.Query(`SELECT id,target,incident,phase,kind,task_id,event_ms,status,attempts,`+detailExpr+` FROM agent_alert ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r AlertRecord
+		var evMS int64
+		if err := rows.Scan(&r.ID, &r.Target, &r.Incident, &r.Phase, &r.Kind, &r.TaskID, &evMS, &r.Status, &r.Attempts, &r.Detail); err != nil {
+			return nil, err
+		}
+		r.Target = scrub(r.Target)
+		r.Detail = scrub(r.Detail)
+		if evMS > 0 {
+			r.EventAt = time.UnixMilli(evMS).UTC().Format(time.RFC3339)
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

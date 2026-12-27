@@ -33,21 +33,32 @@ type Status struct {
 }
 
 type TaskSummary struct {
-	TaskID    string `json:"task_id"`
-	EventID   string `json:"event_id"`
-	Type      string `json:"type"`
-	Status    string `json:"status"`
-	UpdatedAt string `json:"updated_at"`
+	TaskID     string `json:"task_id"`
+	EventID    string `json:"event_id"`
+	IncidentID string `json:"incident_id,omitempty"`
+	Type       string `json:"type"`
+	Severity   string `json:"severity,omitempty"`
+	Status     string `json:"status"`
+	Message    string `json:"message,omitempty"`
+	PlanID     string `json:"plan_id,omitempty"`
+	Approval   string `json:"approval,omitempty"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 type TaskDetail struct {
 	TaskSummary
-	Analysis       *Analysis `json:"analysis,omitempty"`
-	Message        string    `json:"message"`
-	Classification string    `json:"classification,omitempty"`
-	Cause          string    `json:"cause,omitempty"`
-	Steps          string    `json:"steps,omitempty"`
-	Decision       string    `json:"decision,omitempty"`
+	Analysis       *Analysis     `json:"analysis,omitempty"`
+	Classification string        `json:"classification,omitempty"`
+	Cause          string        `json:"cause,omitempty"`
+	Impact         string        `json:"impact,omitempty"`
+	Evidence       []string      `json:"evidence,omitempty"`
+	Steps          string        `json:"steps,omitempty"`
+	Risk           string        `json:"risk,omitempty"`
+	Verify         string        `json:"verify,omitempty"`
+	OnFailure      string        `json:"on_failure,omitempty"`
+	ExpiresAt      string        `json:"expires_at,omitempty"`
+	Decision       string        `json:"decision,omitempty"`
+	Notes          []AuditRecord `json:"notes,omitempty"`
 }
 
 type Analysis struct {
@@ -147,6 +158,18 @@ func readStatusAt(dir string, now time.Time) (Status, error) {
 	return out, nil
 }
 
+func hasColumn(db *sql.DB, table, col string) bool {
+	var ok bool
+	_ = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('`+table+`') WHERE name=?)`, col).Scan(&ok)
+	return ok
+}
+
+func hasTable(db *sql.DB, table string) bool {
+	var ok bool
+	_ = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)`, table).Scan(&ok)
+	return ok
+}
+
 func ListTasks(dir, status string) ([]TaskSummary, error) {
 	db, err := openReadOnly(dir)
 	if err != nil {
@@ -156,10 +179,19 @@ func ListTasks(dir, status string) ([]TaskSummary, error) {
 		return nil, err
 	}
 	defer db.Close()
+	incExpr := "''"
+	if hasColumn(db, "agent_event", "incident_id") {
+		incExpr = "IFNULL(e.incident_id, '')"
+	}
+	planJoin, planCols := "", "'', ''"
+	if hasTable(db, "agent_plan") && hasTable(db, "agent_approval") {
+		planJoin = " LEFT JOIN agent_plan p ON p.task_id = t.task_id LEFT JOIN agent_approval a ON a.plan_id = p.plan_id"
+		planCols = "IFNULL(p.plan_id, ''), IFNULL(a.status, '')"
+	}
 	q := `
-SELECT t.task_id, t.event_id, IFNULL(e.monitor_type, ''), t.status, t.updated_at
+SELECT t.task_id, t.event_id, ` + incExpr + `, IFNULL(e.monitor_type, ''), IFNULL(e.severity, ''), t.status, IFNULL(e.summary, ''), ` + planCols + `, t.updated_at
 FROM agent_task t
-LEFT JOIN agent_event e ON e.event_id = t.event_id`
+LEFT JOIN agent_event e ON e.event_id = t.event_id` + planJoin
 	var args []any
 	if status != "" {
 		q += ` WHERE t.status = ?`
@@ -174,9 +206,10 @@ LEFT JOIN agent_event e ON e.event_id = t.event_id`
 	var out []TaskSummary
 	for rows.Next() {
 		var t TaskSummary
-		if err := rows.Scan(&t.TaskID, &t.EventID, &t.Type, &t.Status, &t.UpdatedAt); err != nil {
+		if err := rows.Scan(&t.TaskID, &t.EventID, &t.IncidentID, &t.Type, &t.Severity, &t.Status, &t.Message, &t.PlanID, &t.Approval, &t.UpdatedAt); err != nil {
 			return nil, err
 		}
+		t.Message = scrub(t.Message)
 		out = append(out, t)
 	}
 	if out == nil {
@@ -194,18 +227,37 @@ func GetTask(dir, id string) (TaskDetail, error) {
 		return TaskDetail{}, err
 	}
 	defer db.Close()
+	incExpr := "''"
+	if hasColumn(db, "agent_event", "incident_id") {
+		incExpr = "IFNULL(e.incident_id, '')"
+	}
+	verifyExpr, failExpr := "''", "''"
+	if hasColumn(db, "agent_plan", "verify_text") {
+		verifyExpr = "IFNULL(p.verify_text, '')"
+	}
+	if hasColumn(db, "agent_plan", "on_failure") {
+		failExpr = "IFNULL(p.on_failure, '')"
+	}
+	expExpr := "''"
+	if hasColumn(db, "agent_approval", "expires_at") {
+		expExpr = "IFNULL(a.expires_at, '')"
+	}
 	var t TaskDetail
+	var evidenceRaw string
 	err = db.QueryRow(`
-SELECT t.task_id, t.event_id, IFNULL(e.monitor_type, ''), t.status, t.updated_at, IFNULL(e.summary, ''),
-       IFNULL(d.classification, ''), IFNULL(d.cause, ''), IFNULL(p.steps_json, ''),
+SELECT t.task_id, t.event_id, `+incExpr+`, IFNULL(e.monitor_type, ''), IFNULL(e.severity, ''), t.status, t.updated_at, IFNULL(e.summary, ''),
+       IFNULL(d.classification, ''), IFNULL(d.cause, ''), IFNULL(d.impact, ''), IFNULL(d.evidence_json, '[]'),
+       IFNULL(p.plan_id, ''), IFNULL(a.status, ''), IFNULL(p.steps_json, ''), IFNULL(p.risk, ''), `+verifyExpr+`, `+failExpr+`, `+expExpr+`,
        CASE WHEN p.needs_approval = 1 THEN 'REQUIRE_APPROVAL' WHEN p.plan_id IS NULL THEN '' ELSE 'NO_WRITE' END
 FROM agent_task t
 LEFT JOIN agent_event e ON e.event_id = t.event_id
 LEFT JOIN agent_diagnosis d ON d.task_id = t.task_id
 LEFT JOIN agent_plan p ON p.task_id = t.task_id
+LEFT JOIN agent_approval a ON a.plan_id = p.plan_id
 WHERE t.task_id = ?`, id).Scan(
-		&t.TaskID, &t.EventID, &t.Type, &t.Status, &t.UpdatedAt, &t.Message,
-		&t.Classification, &t.Cause, &t.Steps, &t.Decision)
+		&t.TaskID, &t.EventID, &t.IncidentID, &t.Type, &t.Severity, &t.Status, &t.UpdatedAt, &t.Message,
+		&t.Classification, &t.Cause, &t.Impact, &evidenceRaw,
+		&t.PlanID, &t.Approval, &t.Steps, &t.Risk, &t.Verify, &t.OnFailure, &t.ExpiresAt, &t.Decision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TaskDetail{}, ErrNotFound
 	}
@@ -220,7 +272,17 @@ WHERE t.task_id = ?`, id).Scan(
 	t.Steps = scrub(t.Steps)
 	t.Message = scrub(t.Message)
 	t.Cause = scrub(t.Cause)
+	t.Impact = scrub(t.Impact)
+	t.Risk = scrub(t.Risk)
+	t.Verify = scrub(t.Verify)
+	t.OnFailure = scrub(t.OnFailure)
+	if ev := cleanList(evidenceRaw); len(ev) > 0 {
+		t.Evidence = ev
+	}
 	t.Analysis = taskAnalysis(db, id)
+	if notes, err := listTaskNotes(db, id); err == nil && len(notes) > 0 {
+		t.Notes = notes
+	}
 	return t, nil
 }
 

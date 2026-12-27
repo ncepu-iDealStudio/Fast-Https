@@ -177,3 +177,39 @@ func TestAuditCursorAndTimeWindow(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestAgentManualNoteAndAlertsView(t *testing.T) {
+	path, _ := setupApprovalTransactionTest(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS agent_diagnosis(task_id TEXT PRIMARY KEY,classification TEXT,cause TEXT,impact TEXT,evidence_json TEXT);
+		CREATE TABLE IF NOT EXISTS agent_alert(id INTEGER PRIMARY KEY,target TEXT,incident TEXT,phase TEXT,kind TEXT,task_id TEXT,event_ms INTEGER,status TEXT,attempts INTEGER,detail TEXT);
+		INSERT INTO agent_alert(target,incident,phase,kind,task_id,event_ms,status,attempts,detail)
+		VALUES ('feishu','inc-1','initial','5xx_ratio','t1',1700000000000,'sent',1,'5xx=10%');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	// 缺少 --yes 必须拒绝
+	if _, _, code := runCLI(t, "agent", "note", "t1", "--text", "checked upstream", "--json"); code == 0 {
+		t.Fatal("missing --yes should fail")
+	}
+	// 写入人工备注（含敏感 token 需在读取时脱敏）
+	out, _, code := runCLI(t, "agent", "note", "t1", "--text", "checked upstream token=secret123", "--yes", "--json")
+	if code != 0 || !strings.Contains(out, `"actor":"local"`) {
+		t.Fatalf("note failed: code=%d %s", code, out)
+	}
+	// 读取任务详情应包含脱敏后的 notes
+	outTask, _, codeTask := runCLI(t, "agent", "task", "get", "t1", "--json")
+	if codeTask != 0 || !strings.Contains(outTask, "checked upstream") || strings.Contains(outTask, "secret123") {
+		t.Fatalf("task get unexpected: code=%d %s", codeTask, outTask)
+	}
+	// 读取告警队列应返回 sent 记录
+	outAlerts, _, codeAlerts := runCLI(t, "agent", "alerts", "--json")
+	if codeAlerts != 0 || !strings.Contains(outAlerts, "inc-1") || !strings.Contains(outAlerts, `"status":"sent"`) {
+		t.Fatalf("alerts unexpected: code=%d %s", codeAlerts, outAlerts)
+	}
+}
