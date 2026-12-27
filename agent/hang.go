@@ -131,6 +131,16 @@ func (st *Store) handleHang(ctx context.Context, cfg Config, sample *liveSample,
 	if s.Manager.Scope == "windows" {
 		p.Unit = "fast-https.exe"
 	}
+	// 9F.3 / 9F.6 / 9F.7: 维护期或紧急停用期间严禁重启；维护期清空健康基线，退出后须重新获取有效样本。
+	if blocked, reason := st.maintenanceBlockState(s.Now); blocked {
+		c.baseline = ""
+		p.Decision, p.Reason = "deny", reason
+		return p, nil
+	}
+	if cfg.EmergencyPaused {
+		p.Decision, p.Reason = "deny", "emergency_paused"
+		return p, nil
+	}
 	if s.Intent != "running" || sample.evidence.HealthPort != cfg.HealthPort {
 		c.baseline = ""
 	}

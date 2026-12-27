@@ -216,6 +216,7 @@ func ReadAdjustmentPolicy(configPath string) (AdjustmentPolicyView, error) {
 			var doc struct {
 				AllowManualAdjustment *bool `json:"allow_manual_adjustment"`
 				MaintenanceActive     *bool `json:"maintenance_active"`
+				EmergencyPaused       *bool `json:"emergency_paused"`
 			}
 			if jerr := json.Unmarshal(raw, &doc); jerr != nil {
 				return out, jerr
@@ -225,6 +226,9 @@ func ReadAdjustmentPolicy(configPath string) (AdjustmentPolicyView, error) {
 				out.AllowManualAdjustment = *doc.AllowManualAdjustment
 			}
 			if doc.MaintenanceActive != nil && *doc.MaintenanceActive {
+				out.MaintenanceActive = true
+			}
+			if doc.EmergencyPaused != nil && *doc.EmergencyPaused {
 				out.MaintenanceActive = true
 			}
 		} else if !os.IsNotExist(err) {

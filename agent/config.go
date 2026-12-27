@@ -19,6 +19,16 @@ type Config struct {
 	ManagerScope         string `json:"manager_scope"`
 	AutoRestartHang       bool   `json:"auto_restart_hang"`
 	AllowManualAdjustment bool   `json:"allow_manual_adjustment"`
+	PermissionPreset      string `json:"permission_preset"`
+	EmergencyPaused       bool   `json:"emergency_paused"`
+	AutoRateLimit         bool   `json:"auto_rate_limit"`
+	AutoRevokeRateLimit   bool   `json:"auto_revoke_rate_limit"`
+	AutoAdjustmentDryRun  *bool  `json:"auto_adjustment_dry_run,omitempty"`
+	AutoRateMin           int    `json:"auto_rate_min,omitempty"`
+	AutoRateMax           int    `json:"auto_rate_max,omitempty"`
+	AutoMaxDurationSecs   int    `json:"auto_max_duration_seconds,omitempty"`
+	AutoCooldownSecs      int    `json:"auto_cooldown_seconds,omitempty"`
+	AutoMaxExecPerHour    int    `json:"auto_max_executions_per_hour,omitempty"`
 	HealthPort           int    `json:"health_port"`
 	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
 	MonitorDir           string `json:"monitor_dir"`
@@ -125,11 +135,41 @@ func applyEnv(cfg *Config) {
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_ALLOW_MANUAL_ADJUSTMENT"))); v == "1" || v == "true" {
 		cfg.AllowManualAdjustment = true
 	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_EMERGENCY_PAUSED"))); v == "1" || v == "true" {
+		cfg.EmergencyPaused = true
+	}
 }
 
 func mergeConfig(cfg *Config, file Config) {
 	cfg.AutoRestartHang = file.AutoRestartHang
 	cfg.AllowManualAdjustment = file.AllowManualAdjustment
+	if strings.TrimSpace(file.PermissionPreset) != "" {
+		cfg.PermissionPreset = strings.TrimSpace(file.PermissionPreset)
+	}
+	if file.EmergencyPaused {
+		cfg.EmergencyPaused = true
+	}
+	cfg.AutoRateLimit = file.AutoRateLimit
+	cfg.AutoRevokeRateLimit = file.AutoRevokeRateLimit
+	if file.AutoAdjustmentDryRun != nil {
+		v := *file.AutoAdjustmentDryRun
+		cfg.AutoAdjustmentDryRun = &v
+	}
+	if file.AutoRateMin > 0 {
+		cfg.AutoRateMin = file.AutoRateMin
+	}
+	if file.AutoRateMax > 0 {
+		cfg.AutoRateMax = file.AutoRateMax
+	}
+	if file.AutoMaxDurationSecs > 0 {
+		cfg.AutoMaxDurationSecs = file.AutoMaxDurationSecs
+	}
+	if file.AutoCooldownSecs > 0 {
+		cfg.AutoCooldownSecs = file.AutoCooldownSecs
+	}
+	if file.AutoMaxExecPerHour > 0 {
+		cfg.AutoMaxExecPerHour = file.AutoMaxExecPerHour
+	}
 	cfg.HealthPort = file.HealthPort
 	cfg.ModelAnalysis = file.ModelAnalysis
 	if file.ModelDisabled {

@@ -70,7 +70,7 @@ func OpenStore(dir string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) migrate() error {
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12, s.migrateV13, s.migrateV14}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12, s.migrateV13, s.migrateV14, s.migrateV15}
 	// 已是最新版本时只读快速返回，避免无谓争抢写锁。
 	var current int
 	if err := s.db.QueryRow(`SELECT version FROM agent_schema WHERE id = 1`).Scan(&current); err == nil && current >= len(steps) {

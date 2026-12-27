@@ -198,7 +198,9 @@ func buildAdjustmentPreview(dir string, item agentview.AdjustmentItem, policy ag
 		reasons = append(reasons, "read_only_mode: 当前为只读模式，需先显式开启手动调节授权（allow_manual_adjustment）")
 	}
 	if policy.MaintenanceActive {
-		reasons = append(reasons, "maintenance_active: 当前处于维护模式，禁止执行新调节")
+		reasons = append(reasons, "maintenance_active: 当前处于维护模式或紧急暂停状态，禁止执行新调节")
+	} else if mnt, merr := agentview.ReadMaintenanceStatus(dir, now); merr == nil && mnt.AutomationPaused {
+		reasons = append(reasons, "maintenance_active: 当前处于计划维护或维护退出待复核阶段，禁止执行新调节")
 	}
 	if item.Status != "suggested" {
 		reasons = append(reasons, fmt.Sprintf("status_not_suggested: 当前状态为 %s", item.Status))
@@ -284,6 +286,9 @@ func runAgentAdjustmentApprove(cmd *cobra.Command, id string) error {
 	policy, err := agentview.ReadAdjustmentPolicy(cfgPath)
 	if err != nil {
 		return &cli.CLIError{Command: command, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
+	}
+	if mnt, merr := agentview.ReadMaintenanceStatus(dir, time.Now().UTC()); merr == nil && mnt.AutomationPaused {
+		policy.MaintenanceActive = true
 	}
 	if !policy.AllowManualAdjustment {
 		return &cli.CLIError{Command: command, Code: cli.CodePermissionDenied, Message: "manual adjustment is disabled (read-only mode); enable allow_manual_adjustment first"}

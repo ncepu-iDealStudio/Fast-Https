@@ -197,7 +197,7 @@ func TestConcurrentOpenStoreMigration(t *testing.T) {
 				errs <- verr
 				return
 			}
-			if v != 14 {
+			if v != 15 {
 				errs <- errors.New("unexpected schema version")
 			}
 		}()
