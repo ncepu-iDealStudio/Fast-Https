@@ -5,6 +5,7 @@
 import { computed, ref } from 'vue';
 import { Activity, AlertTriangle, CheckCircle2, Play, RefreshCw, ShieldAlert } from '@lucide/vue';
 import FhButton from '../../../components/ui/FhButton.vue';
+import FhSelect from '../../../components/ui/FhSelect.vue';
 import { useI18n } from '../../../composables/useI18n';
 import { runCommand } from '../../../services/api/command';
 import type { AgentPanel } from '../../../services/api/agent';
@@ -70,6 +71,10 @@ const verdict = computed(() => classifyEvidenceVerdict(
 const probeAddr = ref('');
 const probePath = ref('/health');
 const probeScheme = ref<'http' | 'https'>('http');
+const schemeOptions = [
+  { value: 'http', label: 'http' },
+  { value: 'https', label: 'https' },
+] as const;
 const probeBusy = ref(false);
 const probeResult = ref<ProbeOnceResult | null>(null);
 const probeErr = ref('');
@@ -204,10 +209,13 @@ async function runManualProbe(): Promise<void> {
       <div class="probe-manual">
         <small>{{ t('agent.probe.manualTitle') }}</small>
         <div class="row">
-          <select v-model="probeScheme" :aria-label="t('agent.probe.scheme')">
-            <option value="http">http</option>
-            <option value="https">https</option>
-          </select>
+          <FhSelect
+            :model-value="probeScheme"
+            :options="schemeOptions"
+            :aria-label="t('agent.probe.scheme')"
+            mono
+            @update:model-value="(v) => { probeScheme = v === 'https' ? 'https' : 'http'; }"
+          />
           <input v-model="probeAddr" class="mono" :placeholder="t('agent.probe.addrPh')" :aria-label="t('agent.probe.addrPh')" />
           <input v-model="probePath" class="mono" :placeholder="'/health'" :aria-label="t('agent.probe.pathPh')" />
           <FhButton size="small" :loading="probeBusy" :disabled="!probeAddr.trim()" @click="runManualProbe">

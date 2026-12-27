@@ -1,0 +1,98 @@
+/* FhSelect.vue —— Reka UI Select 原语外观层，与毛玻璃浮层和深浅主题保持一致。 */
+.fh-select__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 10px 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--dur-1) var(--ease),
+    background-color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+}
+.fh-select__trigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+.fh-select__trigger:focus-visible,
+.fh-select__trigger[data-state="open"] {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.fh-select__trigger:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.fh-select__arrow {
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.fh-select__trigger[data-state="open"] .fh-select__arrow {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.fh-select__content {
+  z-index: 80;
+  min-width: max(var(--reka-select-trigger-width), 112px);
+  max-height: 280px;
+  overflow: hidden;
+  padding: 4px;
+  background: var(--glass-strong);
+  backdrop-filter: blur(24px) saturate(1.5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+  animation: fh-select-in .16s var(--ease);
+}
+.fh-select__viewport {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fh-select__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.fh-select__item[data-highlighted] {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.fh-select__item[data-state="checked"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.fh-select__check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+@keyframes fh-select-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fh-select__content, .fh-select__arrow { animation: none; transition: none; }
+}

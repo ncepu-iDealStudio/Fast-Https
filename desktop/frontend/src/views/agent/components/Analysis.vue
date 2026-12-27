@@ -9,6 +9,7 @@ import { computed, ref, watch } from 'vue';
 import { BarChart3, Eye, FileText, RefreshCw, Sparkles } from '@lucide/vue';
 import FhButton from '../../../components/ui/FhButton.vue';
 import FhDialog from '../../../components/ui/FhDialog.vue';
+import FhSelect from '../../../components/ui/FhSelect.vue';
 import { useI18n } from '../../../composables/useI18n';
 import { runCommand } from '../../../services/api/command';
 import { messageOf } from '../../../services/api/base';
@@ -39,6 +40,18 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const preset = ref<ReportPreset>('1h');
 const baseline = ref<BaselineMode>('auto');
+const presetOptions = computed(() => [
+  { value: '1h', label: t('agent.analysis.preset.1h') },
+  { value: '6h', label: t('agent.analysis.preset.6h') },
+  { value: 'today', label: t('agent.analysis.preset.today') },
+  { value: '7d', label: t('agent.analysis.preset.7d') },
+]);
+const baselineOptions = computed(() => [
+  { value: 'auto', label: t('agent.analysis.base.auto') },
+  { value: 'last_week', label: t('agent.analysis.base.last_week') },
+  { value: 'previous', label: t('agent.analysis.base.previous') },
+  { value: 'none', label: t('agent.analysis.base.none') },
+]);
 const site = ref(props.initialSite ?? '');
 const incidentId = ref(props.initialIncidentId ?? '');
 const allSections: ReportSection[] = ['traffic', 'latency', 'errors', 'resources', 'incidents'];
@@ -153,21 +166,21 @@ const pct = (v?: number) => (v == null ? dash : (v * 100).toFixed(2) + '%');
       <div class="row">
         <label>
           <span>{{ t('agent.analysis.range') }}</span>
-          <select v-model="preset">
-            <option value="1h">{{ t('agent.analysis.preset.1h') }}</option>
-            <option value="6h">{{ t('agent.analysis.preset.6h') }}</option>
-            <option value="today">{{ t('agent.analysis.preset.today') }}</option>
-            <option value="7d">{{ t('agent.analysis.preset.7d') }}</option>
-          </select>
+          <FhSelect
+            :model-value="preset"
+            :options="presetOptions"
+            :aria-label="t('agent.analysis.range')"
+            @update:model-value="(v) => { preset = v as ReportPreset; }"
+          />
         </label>
         <label>
           <span>{{ t('agent.analysis.baseline') }}</span>
-          <select v-model="baseline">
-            <option value="auto">{{ t('agent.analysis.base.auto') }}</option>
-            <option value="last_week">{{ t('agent.analysis.base.last_week') }}</option>
-            <option value="previous">{{ t('agent.analysis.base.previous') }}</option>
-            <option value="none">{{ t('agent.analysis.base.none') }}</option>
-          </select>
+          <FhSelect
+            :model-value="baseline"
+            :options="baselineOptions"
+            :aria-label="t('agent.analysis.baseline')"
+            @update:model-value="(v) => { baseline = v as BaselineMode; }"
+          />
         </label>
         <label>
           <span>{{ t('agent.analysis.site') }}</span>

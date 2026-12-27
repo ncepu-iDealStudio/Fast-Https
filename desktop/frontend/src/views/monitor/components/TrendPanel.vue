@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { RefreshCw } from '@lucide/vue';
 import FhButton from '../../../components/ui/FhButton.vue';
+import FhSelect from '../../../components/ui/FhSelect.vue';
 import { useI18n } from '../../../composables/useI18n';
 import { usePolling } from '../../../composables/usePolling';
 import { runCommand } from '../../../services/api/command';
@@ -34,6 +35,7 @@ const emit = defineEmits<{
 const { t, lang } = useI18n();
 const metric = ref<Metric>('qps');
 const choices = computed<readonly Metric[]>(() => (props.site ? SITE_METRICS : ALL_METRICS));
+const metricOptions = computed(() => choices.value.map((key) => ({ value: key, label: t(`metrics.plot.${key}`) })));
 const minutes = ref(15);
 const now = Date.now();
 const localInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -189,9 +191,12 @@ const ticks = computed(() => [0, .25, .5, .75, 1].map(part => {
       </button>
     </div>
     <div class="trends__tools">
-      <select v-model="metric" :aria-label="t('metrics.trends')">
-        <option v-for="key in choices" :key="key" :value="key">{{ t(`metrics.plot.${key}`) }}</option>
-      </select>
+      <FhSelect
+        :model-value="metric"
+        :options="metricOptions"
+        :aria-label="t('metrics.trends')"
+        @update:model-value="(v) => { metric = v as Metric; }"
+      />
       <div class="trends__ranges">
         <button v-for="n in [15, 60, 360, 1440, 10080, 0]" :key="n" :aria-pressed="minutes === n"
           @click="minutes = n">{{ t(`metrics.range.${n}`) }}</button>
