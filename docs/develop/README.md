@@ -21,6 +21,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [code-audit-2026-12-27.md](plans/code-audit-2026-12-27.md) | 2026-12-27 全仓库深度代码审计报告：涵盖核心数据面、13 个功能模块、配置/管理/CLI、Monitor/Agent、桌面端与打包构建的 Critical/High/Medium/Low 缺陷及热路径优化清单 |
 | [tech-debt-master-plan.md](plans/tech-debt-master-plan.md) | 全仓库技术债务总清单：基线失败测试、安全/并发/性能隐患、必须补齐的功能、CI/打包/依赖/文档债务，统一编号与分期里程碑，并复核既有安全计划状态 |
 | [security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md) | 安全漏洞与程序缺陷修复的遗留项：S-01 ~ S-30 复核后仍未闭环的 23 个子项（走私边界、缓存续期、限流放行、状态锁、权限、托盘退出、PID 校验等） |
 | [performance-followup.md](plans/performance-followup.md) | 精简与性能优化的遗留项：M0 基线、日志降本、HTTP/1 热路径、代理 I/O、并发与结构收敛 |
