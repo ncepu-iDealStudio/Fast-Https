@@ -183,6 +183,7 @@ type Path struct {
 	SymlinkPolicy string
 	Index         []string
 	Rewrite       string
+	RewriteStatus int
 	Trys          []Try
 	ProxyData     string
 	ProxyPeers    []string

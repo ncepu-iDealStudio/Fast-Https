@@ -557,10 +557,22 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 					return fmt.Errorf("%s: location[%d].proxy_pass mixes http and https", where, i)
 				}
 			}
-		case "rewrite", "devmod":
+		case "rewrite":
+			if loc.RewriteStatus != 0 {
+				switch loc.RewriteStatus {
+				case 301, 302, 307, 308:
+				default:
+					return fmt.Errorf("%s: location[%d].rewrite_status must be one of 301, 302, 307, 308: got %d", where, i, loc.RewriteStatus)
+				}
+			}
+		case "devmod":
 			// valid and no extra required fields for minimal validator
 		default:
 			return fmt.Errorf("%s: location[%d].type is invalid: %s", where, i, typeStr)
+		}
+
+		if loc.RewriteStatus != 0 && typeStr != "rewrite" {
+			return fmt.Errorf("%s: location[%d].rewrite_status is only valid for type \"rewrite\"", where, i)
 		}
 
 		if err := validateLocationProxySSL(typeStr, loc.ProxyPass.First(), &loc.ProxySSL, certBaseDir, rootBaseDir, opts, where, i); err != nil {

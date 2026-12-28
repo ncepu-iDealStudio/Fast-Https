@@ -189,7 +189,7 @@
 - [ ] **STA-010** [P2][功能缺失] 未使用预压缩文件（`.gz`/`.br` 旁路文件，即 nginx `gzip_static`） — `modules/static` — 每次实时压缩浪费 CPU — 存在同名预压缩文件且客户端接受时直接发送。
 - [x] **STA-011** 已合并到 DOC-002。
 - [ ] **STA-012** [P2][安全] 压缩已压缩类型/含秘密页面的 BREACH 风险未评估 — `modules/compress` — 已有 `zip_skip_types` 跳过列表（`modules/static/compression.go:18`、`modules/proxy/compress.go:53`），但对含 CSRF token 的动态 HTML 压缩有 BREACH 风险且无最小长度阈值 — 评估默认跳过列表是否覆盖常见已压缩类型，增加最小压缩长度，并在文档中说明 BREACH 风险。
-- [ ] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
+- [x] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
 - [ ] **STA-014** [P2][可观测性] `rewrite`、`dev_mod` 响应漏记访问日志（S-29） — `modules/rewrite/rewrite.go:15-40`、`modules/dev_mod/dev_mod.go:15-20` — 补访问日志。
 
 ---

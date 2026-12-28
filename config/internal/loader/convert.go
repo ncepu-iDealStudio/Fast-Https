@@ -291,6 +291,7 @@ func convertPath(jl schema.Path) model.Path {
 		SymlinkPolicy:  model.NormalizeSymlinkPolicy(jl.SymlinkPolicy),
 		Index:          jl.Index,
 		Rewrite:        jl.Rewrite,
+		RewriteStatus:  jl.RewriteStatus,
 		Trys:           jl.Try,
 		ProxyData:      proxyAddr,
 		ProxyPeers:     peers,
