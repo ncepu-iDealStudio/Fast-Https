@@ -200,6 +200,7 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 
 	name := file.Name()
 	lastModified := modtime.UTC().Format(http.TimeFormat)
+	etag := buildWeakETag(file_size, modtime)
 
 	// 304/416 无正文：h2 交给协议层统一写出，h1 直接写头返回
 	writeNoBody := func(code int, reason string) int {
@@ -218,23 +219,37 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		return 1
 	}
 
-	// 条件请求：If-Modified-Since 不早于文件修改时间 → 304
-	if ims := rr.Req.HeaderFold("If-Modified-Since"); ims != "" {
-		if t, err := http.ParseTime(ims); err == nil && !modtime.Truncate(time.Second).After(t) {
-			file.Close()
-			writeHeader(&rr, 304, "Not Modified")
-			rr.Res.SetHeader("Last-Modified", lastModified)
-			rr.Res.SetHeader("Connection", connection)
-			return writeNoBody(304, "Not Modified")
+	// 条件请求按 RFC 9110 §13.2.2 优先级判定：
+	// 若携带 If-None-Match，仅以 ETag 弱比较为准并忽略 If-Modified-Since；
+	// 未携带 If-None-Match 时才回退检查 If-Modified-Since。
+	notModified := false
+	if rr.Req != nil {
+		if inm := strings.TrimSpace(rr.Req.HeaderFold("If-None-Match")); inm != "" {
+			notModified = matchIfNoneMatch(inm, etag)
+		} else if ims := strings.TrimSpace(rr.Req.HeaderFold("If-Modified-Since")); ims != "" {
+			if t, err := http.ParseTime(ims); err == nil && !modtime.Truncate(time.Second).After(t) {
+				notModified = true
+			}
 		}
+	}
+	if notModified {
+		file.Close()
+		writeHeader(&rr, 304, "Not Modified")
+		rr.Res.SetHeader("ETag", etag)
+		rr.Res.SetHeader("Last-Modified", lastModified)
+		if lisdata.Zip != config.ZIP_NONE {
+			rr.Res.SetHeader("Vary", "Accept-Encoding")
+		}
+		rr.Res.SetHeader("Connection", connection)
+		return writeNoBody(304, "Not Modified")
 	}
 
 	// Range 只对 GET 生效；存在 Range 时跳过压缩协商（单段范围）。
 	rngStart, rngEnd := int64(-1), int64(-1)
 	if rr.Req != nil && rr.Req.Method == "GET" {
 		if spec := rr.Req.HeaderFold("Range"); spec != "" {
-			// 当前静态响应只提供 Last-Modified。If-Range 需精确匹配到秒，
-			// 无法验证的实体标签、无效日期或文件变更均回退完整响应。
+			// RFC 9110 §13.1.5 要求 If-Range 使用强比较：弱 ETag 不得匹配 If-Range，
+			// 因此这里仅验证 Last-Modified 日期，弱 ETag、无效日期或文件变更均回退完整响应。
 			if validator := rr.Req.HeaderFold("If-Range"); validator != "" {
 				t, err := http.ParseTime(validator)
 				if err != nil || !modtime.Truncate(time.Second).Equal(t) {
@@ -313,6 +328,7 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	rr.Res.SetHeader("Content-Type", contentType)
 	rr.Res.SetHeader("Content-Length", strconv.FormatInt(payloadLen, 10))
 	rr.Res.SetHeader("Accept-Ranges", "bytes")
+	rr.Res.SetHeader("ETag", etag)
 	rr.Res.SetHeader("Last-Modified", lastModified)
 	if !stream {
 		rr.Res.SetHeader("Content-Encoding", encoding)
