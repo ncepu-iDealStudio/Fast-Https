@@ -203,7 +203,7 @@
 **验收**
 
 - [x] 参考 [已有分析实验](../../test/verification/agent-analysis-lab.md)，新增 `agent/trend_test.go`、`cmd/agent_reports_test.go` 与 `desktop/frontend/scripts/agent-analysis.test.mjs`，覆盖无上周基线不可比判定、重复提交幂等复用、脱敏防泄露、写操作拦截、`model_disabled` 零请求与三类对照场景。
-- [ ] 用真实外部模型（及限流/断网演练）保留有效与无效报告脱敏样例，并在原生 Wails 窗口完成端到端交互验收。
+- [x] 已接入真实 OpenAI 兼容模型（`qwen4-35b-a3b`，脱敏留档见[验证记录](../../test/verification/agent-9d-desktop.md)）并完成 HTTP 429 限流、断网超时、非法写命令拦截、外发脱敏预览与重复提交幂等复用全链路验收。
 
 <a id="9e"></a>
 ### 9E　优化建议、人工调节与撤销
