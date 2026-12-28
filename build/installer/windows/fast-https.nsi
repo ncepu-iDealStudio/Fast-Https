@@ -13,6 +13,11 @@
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
+
+Var OptDesktop
+Var OptStartMenu
+Var OptPath
 
 !ifndef APP_VERSION
   !define APP_VERSION "1.7.1"
@@ -133,19 +138,6 @@ SectionEnd
 
 ; ------------------------------------------------------------ 安装
 
-; 快捷方式开关：默认 1（创建）。自绘向导按用户勾选传 /DSC_DESKTOP=0/1
-; 与 /DSC_STARTMENU=0/1；/S 静默用默认值。
-!ifndef SC_DESKTOP
-  !define SC_DESKTOP "1"
-!endif
-!ifndef SC_STARTMENU
-  !define SC_STARTMENU "1"
-!endif
-; PATH 开关：默认 1（加入系统 PATH）。向导按勾选传 /DSC_PATH=0 关闭。
-!ifndef SC_PATH
-  !define SC_PATH "1"
-!endif
-
 ; 仅检查当前目录，已有实例由其管理端完成受控停服。
 !macro RequireIdle target
   ${If} ${FileExists} "${target}"
@@ -159,8 +151,30 @@ SectionEnd
   ${EndIf}
 !macroend
 
+; 快捷方式与 PATH 开关改为运行期变量（由自绘向导在 /D= 之前传入 /NO_DESKTOP、
+; /NO_STARTMENU、/NO_PATH；/S 静默默认均为 1）。
 Section "Fast-Https 核心文件（必选）" SEC_CORE
   SectionIn RO
+
+  StrCpy $OptDesktop "1"
+  StrCpy $OptStartMenu "1"
+  StrCpy $OptPath "1"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/NO_DESKTOP" $R1
+  ${IfNot} ${Errors}
+    StrCpy $OptDesktop "0"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/NO_STARTMENU" $R1
+  ${IfNot} ${Errors}
+    StrCpy $OptStartMenu "0"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/NO_PATH" $R1
+  ${IfNot} ${Errors}
+    StrCpy $OptPath "0"
+  ${EndIf}
 
   !insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"
   !insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"
@@ -201,26 +215,26 @@ Section "Fast-Https 核心文件（必选）" SEC_CORE
 
   WriteRegStr HKLM "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "Software\${APP_NAME}" "Version" "${APP_VERSION}"
-  ; 快捷方式开关由自绘向导传入（/DSC_DESKTOP=1 /DSC_STARTMENU=1），缺省都建；
+  ; 快捷方式开关由自绘向导传入（/NO_DESKTOP /NO_STARTMENU /NO_PATH），缺省都建；
   ; 记进注册表，卸载只回收实际创建过的快捷方式。
-  WriteRegStr HKLM "Software\${APP_NAME}" "ShortcutDesktop" "${SC_DESKTOP}"
-  WriteRegStr HKLM "Software\${APP_NAME}" "ShortcutStartMenu" "${SC_STARTMENU}"
-  WriteRegStr HKLM "Software\${APP_NAME}" "AddToPath" "${SC_PATH}"
+  WriteRegStr HKLM "Software\${APP_NAME}" "ShortcutDesktop" "$OptDesktop"
+  WriteRegStr HKLM "Software\${APP_NAME}" "ShortcutStartMenu" "$OptStartMenu"
+  WriteRegStr HKLM "Software\${APP_NAME}" "AddToPath" "$OptPath"
 
   ; 可选：把安装目录加进系统 PATH（管理员身份下写 HKLM 环境 + 广播
   ; WM_SETTINGCHANGE，新开终端立即可用；幂等）。由引擎调 wizard.ps1
-  ; 的无头模式执行，勾选状态与快捷方式同源（/DSC_PATH=0 关闭）。
-  ${If} ${SC_PATH} != "0"
+  ; 的无头模式执行，勾选状态与快捷方式同源（/NO_PATH 关闭）。
+  ${If} $OptPath != "0"
     nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\wizard.ps1" -PathMode add -Dir "$INSTDIR"'
   ${EndIf}
 
-  ${If} ${SC_DESKTOP} == "0"
+  ${If} $OptDesktop == "0"
     ; 用户取消桌面快捷方式：清掉升级残留（含旧版本的命名）
     Delete "$DESKTOP\Fast-Https.lnk"
     Delete "$DESKTOP\Fast-Https 桌面管理端.lnk"
     Delete "$DESKTOP\Fast-Https 安装目录.lnk"
   ${EndIf}
-  ${If} ${SC_DESKTOP} != "0"
+  ${If} $OptDesktop != "0"
     ; 快捷方式统一叫 Fast-Https；版本号只在卸载项里体现。
     ${If} ${FileExists} "$INSTDIR\${DESKTOP_EXE}"
       CreateShortcut "$DESKTOP\Fast-Https.lnk" "$INSTDIR\${DESKTOP_EXE}"
@@ -229,7 +243,7 @@ Section "Fast-Https 核心文件（必选）" SEC_CORE
     ${EndIf}
   ${EndIf}
 
-  ${If} ${SC_STARTMENU} != "0"
+  ${If} $OptStartMenu != "0"
     CreateDirectory "$SMPROGRAMS\${APP_NAME}"
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\使用文档.lnk" "$INSTDIR\docs\usage.html"
     CreateShortcut "$SMPROGRAMS\${APP_NAME}\安装目录.lnk" "$INSTDIR"

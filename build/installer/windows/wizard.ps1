@@ -754,24 +754,11 @@ if ($PreviewPng) {
     exit 0
 }
 
-# 无头端到端：与「安装」按钮走完全相同的引擎调用（Run-Engine，含提权）
-if ($AutoInstall) {
-    $dest = $AutoInstall
-    Write-Host ("engine: " + $Self + " /S /D=" + $dest)
-    try {
-        $code = Run-Engine $dest
-    } catch {
-        Write-Error ("engine failed to start: " + $_.Exception.Message)
-        $code = -1
-    }
-    Write-Host ("engine exit code: " + $code)
-    exit $code
-}
-
 function New-EngineProcess([string]$dest, [string[]]$extra = @()) {
     $argList = @('/S')
-    if ($dest) { $argList += ('/D=' + $dest) }
     if ($extra) { $argList += $extra }
+    # NSIS 要求 /D= 必须是最后一个参数，其后所有内容都会被视为 $INSTDIR。
+    if ($dest) { $argList += ('/D=' + $dest) }
     try {
         return Start-Process -FilePath $Self -ArgumentList $argList -Verb RunAs -PassThru
     } catch {
@@ -786,6 +773,20 @@ function Run-Engine([string]$dest, [string[]]$extra = @()) {
     if ($null -eq $p) { return 1223 }
     $p.WaitForExit()
     try { return $p.ExitCode } catch { return -1 }
+}
+
+# 无头端到端：与「安装」按钮走完全相同的引擎调用（Run-Engine，含提权）
+if ($AutoInstall) {
+    $dest = $AutoInstall
+    Write-Host ("engine: " + $Self + " /S /D=" + $dest)
+    try {
+        $code = Run-Engine $dest
+    } catch {
+        Write-Error ("engine failed to start: " + $_.Exception.Message)
+        $code = -1
+    }
+    Write-Host ("engine exit code: " + $code)
+    exit $code
 }
 
 function Update-MachinePath([string]$dir, [string]$mode) {
@@ -1088,16 +1089,16 @@ function Initialize-WelcomeScreen {
                 ($T.notEmpty -f $dest), $T.notEmptyTitle,
                 [System.Windows.Forms.MessageBoxButtons]::YesNo,
                 [System.Windows.Forms.MessageBoxIcon]::Warning)
-            if ($ans -ne [System.Windows.Forms.MessageBoxResult]::Yes) { return }
+            if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         }
         $txtPhase.Text = $T.phase1
         $txtPct.Text = '0%'
         Show-Screen $screenWorking
         $window.UpdateLayout()
         $extra = @()
-        if (-not $script:optMap.desktop) { $extra += '/DSC_DESKTOP=0' }
-        if (-not $script:optMap.startmenu) { $extra += '/DSC_STARTMENU=0' }
-        if (-not $script:optMap.addpath) { $extra += '/DSC_PATH=0' }
+        if (-not $script:optMap.desktop) { $extra += '/NO_DESKTOP' }
+        if (-not $script:optMap.startmenu) { $extra += '/NO_STARTMENU' }
+        if (-not $script:optMap.addpath) { $extra += '/NO_PATH' }
         $code = 1223
         try {
             $proc = New-EngineProcess $dest $extra
