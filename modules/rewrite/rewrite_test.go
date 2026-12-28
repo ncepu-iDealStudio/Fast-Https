@@ -13,8 +13,8 @@ import (
 	"fast-https/runtime/response"
 )
 
-// ReWriteEvent 必须回 301 + Location，且连接随后关闭
-func TestReWriteEventIssues301(t *testing.T) {
+func runRewrite(t *testing.T, method string, cfg *listener.ListenCfg) string {
+	t.Helper()
 	server, client := net.Pipe()
 	t.Cleanup(func() { _ = client.Close() })
 	ev := core.NewEvent(&listener.Listener{}, server)
@@ -24,6 +24,7 @@ func TestReWriteEventIssues301(t *testing.T) {
 		return err
 	}
 	ev.RR.Req = request.RequestInit(false)
+	ev.RR.Req.Method = method
 	ev.RR.Res = response.ResponseInit()
 
 	done := make(chan string, 1)
@@ -32,15 +33,47 @@ func TestReWriteEventIssues301(t *testing.T) {
 		done <- string(buf)
 	}()
 
-	ReWriteEvent(&listener.ListenCfg{ReWrite: "https://example.com/"}, ev)
+	ReWriteEvent(cfg, ev)
 
 	select {
 	case got := <-done:
-		if !strings.Contains(got, "301") || !strings.Contains(got, "Location: https://example.com/") {
-			t.Fatalf("redirect response: %q", got)
-		}
+		return got
 	case <-time.After(3 * time.Second):
-		t.Fatal("301 response never arrived")
+		t.Fatal("redirect response never arrived")
+		return ""
+	}
+}
+
+func TestReWriteEventStatusCodesAndMethodDefaults(t *testing.T) {
+	tests := []struct {
+		name       string
+		method     string
+		status     int
+		wantStatus string
+	}{
+		{"default_get_is_302", "GET", 0, "HTTP/1.1 302 Found"},
+		{"default_head_is_302", "HEAD", 0, "HTTP/1.1 302 Found"},
+		{"default_post_is_307", "POST", 0, "HTTP/1.1 307 Temporary Redirect"},
+		{"default_put_is_307", "PUT", 0, "HTTP/1.1 307 Temporary Redirect"},
+		{"explicit_301", "GET", 301, "HTTP/1.1 301 Moved Permanently"},
+		{"explicit_302", "POST", 302, "HTTP/1.1 302 Found"},
+		{"explicit_307", "POST", 307, "HTTP/1.1 307 Temporary Redirect"},
+		{"explicit_308", "POST", 308, "HTTP/1.1 308 Permanent Redirect"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runRewrite(t, tc.method, &listener.ListenCfg{
+				ReWrite:       "https://example.com/",
+				ReWriteStatus: tc.status,
+			})
+			if !strings.HasPrefix(got, tc.wantStatus+"\r\n") {
+				t.Fatalf("got status line from %q, want prefix %q", got, tc.wantStatus)
+			}
+			if !strings.Contains(got, "Location: https://example.com/") {
+				t.Fatalf("missing Location header in %q", got)
+			}
+		})
 	}
 }
 

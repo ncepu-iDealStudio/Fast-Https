@@ -160,6 +160,7 @@ type Path struct {
 	SymlinkPolicy  string          `json:"symlink_policy,omitempty"`
 	Index          []string        `json:"index"`
 	Rewrite        string          `json:"rewrite"`
+	RewriteStatus  int             `json:"rewrite_status,omitempty"`
 	ProxyPass      ProxyPassList   `json:"proxy_pass"`
 	ProxySetHeader []model.Header         `json:"proxy_set_header"`
 	ProxySSL       model.ProxySSL         `json:"proxy_ssl"`
