@@ -340,10 +340,11 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	}
 	rr.Res.SetHeader("Connection", connection)
 
-	// HTTP/2 由协议层负责分帧与流控，不能直接写底层连接，
-	// 把响应体交给 Res，由 EventWrite 统一写出。HEAD 不读正文，防止大文件 OOM。
+	// HTTP/2 由协议层负责分帧与流控，不能直接写底层连接。
+	// 未压缩的静态文件与 Range 响应直接把 *os.File 交给 Res.BodyReader，
+	// 由 H2 写出层通过 io.Copy 流式发送并关闭，避免大文件并发下 OOM（STA-005）。
 	if rr.Req != nil && rr.Req.H2 {
-		var body []byte
+		var loggedSize int64
 		switch {
 		case isHead:
 			if file != nil {
@@ -354,29 +355,25 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 				file.Close()
 				return -10
 			}
-			var err error
-			body, err = io.ReadAll(io.LimitReader(file, rngEnd-rngStart+1))
-			file.Close()
-			if err != nil {
-				return -10
-			}
+			rr.Res.BodyReader = file
+			rr.Res.BodyLength = rngEnd - rngStart + 1
+			loggedSize = rr.Res.BodyLength
 		case !stream:
-			body = payload
-		default:
-			var err error
-			body, err = io.ReadAll(file)
+			rr.Res.Body = payload
+			loggedSize = int64(len(payload))
+		case file_size == 0:
 			file.Close()
-			if err != nil {
-				return -10
-			}
+		default:
+			rr.Res.BodyReader = file
+			rr.Res.BodyLength = file_size
+			loggedSize = file_size
 		}
-		rr.Res.Body = body
 		if rngStart >= 0 {
 			log.Status(206)
 		} else {
 			log.Status(200)
 		}
-		log.Size(len(body))
+		log.Size(int(loggedSize))
 		return 1
 	}
 

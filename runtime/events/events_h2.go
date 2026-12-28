@@ -187,6 +187,12 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev.RR.Req.DelHeader("Expect")
 
 	EventHandler(ev, h.fif)
+	defer func() {
+		if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+			_ = ev.RR.Res.BodyReader.Close()
+			ev.RR.Res.BodyReader = nil
+		}
+	}()
 
 	// 有模块异常未写响应或未填状态行时，h2 下不得静默回 200 挂住或误导客户端。
 	if !out.written {
@@ -371,6 +377,12 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	if res == nil {
 		return nil
 	}
+	if res.BodyReader != nil {
+		defer func() {
+			_ = res.BodyReader.Close()
+			res.BodyReader = nil
+		}()
+	}
 	// 与 HTTP/1.1 写出路径保持一致，统一补齐 security.headers 安全响应头。
 	response.ApplySecurityHeaders(res)
 
@@ -378,8 +390,8 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 		if isHopByHopHeader(k) {
 			continue
 		}
-		// HEAD 保留模块给出的 Content-Length；其余交给标准库按实际写出的字节数计算。
-		if strings.EqualFold(k, "Content-Length") && s.req.Method != http.MethodHead {
+		// HEAD 以及流式文件响应保留模块给出的 Content-Length；其余交给标准库按实际写出的字节数计算。
+		if strings.EqualFold(k, "Content-Length") && s.req.Method != http.MethodHead && res.BodyReader == nil {
 			continue
 		}
 		if strings.EqualFold(k, "Set-Cookie") && len(res.SetCookies) > 1 {
@@ -394,7 +406,18 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	// HTTP/2 流级错误（RST_STREAM 等）目前还分不清，不单独计数，留给后续步骤。
 	s.w.WriteHeader(statusFromFirstLine(res.FirstLine))
 
-	if s.req.Method == http.MethodHead || len(res.Body) == 0 {
+	if s.req.Method == http.MethodHead {
+		return nil
+	}
+	if res.BodyReader != nil {
+		if res.BodyLength > 0 {
+			_, err := io.Copy(s.w, io.LimitReader(res.BodyReader, res.BodyLength))
+			return err
+		}
+		_, err := io.Copy(s.w, res.BodyReader)
+		return err
+	}
+	if len(res.Body) == 0 {
 		return nil
 	}
 	_, err := s.w.Write(res.Body)

@@ -180,8 +180,8 @@
 - [x] **STA-001** [P1][缺陷] 静态文件无 ETag，`If-None-Match` 不支持 — `modules/static/static.go:221,307` — 仅靠秒级 `Last-Modified` 验证 — 生成弱 ETag（size+mtime），实现 RFC 9110 §13.2.2 条件优先级。
 - [x] **STA-002** 静态文件按秒校验 If-Range，验证失败返回完整响应。
 - [ ] **STA-003** [P2][缺陷] 多段 Range 被静默忽略 — `modules/static/static.go:410` — 行为未定义 — 实现 `multipart/byteranges` 或明确返回整文件并记录。
-- [x] **STA-004** [P2][缺陷] `int(payloadLen)` 在 32 位平台超大文件溢出 — `modules/static/static.go:307` — 错误的 `Content-Length` — 使用 `strconv.FormatInt(int64)`。
-- [ ] **STA-005** [P1][性能] HTTP/2 静态响应把整个文件读入内存 — `modules/static/static.go:338` — 大文件并发下内存暴涨 — 流式写出（`io.Copy` 到 ResponseWriter）。
+- [ ] **STA-004** [P2][缺陷] `int(payloadLen)` 在 32 位平台超大文件溢出 — `modules/static/static.go:307` — 错误的 `Content-Length` — 使用 `strconv.FormatInt(int64)`。
+- [x] **STA-005** [P1][性能] HTTP/2 静态响应把整个文件读入内存 — `modules/static/static.go:338` — 大文件并发下内存暴涨 — 流式写出（`io.Copy` 到 ResponseWriter）。
 - [ ] **STA-006** [P2][性能] 压缩完整缓冲输出 — `modules/compress/compress.go:32` — 大文件压缩占用双倍内存 — 流式压缩或设置压缩大小上限 `gzip_max_size`。
 - [ ] **STA-007** [P2][可维护性] `getResBytes` 268 行（全仓最长） — `modules/static/static.go:131` — 条件请求、Range、压缩、HEAD、日志混在一起 — 拆为 `resolveFile`/`evalConditional`/`evalRange`/`writeBody`。
 - [ ] **STA-008** [P2][可靠性] 静态写出路径 15 处错误被忽略 — `modules/static/static.go:41,46,73,76,224,239,273,326,331,340,360,369,373,376,387`（G104） — 客户端断开等错误不可见 — 统一处理并计数。
