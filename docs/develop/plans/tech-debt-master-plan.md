@@ -499,7 +499,7 @@
 
 ### 12.1 测试缺口
 
-- [ ] **QA-001** [P1][测试] 关键协议解析缺 fuzz 测试 — `runtime/request`（`ParseHeader`、`ReadChunked`、`NormalizePath`）、`infra/jsonc` — 增加 `go test -fuzz` 目标，并把语料加入 `testdata/fuzz`。
+- [x] **QA-001** [P1][测试] 关键协议解析缺 fuzz 测试 — `runtime/request`（`ParseHeader`、`ReadChunked`、`NormalizePath`）、`infra/jsonc` — 增加 `go test -fuzz` 目标，并把语料加入 `testdata/fuzz`。
 - [ ] **QA-002** [P1][测试] 缺请求走私差分测试 — S-01 — 用多种 CL/TE 组合对比 fast-https 与上游的边界解析。
 - [ ] **QA-003** [P2][测试] 缺性能基准基线（M0） — performance-followup PERF-001/002 — 建立 Header 解析、静态、代理、gzip 的 benchmark 与 `wrk` 基线。
 - [ ] **QA-004** [P2][测试] 全量 `-race` 从未跑过（V2） — `cli-monitor-followup.md:34` — 纳入 CI。
