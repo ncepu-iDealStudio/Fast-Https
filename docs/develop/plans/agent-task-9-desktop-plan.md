@@ -253,7 +253,7 @@
 
 - [x] 新增 `agent/automation_test.go`、`management/agentview/automation_test.go`、`cmd/agent_automation_test.go` 与 `desktop/frontend/scripts/agent-automation.test.mjs`（见[验证记录](../../test/verification/agent-9f-desktop.md)），覆盖维护期/维护后待复核/紧急停用误重启=0、全部后端不可达但本机探针正常时 Server 重启=0、dry-run 零写入、无授权/失联/冲突/管理员改值/冷却/上限阻断及模拟检查 `real_restarts=0`。
 - [x] 在 Windows 真实进程下完成 9F 实机闭环：`agent recovery check`（`real_restarts=0`）、全部后端 503 但本机独立静态探针 200 时 Server 零重启、计划维护期手动停服后退出保持 `pending_recheck` 且不误拉起、`automation pause/resume` 均实测通过（见[验证记录](../../test/verification/agent-9f-desktop.md)）。
-- [ ] 在 Linux `systemd` 托管环境下补充权限不足与真实进程卡死注入复演。
+- [ ] （延后 / 需 Linux 环境）在 Linux `systemd` 托管环境下补充权限不足与真实进程卡死注入复演（当前 Windows 宿主机未部署 Linux / WSL2 `systemd`，暂无法在本机执行，留待后续 Linux 主机或 CI 补验）。
 
 ## 三、每阶段的检查与交接
 

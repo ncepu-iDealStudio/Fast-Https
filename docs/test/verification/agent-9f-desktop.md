@@ -30,4 +30,4 @@
 - **只读恢复检查清单（零重启）**：针对独立静态健康端口 `18089`（`/fast-https-health.txt` 返回 `200 fast-https-ok`）运行 `agent recovery check --json`，实测 `real_restarts=0`，`independent_static_health`、`local_runtime_endpoint`、`supervisor_and_identity`、`config_validation` 均通过。
 - **四通道隔离验证**：同时将后端甲（19101）与后端乙（19102）全部切为 503 故障，连续请求 `/api/outage` 期间本机静态健康页保持 `200 fast-https-ok`，运行中 `fast-https.exe` PID 全程未变（**0 次误重启**）。
 - **计划维护与手动停服保护**：执行 `agent maintenance start --yes` 后手动停止 `fast-https.exe`，再执行 `agent maintenance end --yes`；退出复核检测到服务未运行，自动转入 `pending_recheck=true` 且保持 `automation_paused=true`，**绝未自动拉起已手动停服的实例**；`agent automation pause/resume --yes` 验证通过。
-- **剩余跨平台项**：Linux `systemd` 权限不足与真实进程卡死注入复演（需 Linux 主机或 WSL2/systemd 环境）。
+- **延后说明（Linux `systemd` 暂不具备条件）**：当前开发与验收环境为无 Linux / WSL2 `systemd` 的 Windows 宿主机，Linux `systemd` 权限不足与真实进程卡死注入复演目前暂无法实现，已明确列为跨平台延后验证项，待后续接入 Linux 主机或带 `systemd` 的 CI 环境补测。
