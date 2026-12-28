@@ -140,9 +140,11 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	out := &h2ResponseWriter{w: w, req: r}
 	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
 
-	// S-12b：HTTP/2 单连接多路复用，第 2 个及后续流必须先于 431/413/400 校验复检黑名单与全局限流，
-	// 避免封禁/超限客户端在已有连接上靠畸形/超大流绕过连接级拦截。
-	if h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
+	// S-12b：HTTP/2 单连接多路复用，非受信直连的第 2 个及后续流先于 431/413/400 校验复检黑名单与全局限流；
+	// SAFE-006：来自受信代理的流在 fillRequest 拿到 X-Forwarded-For / X-Real-IP 后再按真实客户端 IP 统一检查。
+	trustedPeer := h.conn != nil && h.conn.RemoteAddr() != nil &&
+		config.Current().Proxy.IsRealIPTrusted(h.conn.RemoteAddr().String())
+	if !trustedPeer && h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
 		metrics.NoteRejected()
 		return
 	}
@@ -185,6 +187,11 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 期望已在本机满足（协议栈在首次读 body 时自动发 100），
 	// 转发给上游前去掉，避免上游再回一个 100。
 	ev.RR.Req.DelHeader("Expect")
+
+	if trustedPeer && !h.fif.Fif.ConnFilter(ev) {
+		metrics.NoteRejected()
+		return
+	}
 
 	EventHandler(ev, h.fif)
 	defer func() {

@@ -100,7 +100,7 @@ func logReject(ev *core.Event, reason, rule string) {
 	var conn net.Conn
 	if ev != nil && ev.Conn != nil {
 		conn = ev.Conn
-		remoteIP = RemoteIP(ev)
+		remoteIP = ClientIP(ev)
 	}
 	logging.Safe().Warn().
 		Str(logging.FieldRemoteAddr, remoteIP).

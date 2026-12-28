@@ -3,6 +3,7 @@
 package model
 
 import (
+	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -293,6 +294,8 @@ type ForwardedForConfig struct {
 // PreserveHost 用指针区分「没写」（默认 true）与显式 false。
 type ProxyConfig struct {
 	TrustedProxies    []string           `json:"trusted_proxies"`
+	RealIPHeader      string             `json:"real_ip_header,omitempty"`
+	SetRealIPFrom     []string           `json:"set_real_ip_from,omitempty"`
 	ForwardedFor      ForwardedForConfig `json:"forwarded_for"`
 	PreserveHost      *bool              `json:"preserve_host"`
 	UpstreamTimeout   int                `json:"upstream_timeout"`
@@ -308,11 +311,62 @@ func (p ProxyConfig) PreserveHostEnabled() bool {
 // 网段列表，只在进程内使用，不参与 JSON 序列化。
 type Proxy struct {
 	TrustedProxies      []string
+	RealIPHeader        string
+	SetRealIPFrom       []string
 	ForwardedForMaxHops int
 	PreserveHost        bool
 	UpstreamTimeout     int
 	TunnelIdleTimeout   int
 	TrustedPrefixes     []netip.Prefix
+	RealIPPrefixes      []netip.Prefix
+}
+
+// EffectiveRealIPPrefixes 返回用于提取真实客户端 IP 的受信代理网段列表：
+// 优先使用 set_real_ip_from；若显式配置了 real_ip_header 且未单设 set_real_ip_from，则复用 trusted_proxies。
+func (p Proxy) EffectiveRealIPPrefixes() []netip.Prefix {
+	if len(p.RealIPPrefixes) > 0 {
+		return p.RealIPPrefixes
+	}
+	if strings.TrimSpace(p.RealIPHeader) != "" {
+		return p.TrustedPrefixes
+	}
+	return nil
+}
+
+// EffectiveRealIPHeader 返回提取真实客户端 IP 所用的请求头名（未配置 set_real_ip_from/real_ip_header 时为空）。
+func (p Proxy) EffectiveRealIPHeader() string {
+	if len(p.EffectiveRealIPPrefixes()) == 0 {
+		return ""
+	}
+	if h := strings.TrimSpace(p.RealIPHeader); h != "" {
+		return h
+	}
+	return "X-Forwarded-For"
+}
+
+// IsRealIPTrusted 报告给定的 TCP 对端地址（可含端口）是否落在真实 IP 受信代理网段内。
+func (p Proxy) IsRealIPTrusted(remoteAddr string) bool {
+	prefixes := p.EffectiveRealIPPrefixes()
+	if len(prefixes) == 0 || remoteAddr == "" {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(remoteAddr, "[]")
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // UpstreamTimeoutDuration 返回代理到上游的整体超时；未配置时为 20s。

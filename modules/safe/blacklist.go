@@ -154,7 +154,10 @@ func blacklistInit() {
 // IsInBlacklist 连接级黑名单检查（cmd 的 RejectConn 钩子调用）。
 // 命中时写 403 拒绝响应与安全日志，返回 true。
 func IsInBlacklist(ev *core.Event) bool {
-	host := RemoteIP(ev)
+	if isPreHTTPTrustedPeer(ev) {
+		return false
+	}
+	host := ClientIP(ev)
 	if !g_list.Contains(host) {
 		return false
 	}
