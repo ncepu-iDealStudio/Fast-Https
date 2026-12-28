@@ -99,10 +99,10 @@
 ### 2.4 监听与 reload（runtime/listener、runtime/server）
 
 - [ ] **RT-060** [P2][可靠性] 启动期监听失败仍走 `Fatal()` 直接退出进程 — `runtime/listener/listener.go:126,519,543` — 热重载路径已改用返回错误的 `tryOpenListener` 并恢复旧监听（`runtime/listener/reload.go:81-101`，S-17 已修）；启动期 `os.Exit` 会跳过 defer 与日志刷写 — 让 `openListener`/`listenSsl` 返回错误，由启动流程统一退出并给出非 0 退出码。
-- [ ] **RT-061** [P1][可靠性] 端口重复时 `Fatal("find current ports error")` — `runtime/listener/listener.go:256` — 防御性检查却用进程退出处理 — 返回错误并记录诊断。
-- [ ] **RT-062** [P1][并发] `context.WithCancel` 返回的 cancel 未调用 — `runtime/listener/reload.go:22,123`、`runtime/listener/listener.go:437`（gosec G118） — 上下文泄漏 — 保存 cancel 并在替换/关闭时调用。
+- [x] **RT-061** [P1][可靠性] 端口重复时 `Fatal("find current ports error")` — `runtime/listener/listener.go:256` — 防御性检查却用进程退出处理 — 返回错误并记录诊断。
+- [x] **RT-062** [P1][并发] `context.WithCancel` 返回的 cancel 未调用 — `runtime/listener/reload.go:22,123`、`runtime/listener/listener.go:437`（gosec G118） — 上下文泄漏 — 保存 cancel 并在替换/关闭时调用。
 - [ ] **RT-063** [P2][可维护性] `listenTcp` 未使用 — `runtime/listener/listener.go:516`（staticcheck U1000） — 死代码且内含 `Fatal` — 删除。
-- [ ] **RT-064** [P1][安全] TLS 配置显式设置已弃用的 `tls.Config.Rand` — `runtime/listener/listener.go:561`（SA1019） — 生产中应保持 nil — 删除该赋值，测试改用 `testing/cryptotest.SetGlobalRandom`。
+- [x] **RT-064** [P1][安全] TLS 配置显式设置已弃用的 `tls.Config.Rand` — `runtime/listener/listener.go:561`（SA1019） — 生产中应保持 nil — 删除该赋值，测试改用 `testing/cryptotest.SetGlobalRandom`。
 - [ ] **RT-065** [P2][可靠性] reload 时 `SetsockoptInt`/关闭错误被忽略 — `runtime/listener/reload.go:80,98`、`runtime/listener/linux_unix.go:16-17`（G104） — `SO_REUSEPORT` 设置失败时无提示 — 记录错误并在不支持时降级。
 - [ ] **RT-066** [P2][安全] 默认绑定所有网卡 — `runtime/server/server.go:113`（G102） — 若此处为内部端点则不应对外 — 核对用途；内部端点只绑定回环。
 - [ ] **RT-067** [P2][功能缺失] 优雅停机等待时间写死 5 秒 — 见 `docs/nginx-core-gap.md` 第 4 节 — 长连接/大文件下载会被截断 — 增加 `shutdown_timeout` 配置项（CLI + 桌面 + 文档三端同步）。

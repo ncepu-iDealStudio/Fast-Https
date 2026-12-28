@@ -3,7 +3,6 @@ package listener
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"fast-https/config"
 	"fast-https/infra/logging"
@@ -257,10 +256,9 @@ func FindOldPorts() []string {
 	// 这里与证书热替换等读取方并发，不能读半截切片。
 	for _, item := range SnapshotListeners() {
 		if !slices.Contains(Ports, item.Port) {
-			// always true
 			Ports = append(Ports, item.Port)
 		} else {
-			logging.ConsoleLog.Fatal().Msg("find current ports error")
+			logging.ConsoleLog.Error().Str("port", item.Port).Msg("duplicate active listener port detected; deduplicating")
 		}
 	}
 	return Ports
@@ -454,11 +452,8 @@ func ListenWithCfg() []*Listener {
 	processHostMap(&CurrLisinfos)
 
 	for _, each := range CurrLisinfos {
-		ctx, cancel := context.WithCancel(context.Background())
-		each.Ctx = ctx
-		each.Cancel = cancel
 		each.openListener()
-		each.publish()
+		each.replaceCtx()
 	}
 
 	setListeners(CurrLisinfos)
@@ -585,7 +580,6 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 	tlsConfig := &tls.Config{
 		GetCertificate: certs.get,
 		Time:           time.Now,
-		Rand:           rand.Reader,
 	}
 	if h2 {
 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
