@@ -87,8 +87,8 @@
 
 ### 2.3 HTTP/2（runtime/events/events_h2.go）
 
-- [ ] **RT-040** [P1][依赖] 使用已弃用的 `http2.ConfigureServer`、`http2.Server` 字段 — `runtime/events/events_h2.go:86-91`（staticcheck SA1019） — 未来版本移除后无法编译 — 迁移到 `http.Server.Protocols` 与 `http.HTTP2Config`。
-- [ ] **RT-041** [P1][并发] H2 连接 goroutine 使用 `context.Background()` 而非连接上下文 — `runtime/events/events_h2.go:95`（gosec G118） — 停机时无法传播取消 — 传入监听/连接 ctx。
+- [x] **RT-040** [P1][依赖] 使用已弃用的 `http2.ConfigureServer`、`http2.Server` 字段 — `runtime/events/events_h2.go:86-91`（staticcheck SA1019） — 未来版本移除后无法编译 — 迁移到 `http.Server.Protocols` 与 `http.HTTP2Config`。
+- [x] **RT-041** [P1][并发] H2 连接 goroutine 使用 `context.Background()` 而非连接上下文 — `runtime/events/events_h2.go:95`（gosec G118） — 停机时无法传播取消 — 传入监听/连接 ctx。
 - [ ] **RT-042** [P2][并发] `singleConnListener.Accept` 的 `accepted` 字段无同步 — `runtime/events/events_h2.go:384` — 接口语义上非并发安全 — 用 `sync.Once` 或原子量。
 - [ ] **RT-043** [P2][可靠性] H2 请求头大小累加无上界保护 — `runtime/events/events_h2.go:200` — 极端输入可溢出 — 超过 `max_header_size` 立即返回 431。
 - [ ] **RT-044** [P2][并发] 正文读取超时后读协程依赖 body Close 才能退出 — `runtime/events/events_h2.go:273` — 可能遗留协程（S-22 同源） — 验证并测试 Close 能解除阻塞的 Read，或使用流取消。
@@ -109,7 +109,7 @@
 
 ### 2.5 init（启动编排、自签证书）
 
-- [ ] **RT-080** [P1][并发] 缓存过期清理协程无退出条件 — `init/init.go:41` — `for { ...; time.Sleep }`，停机无法回收，测试中会泄漏 — 绑定 ctx，使用 `time.Ticker`，停机时等待退出。
+- [x] **RT-080** [P1][并发] 缓存过期清理协程无退出条件 — `init/init.go:41` — `for { ...; time.Sleep }`，停机无法回收，测试中会泄漏 — 绑定 ctx，使用 `time.Ticker`，停机时等待退出。
 - [ ] **RT-081** [P2][可靠性] `InitSystem` 忽略 `logging.Open` 错误 — `init/init.go:23` — 无日志静默运行 — 返回错误或明确降级并告警。
 - [ ] **RT-082** [P2][可靠性] 证书序列号随机数失败仍返回 nil — `init/autocert.go:113` — 后续用 nil 序列号签发 — 改签名为 `(*big.Int, error)` 并传播。
 - [ ] **RT-083** [P2][安全] CA 私钥与证书非原子写入 — `init/autocert.go:178-188` — key 写成功、crt 失败会留下不成对文件 — 临时文件 + fsync + rename，失败清理。
