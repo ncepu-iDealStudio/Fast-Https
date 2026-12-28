@@ -635,6 +635,11 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 			writeProxyResponse(ev)
 			return
 		}
+		if key, ok := pc.canCoalesce(ev); ok {
+			if fetchCoalesced(cfg, pc, ev, key) {
+				return
+			}
+		}
 	}
 	peers := rotatePeers(activePeers(cfg))
 	for i, addr := range peers {

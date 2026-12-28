@@ -167,7 +167,7 @@
 - [ ] **CACHE-006** [P2][并发] 同键并发写入时容量记账回滚可能错配 — `modules/cache/cache.go:245` — 记账漂移 — 写入版本号或同键串行化。
 - [ ] **CACHE-007** [P2][安全] 缓存键哈希使用 MD5 — `modules/cache/cache.go:8,114`（G401/G501） — 非安全用途但持续告警，且碰撞可被构造用于缓存投毒 — 改用 SHA-256 或 BLAKE3（已在依赖图中）。
 - [ ] **CACHE-008** [P2][安全] 缓存目录权限 0755 — `modules/cache/cache.go:139,205`（G301） — 缓存可能含鉴权后内容 — 0750 或 0700。
-- [ ] **CACHE-009** [P1][功能缺失] 缺少 `proxy_cache_lock` 请求合并 — `docs/nginx-core-gap.md` 代理缓存行 — 缓存失效瞬间击穿上游 — 使用 `singleflight` 按键合并回源。
+- [x] **CACHE-009** [P1][功能缺失] 缺少 `proxy_cache_lock` 请求合并 — `docs/nginx-core-gap.md` 代理缓存行 — 缓存失效瞬间击穿上游 — 使用 `singleflight` 按键合并回源。
 - [ ] **CACHE-010** [P2][功能缺失] 缺少按键/前缀 purge 接口 — 同上 — 只能整区删除 — 增加 `cache purge --key/--prefix`（CLI + 桌面 + 文档）。
 - [ ] **CACHE-011** [P2][功能缺失] 不支持 `stale-while-revalidate`/`stale-if-error` — 同上 — 上游故障时无法降级 — 按 RFC 5861 实现。
 - [ ] **CACHE-012** [P2][可观测性] 缺少命中率、字节数、淘汰次数指标 — `modules/cache` — 无法评估缓存效果 — 接入 runtime metrics 与 `/runtime` 快照。
