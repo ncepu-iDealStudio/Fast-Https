@@ -40,37 +40,45 @@ type DurationBucket struct {
 	Count uint64 `json:"count"`
 }
 
-// ObserveDuration 把一次 EventHandler 耗时打进累积直方图。
+// durationBucketIndex 返回耗时 d 命中的唯一互斥桶下标（热路径仅需 1 次原子加）。
+func durationBucketIndex(d time.Duration) int {
+	for i, bound := range durationBounds {
+		if d <= bound {
+			return i
+		}
+	}
+	return durationInfIndex
+}
+
+// ObserveDuration 把一次 EventHandler 耗时打进直方图（互斥桶单次原子加，快照时求前缀和）。
 func ObserveDuration(d time.Duration) {
 	if d < 0 {
 		d = 0
 	}
 	durationCount.Add(1)
-	for i, bound := range durationBounds {
-		if d <= bound {
-			durationBuckets[i].Add(1)
-		}
-	}
-	durationBuckets[durationInfIndex].Add(1)
+	durationBuckets[durationBucketIndex(d)].Add(1)
 }
 
-// DurationSnapshot 返回当前耗时直方图。count 为 0 是真实的零，不是未知。
+// DurationSnapshot 返回当前累积耗时直方图。通过前缀和汇总保证桶计数严格单调不减。
 func DurationSnapshot() DurationHistogram {
 	h := DurationHistogram{
 		Unit:    "ms",
-		Count:   durationCount.Load(),
 		Buckets: make([]DurationBucket, 0, durationInfIndex+1),
 	}
+	var cumulative uint64
 	for i, bound := range durationBounds {
+		cumulative += durationBuckets[i].Load()
 		h.Buckets = append(h.Buckets, DurationBucket{
 			Le:    float64(bound.Milliseconds()),
-			Count: durationBuckets[i].Load(),
+			Count: cumulative,
 		})
 	}
+	cumulative += durationBuckets[durationInfIndex].Load()
 	h.Buckets = append(h.Buckets, DurationBucket{
 		Le:    "+Inf",
-		Count: durationBuckets[durationInfIndex].Load(),
+		Count: cumulative,
 	})
+	h.Count = cumulative
 	return h
 }
 

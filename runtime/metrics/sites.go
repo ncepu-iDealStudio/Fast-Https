@@ -51,9 +51,9 @@ type SitesSummary struct {
 	Unattributed     SiteSnapshot   `json:"unattributed"`
 }
 
-// SiteCounter 持有单个站点的原子计数器。
+// SiteCounter 持有单个站点的原子计数器；meta 通过原子指针发布，避免热重载并发读写竞态。
 type SiteCounter struct {
-	meta         SiteMeta
+	meta         atomic.Pointer[SiteMeta]
 	active       atomic.Int64
 	requests     atomic.Uint64
 	responses2xx atomic.Uint64
@@ -75,12 +75,16 @@ type siteRegistry struct {
 	truncated bool
 }
 
+func newUnattributedCounter() *SiteCounter {
+	c := &SiteCounter{}
+	c.meta.Store(&SiteMeta{SiteKey: UnattributedSiteKey, ServerName: UnattributedSiteKey})
+	return c
+}
+
 var (
 	siteRegMu    sync.Mutex
 	siteReg      atomic.Pointer[siteRegistry]
-	unattributed = SiteCounter{
-		meta: SiteMeta{SiteKey: UnattributedSiteKey, ServerName: UnattributedSiteKey},
-	}
+	unattributed = newUnattributedCounter()
 )
 
 // SyncConfiguredSites 在启动和 reload 时同步已配置的站点清单。
@@ -112,17 +116,18 @@ func SyncConfiguredSites(metas []SiteMeta) {
 		if c == nil {
 			c = &SiteCounter{}
 		}
-		c.meta = SiteMeta{
+		metaCopy := &SiteMeta{
 			SiteKey:    key,
 			ServerName: m.ServerName,
 			Port:       m.Port,
 			Upstreams:  append([]string(nil), m.Upstreams...),
 		}
+		c.meta.Store(metaCopy)
 		next.byKey[key] = c
 		next.order = append(next.order, c)
 	}
 	sort.Slice(next.order, func(i, j int) bool {
-		return next.order[i].meta.SiteKey < next.order[j].meta.SiteKey
+		return next.order[i].loadMeta().SiteKey < next.order[j].loadMeta().SiteKey
 	})
 	siteReg.Store(next)
 }
@@ -134,7 +139,7 @@ func SiteBegin(siteKey string) *SiteCounter {
 		c = reg.byKey[siteKey]
 	}
 	if c == nil {
-		c = &unattributed
+		c = unattributed
 	}
 	c.requests.Add(1)
 	c.active.Add(1)
@@ -176,12 +181,7 @@ func (c *SiteCounter) recordOutcome(firstLine string, d time.Duration, rejected 
 		d = 0
 	}
 	c.durCount.Add(1)
-	for i, bound := range durationBounds {
-		if d <= bound {
-			c.durBuckets[i].Add(1)
-		}
-	}
-	c.durBuckets[durationInfIndex].Add(1)
+	c.durBuckets[durationBucketIndex(d)].Add(1)
 
 	code, ok := ParseStatus(firstLine)
 	if !ok {
@@ -199,27 +199,38 @@ func (c *SiteCounter) recordOutcome(firstLine string, d time.Duration, rejected 
 	}
 }
 
+func (c *SiteCounter) loadMeta() SiteMeta {
+	if m := c.meta.Load(); m != nil {
+		return *m
+	}
+	return SiteMeta{}
+}
+
 func (c *SiteCounter) snapshot() SiteSnapshot {
 	h := DurationHistogram{
 		Unit:    "ms",
-		Count:   c.durCount.Load(),
 		Buckets: make([]DurationBucket, 0, durationInfIndex+1),
 	}
+	var cumulative uint64
 	for i, bound := range durationBounds {
+		cumulative += c.durBuckets[i].Load()
 		h.Buckets = append(h.Buckets, DurationBucket{
 			Le:    float64(bound.Milliseconds()),
-			Count: c.durBuckets[i].Load(),
+			Count: cumulative,
 		})
 	}
+	cumulative += c.durBuckets[durationInfIndex].Load()
 	h.Buckets = append(h.Buckets, DurationBucket{
 		Le:    "+Inf",
-		Count: c.durBuckets[durationInfIndex].Load(),
+		Count: cumulative,
 	})
+	h.Count = cumulative
+	meta := c.loadMeta()
 	return SiteSnapshot{
-		SiteKey:      c.meta.SiteKey,
-		ServerName:   c.meta.ServerName,
-		Port:         c.meta.Port,
-		Upstreams:    append([]string(nil), c.meta.Upstreams...),
+		SiteKey:      meta.SiteKey,
+		ServerName:   meta.ServerName,
+		Port:         meta.Port,
+		Upstreams:    append([]string(nil), meta.Upstreams...),
 		Active:       c.active.Load(),
 		Requests:     c.requests.Load(),
 		Responses2xx: c.responses2xx.Load(),
@@ -262,7 +273,5 @@ func ResetSitesForTest() {
 	siteRegMu.Lock()
 	siteReg.Store(nil)
 	siteRegMu.Unlock()
-	unattributed = SiteCounter{
-		meta: SiteMeta{SiteKey: UnattributedSiteKey, ServerName: UnattributedSiteKey},
-	}
+	unattributed = newUnattributedCounter()
 }

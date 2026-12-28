@@ -16,6 +16,9 @@ var ErrBodyTooLarge = errors.New("chunked body too large")
 
 // HeaderFold returns the first header whose name matches, ignoring case.
 func (r *Request) HeaderFold(name string) string {
+	if value, ok := r.Headers[name]; ok {
+		return value
+	}
 	for key, value := range r.Headers {
 		if strings.EqualFold(key, name) {
 			return value

@@ -155,8 +155,24 @@ func (r *Response) HttpResParse(request string) error {
 			return InvalidHeaders
 		}
 		key := textproto.CanonicalMIMEHeaderKey(kv[0])
-		value := strings.TrimSpace(kv[1])
-		r.Headers[key] = value
+		value := strings.Trim(kv[1], " \t")
+		if key == "Content-Length" {
+			if prev, exists := r.Headers[key]; exists && strings.TrimSpace(prev) != strings.TrimSpace(value) {
+				return InvalidHeaders
+			}
+			r.Headers[key] = value
+			continue
+		}
+		switch key {
+		case "Cache-Control", "Vary", "Transfer-Encoding", "Connection":
+			if prev, exists := r.Headers[key]; exists && prev != "" {
+				r.Headers[key] = prev + ", " + value
+			} else {
+				r.Headers[key] = value
+			}
+		default:
+			r.Headers[key] = value
+		}
 		if key == "Set-Cookie" {
 			r.SetCookies = append(r.SetCookies, value)
 		}

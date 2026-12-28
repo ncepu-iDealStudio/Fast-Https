@@ -245,19 +245,13 @@ func TestRequestDuplicateHeadersAndMultipartOverlap(t *testing.T) {
 		}
 	})
 
-	t.Run("multipart boundary split before final dash and trailing bytes truncated", func(t *testing.T) {
+	t.Run("multipart without Content-Length obeys RFC 9112 zero-body rule", func(t *testing.T) {
 		req := RequestInit(false)
 		req.Headers["Content-Type"] = "multipart/form-data; boundary=ABC"
-		req.TryFixBody([]byte("--ABC\r\nbody\r\n--ABC-"))
-		if req.RequestBodyValid() {
-			t.Fatal("partial closing boundary must not complete")
-		}
-		req.TryFixBody([]byte("-\r\nGET /smuggled HTTP/1.1\r\n\r\n"))
+		// 按 RFC 9112 §6.3 规则 7：无 Content-Length 且无 Transfer-Encoding 时
+		// 正文长度为 0，不得继续从连接扫描 boundary-- 吞并后续 pipelined 请求。
 		if !req.RequestBodyValid() {
-			t.Fatal("closing boundary split across reads must be detected")
-		}
-		if strings.Contains(req.Body.String(), "smuggled") {
-			t.Fatalf("trailing bytes after closing boundary leaked into body: %q", req.Body.String())
+			t.Fatal("multipart without Content-Length must not wait for boundary scan")
 		}
 	})
 }

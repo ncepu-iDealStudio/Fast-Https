@@ -99,6 +99,23 @@ func TestParseRequestPipelinedSmugglingWithoutContentLength(t *testing.T) {
 		})
 	}
 
+	t.Run("multipart without Content-Length does not swallow pipelined request", func(t *testing.T) {
+		ev, client := newParseEvent(t)
+		raw := "POST /upload HTTP/1.1\r\nHost: example.com\r\n" +
+			"Content-Type: multipart/form-data; boundary=END\r\n\r\n" + smuggled
+		go func() {
+			_, _ = client.Write([]byte(raw))
+			time.Sleep(100 * time.Millisecond)
+		}()
+
+		if code := parseRequest(ev, filters.NewFilter()); code != 1 {
+			t.Fatalf("parseRequest() = %d, want 1", code)
+		}
+		if ev.RR.Req.Body.Len() != 0 {
+			t.Fatalf("CL-less multipart swallowed body: %q", ev.RR.Req.Body.String())
+		}
+	})
+
 	t.Run("multipart with Content-Length preserved", func(t *testing.T) {
 		ev, client := newParseEvent(t)
 		body := "--abc\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--abc--\r\n"

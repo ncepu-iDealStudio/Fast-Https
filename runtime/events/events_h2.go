@@ -93,7 +93,9 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 	})
 
 	stopped := make(chan struct{})
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		select {
 		case <-ctx.Done():
 			logging.ConsoleLog.Debug().Msg("H2 connection shutting down (reload/stop), starting graceful close")
@@ -106,10 +108,15 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 
 	err := srv.Serve(ln)
 	close(stopped)
+	// 等待 srv.Shutdown 优雅排空在途 HTTP/2 流后再强制 Close，避免一收到关闭信号就掐断活跃流。
+	<-shutdownDone
 	if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 		logging.ConsoleLog.Debug().Msgf("HTTP/2 connection closed: %v", err)
 	}
 	_ = srv.Close()
+	if !ln.wasAccepted() {
+		_ = conn.Close()
+	}
 }
 
 // h2Handler 把 http.Request 翻译成既有的 core.Event，并把模块写出的
@@ -127,7 +134,16 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev := core.NewEvent(h.lis, h.conn)
 	ev.RR.Req = request.RequestInit(true) // h2 = true
 	ev.RR.Res = response.ResponseInit()
-	ev.RR.ReqBuf = make([]byte, core.READ_BODY_BUF_LEN)
+
+	out := &h2ResponseWriter{w: w, req: r}
+	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
+
+	// S-12b：HTTP/2 单连接多路复用，第 2 个及后续流必须先于 431/413/400 校验复检黑名单与全局限流，
+	// 避免封禁/超限客户端在已有连接上靠畸形/超大流绕过连接级拦截。
+	if h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
+		metrics.NoteRejected()
+		return
+	}
 
 	// 头上限：协议栈按 MaxHeaderBytes 设置的列表上限只是 DoS 兜底，
 	// 真正的 431 在这里按同一份配置判定，保证 h2 与 h1 的状态码一致。
@@ -168,20 +184,13 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 转发给上游前去掉，避免上游再回一个 100。
 	ev.RR.Req.DelHeader("Expect")
 
-	out := &h2ResponseWriter{w: w, req: r}
-	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
-
-	// S-12b：HTTP/2 单连接多路复用，第 2 个及后续流复检黑名单与全局限流，
-	// 避免封禁/超限客户端在已有连接上持续发送请求。
-	if h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
-		metrics.NoteRejected()
-		return
-	}
-
 	EventHandler(ev, h.fif)
 
-	// 有模块（如 websocket 升级）可能不写响应，h2 下不能挂住客户端。
+	// 有模块异常未写响应或未填状态行时，h2 下不得静默回 200 挂住或误导客户端。
 	if !out.written {
+		if ev.RR.Res == nil || strings.TrimSpace(ev.RR.Res.FirstLine) == "" {
+			ev.RR.Res = response.DefaultServerError()
+		}
 		if err := out.write(ev); err != nil {
 			logging.ConsoleLog.Debug().Msgf("h2 write response: %v", err)
 		}
@@ -416,9 +425,13 @@ func isHopByHopHeader(key string) bool {
 type singleConnListener struct {
 	addr     net.Addr
 	conn     net.Conn
-	accepted bool
+	accepted atomic.Bool
 	once     sync.Once
 	done     chan struct{}
+}
+
+func (l *singleConnListener) wasAccepted() bool {
+	return l.accepted.Load()
 }
 
 func newSingleConnListener(conn net.Conn) *singleConnListener {
@@ -426,8 +439,7 @@ func newSingleConnListener(conn net.Conn) *singleConnListener {
 }
 
 func (l *singleConnListener) Accept() (net.Conn, error) {
-	if !l.accepted {
-		l.accepted = true
+	if l.accepted.CompareAndSwap(false, true) {
 		return l.conn, nil
 	}
 	<-l.done

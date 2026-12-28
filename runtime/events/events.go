@@ -75,15 +75,8 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 // watchClose closes the connection when the listener context is cancelled,
 // so a blocked read returns and the handler goroutine can exit.
 func watchClose(ctx context.Context, ev *core.Event) func() {
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			ev.Close()
-		case <-done:
-		}
-	}()
-	return func() { close(done) }
+	stop := context.AfterFunc(ctx, ev.Close)
+	return func() { _ = stop() }
 }
 
 // distribute event
@@ -229,6 +222,8 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 		rr.ProxyConnInit = false
 		rr.CircleData = nil
 		ev.Upgrade = ""
+		ev.Upgraded = false
+		ev.Reuse = false
 	}
 
 	// 读缓冲从池里取：byte_row 可能别名这段缓冲，但 parseRequest
@@ -329,9 +324,9 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	if rr.Req.HeaderFold("Transfer-Encoding") != "" {
 		rr.Req.DelHeader("Transfer-Encoding")
 	}
-	// RFC 9112 §6.3 规则 7：非 chunked 且无 Content-Length 的请求（不含合法无 CL multipart）
-	// 正文长度为 0，统一丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止 pipelining 走私。
-	if rr.Req.GetContentLength() == "" && !strings.Contains(strings.ToLower(rr.Req.GetContentType()), "multipart/form-data") {
+	// RFC 9112 §6.3 规则 7：非 chunked 且无 Content-Length 的请求正文长度为 0，
+	// 统一丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止 pipelining / multipart 走私。
+	if rr.Req.GetContentLength() == "" {
 		rr.Req.Body.Reset()
 	}
 
@@ -360,7 +355,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 				metrics.NoteAborted()
 				return 0
 			}
-			byte_row = append(byte_row, rr.ReqBuf[:datasize]...)
 			rr.Req.TryFixBody(rr.ReqBuf[:datasize])
 			if tooLarge() {
 				rejectTooLargeBody(ev)

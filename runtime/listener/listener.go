@@ -355,9 +355,9 @@ func processListenData(lisInfos *[]*Listener) {
 				if len(names) == 0 {
 					names = []string{""}
 				}
-				data.ServerName = names[0] + ":" + eachlisten.Port
+				data.ServerName = strings.ToLower(names[0]) + ":" + eachlisten.Port
 				for _, alias := range names[1:] {
-					data.Aliases = append(data.Aliases, alias+":"+eachlisten.Port)
+					data.Aliases = append(data.Aliases, strings.ToLower(alias)+":"+eachlisten.Port)
 				}
 				data.Type = paths.PathType
 				data.ProxyAddr = paths.ProxyData
@@ -373,7 +373,15 @@ func processListenData(lisInfos *[]*Listener) {
 				data.StaticIndex = paths.Index
 				data.ErrorNotFound = paths.ErrorNotFound
 				data.ErrorProxy = paths.ErrorProxy
-				data.SSL = SSLkv{server.SSLCertificate, server.SSLCertificateKey}
+				sslCert, sslKey := server.SSLCertificate, server.SSLCertificateKey
+				if sslCert == "" && sslKey == "" && (eachlisten.LisType == 1 || eachlisten.LisType == 10) {
+					normPrimary := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(names[0]), "."))
+					if normPrimary != "" {
+						sslCert = filepath.Join(config.CERT_DIR, normPrimary) + ".pem"
+						sslKey = filepath.Join(config.CERT_DIR, normPrimary) + "-key.pem"
+					}
+				}
+				data.SSL = SSLkv{sslCert, sslKey}
 				// 多域名：其余域名的证书按 config/cert/<domain>.pem 兜底路径加载，
 				// ACME 每个域名分别申请一张证书，certPaths 也按此路径落盘。
 				for _, alias := range names[1:] {
@@ -564,10 +572,10 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 		certs = newCertSet()
 	}
 	if err := certs.replace(lisdata); err != nil {
-		logging.ConsoleLog.Debug().Msgf("Error load cert: %s", err.Error())
-	} else {
-		logging.ConsoleLog.Info().Msgf("Automatically load certificate for %s", laddr)
+		logging.ConsoleLog.Error().Msgf("Error load cert for %s: %s", laddr, err.Error())
+		return nil, err
 	}
+	logging.ConsoleLog.Info().Msgf("Automatically load certificate for %s", laddr)
 
 	tlsConfig := &tls.Config{
 		GetCertificate: certs.get,

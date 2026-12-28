@@ -200,6 +200,26 @@ func ReloadListenCfg() ([]*Listener, []*Listener, []string) {
 	}
 	removed = append(removed, failedPorts...)
 
+	// 统一为全量监听器上的所有 ListenCfg 分配单调递增 ID，避免已有端口与新增端口
+	// 各自从 0 编号导致 modules/safe 的 per-location 限流桶发生 ID 碰撞覆盖。
+	reassignListenCfgIDs(NewLisinfosAll)
+
 	setListeners(NewLisinfosAll)
 	return NewLisinfosAll, ListeninfoAdded, removed
+}
+
+func reassignListenCfgIDs(listeners []*Listener) {
+	id := 0
+	for _, lis := range listeners {
+		cfgs := append([]ListenCfg(nil), lis.Cfgs()...)
+		for i := range cfgs {
+			cfgs[i].ID = id
+			id++
+		}
+		hm := make(map[string][]ListenCfg)
+		lis.Cfg = cfgs
+		lis.HostMap = hm
+		processEachPort(lis)
+		lis.updateCfg(lis.Cfg, lis.HostMap)
+	}
 }

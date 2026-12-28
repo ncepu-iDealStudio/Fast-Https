@@ -60,6 +60,7 @@ type Event struct {
 	LisInfo *listener.Listener
 	Type        uint16
 	Upgrade     string
+	Upgraded    bool
 	RR          RRcircle
 	Reuse       bool
 	CacheLookup bool
@@ -105,17 +106,24 @@ func (ev *Event) CheckIfTimeOut(err error) bool {
 	return false
 }
 
-// readBufPool 复用热路径上的读缓冲。每个请求一次的 4KB 分配
-// 是 GC 压力的大头之一。取出的缓冲只在单次 parseRequest 生命周期内有效。
+// readBufPool 复用热路径上的读缓冲。池化 *[]byte 避免 Put([]byte) 产生切片头装箱分配（SA6002）。
 var readBufPool = sync.Pool{
-	New: func() interface{} { return make([]byte, READ_HEADER_BUF_LEN) },
+	New: func() interface{} {
+		b := make([]byte, READ_HEADER_BUF_LEN)
+		return &b
+	},
 }
 
 // GetReadBuf 取一个热路径读缓冲。归还后调用方不得再引用它或其别名。
-func GetReadBuf() []byte { return readBufPool.Get().([]byte) }
+func GetReadBuf() []byte { return *readBufPool.Get().(*[]byte) }
 
 // PutReadBuf 归还读缓冲。
-func PutReadBuf(b []byte) { readBufPool.Put(b) }
+func PutReadBuf(b []byte) {
+	if cap(b) >= READ_HEADER_BUF_LEN {
+		b = b[:READ_HEADER_BUF_LEN]
+		readBufPool.Put(&b)
+	}
+}
 
 // ReadRequestInto 从连接读入调用方提供的缓冲，返回有效前缀。
 // 返回 nil 表示连接已不可读（对端关闭、超时或其他错误）。
@@ -179,6 +187,7 @@ func (ev *Event) Close() {
 }
 
 func (ev *Event) WriteResponseClose(data []byte) {
+	ev.Reuse = false
 	ev.WriteResponse(data)
 	// 连接级拒绝发生在请求解析之前，此时 Req 为空，按 HTTP/1.1 处理。
 	if ev.RR.Req == nil || !ev.RR.Req.H2 { // TODO: impove this

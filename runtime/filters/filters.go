@@ -74,7 +74,7 @@ func GFilterHostPath(ev *core.Event) (*listener.ListenCfg, bool) {
 // 因此未命中时再按 host:port 试一次。
 func hostCfgs(ev *core.Event) []listener.ListenCfg {
 	hosts := ev.LisInfo.Hosts()
-	host := ev.RR.Req.GetHost()
+	host := strings.ToLower(ev.RR.Req.GetHost())
 	if cfgs := hosts[host]; len(cfgs) > 0 {
 		return cfgs
 	}
@@ -89,18 +89,21 @@ func hostCfgs(ev *core.Event) []listener.ListenCfg {
 //
 // 不能简单地"按配置顺序取第一个命中"：写成 `location /`（静态）+ `/api`
 // （反代）时，`/` 是正则包含匹配，会先吃掉所有请求，反代规则永远不生效。
+// 匹配仅作用于路径段（不含 ?query），避免查询串触发错误 location 或破坏 $ 锚点。
 // 这里按 nginx 的前缀语义排序：
 //  1. 从路径起点命中的优先于中途命中（`/api` 命中 `/api/x` 优于 `pi`）；
 //  2. 同类里匹配更长（更具体）的优先；
 //  3. 完全相同时保持配置顺序，先写的生效。
 func matchLocation(ev *core.Event, hosts []listener.ListenCfg) (*listener.ListenCfg, bool) {
-	path := ev.RR.Req.Path
+	fullPath := ev.RR.Req.Path
+	pathOnly, _, _ := strings.Cut(fullPath, "?")
 	best := -1
 	bestLen := 0
 	bestAtStart := false
+	var bestRes []int
 
 	for i := range hosts {
-		res := hosts[i].PathRe.FindStringIndex(path)
+		res := hosts[i].PathRe.FindStringIndex(pathOnly)
 		if res == nil {
 			continue
 		}
@@ -117,7 +120,7 @@ func matchLocation(ev *core.Event, hosts []listener.ListenCfg) (*listener.Listen
 			better = true
 		}
 		if better {
-			best, bestLen, bestAtStart = i, length, atStart
+			best, bestLen, bestAtStart, bestRes = i, length, atStart, res
 		}
 	}
 
@@ -125,9 +128,8 @@ func matchLocation(ev *core.Event, hosts []listener.ListenCfg) (*listener.Listen
 		return nil, false
 	}
 	cfg := hosts[best]
-	res := cfg.PathRe.FindStringIndex(path)
-	ev.RR.OriginPath = path[res[1]:]
-	ev.RR.PathLocation = res
+	ev.RR.OriginPath = fullPath[bestRes[1]:]
+	ev.RR.PathLocation = bestRes
 	return &cfg, true
 }
 
