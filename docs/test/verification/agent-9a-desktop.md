@@ -50,6 +50,6 @@ Remove-Item Env:FASTHTTPS_9A_BIN
 
 在 Windows（Go + WinLibs GCC 16.2.0 + Node v26.15.1 + NSIS v3.11 + Wails v3.1.0）下完成真实编译打包与无模型隔离首启实测：
 
-- **四件套与安装包产物编译**：`fast-https.exe`（34.96 MB）、`fast-https-monitor.exe`（10.08 MB）、`fast-https-agent.exe`（16.95 MB）、`fast-https-desktop.exe`（`-tags production`，16.00 MB）及 LZMA 压缩安装包 `fast-https-setup.exe`（37.78 MB，48.1%）全部通过 `makensis v3.11` 实机编译（同时修复 `tests/packaging/desktop_nsi_test.go` 缺失 `config/fast-https.json` 夹具）。
+- **四件套与安装包产物编译**：经官方 `.\build\package.ps1`（Wails v3.1.0 + GoReleaser + NSIS `makensis v3.11`）生成正式 `dist\fast-https-windows-amd64-setup.exe`（16.7 MB，含 `-tags production -ldflags="-w -s -H windowsgui"` 桌面端与 `wizard.ps1`）及便携解压包 `Fast-Https_Windows_x86_64.zip`（17.8 MB）。
 - **无模型便携解压态首启耗时**：隔离目录无模型、无飞书、默认只读启动 `Server + Monitor + Agent`，`GET /runtime` 就绪耗时 **272 ms**，首条有效样本（`agent_status=online`、`collection=ok`）耗时 **1,386 ms（1.39 秒）**，远低于 60 秒体验目标；全程外发请求数为 **0**。
-- **仍需管理员 UAC / 桌面手动项**：双击运行 `fast-https-setup.exe` 写入 `Program Files` / `HKLM` 注册表的全新安装与覆盖升级，以及原生系统托盘右键退出与恢复窗口交互。
+- **Windows 安装版实机验收**：已由用户在本机 Windows 实机安装 `fast-https-windows-amd64-setup.exe` 并验证最新版桌面端运行正常、无异常报错。
