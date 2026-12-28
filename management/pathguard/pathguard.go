@@ -49,24 +49,54 @@ func CheckRoot(root string, banned []string) (string, error) {
 		if err != nil {
 			continue
 		}
-		if real, err := filepath.EvalSymlinks(bAbs); err == nil {
-			bAbs = real
-		}
+		bAbs = evalExisting(bAbs)
 		if sameOrInside(bAbs, abs) {
 			return "", fmt.Errorf("%w: document root must not be %s or a directory inside it", ErrPath, bAbs)
+		}
+		if sameOrInside(abs, bAbs) {
+			return "", fmt.Errorf("%w: document root %s must not contain sensitive directory %s", ErrPath, abs, bAbs)
 		}
 	}
 	return abs, nil
 }
 
+// evalExisting 尽量展开符号链接与 Windows 8.3 短路径；若路径尚不存在，
+// 则沿父目录向上找到最近已存在的祖先展开后再拼回尾段。
+func evalExisting(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	var tail []string
+	cur := p
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				real = filepath.Join(real, tail[i])
+			}
+			return real
+		}
+	}
+}
+
 func containsDotDot(path string) bool {
+	for _, seg := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
 	clean := filepath.ToSlash(filepath.Clean(path))
 	for _, p := range strings.Split(clean, "/") {
 		if p == ".." {
 			return true
 		}
 	}
-	return strings.Contains(filepath.ToSlash(path), "/../") || strings.HasPrefix(filepath.ToSlash(path), "../")
+	return false
 }
 
 func sameOrInside(parent, child string) bool {

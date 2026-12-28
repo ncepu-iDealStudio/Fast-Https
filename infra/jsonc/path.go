@@ -76,7 +76,7 @@ func applyEdit(raw []byte, e Edit) ([]byte, error) {
 		return nil, errors.New("路径为空")
 	}
 
-	masked := StripComments(raw)
+	masked := StripCommentsOnly(raw)
 	pos := skipSpace(masked, 0)
 	if pos >= len(masked) || masked[pos] != '{' {
 		return nil, errors.New("根节点必须是对象")
@@ -331,10 +331,15 @@ func insertElem(raw, masked []byte, arr Array, value []byte) []byte {
 	}
 
 	insertAt := arr.Elems[len(arr.Elems)-1].End
+	hasComma := false
 	if p := skipSpace(masked, insertAt); p < len(masked) && masked[p] == ',' {
+		hasComma = true
 		insertAt = p + 1
 	}
-	block := ",\n" + indent + indentValue(value, indent)
+	block := "\n" + indent + indentValue(value, indent)
+	if !hasComma {
+		block = "," + block
+	}
 
 	out := make([]byte, 0, len(raw)+len(block))
 	out = append(out, raw[:insertAt]...)

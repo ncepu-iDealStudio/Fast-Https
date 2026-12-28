@@ -1,9 +1,12 @@
 package sitecmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fast-https/cmd/internal/cli"
 	"fast-https/config"
+	"fast-https/infra/jsonc"
+	"fast-https/management/redact"
 	"fast-https/modules/site"
 	"fmt"
 	"io"
@@ -529,7 +532,7 @@ func RunList(opts Options) error {
 	return nil
 }
 
-// RunShow 默认打印站点文件原文，--merged 才打印合并后的完整 server 块：
+// RunShow 默认打印脱敏后的站点配置，--merged 打印合并后的完整 server 块：
 // 后者把未写字段的默认值也铺开，排错时有用，日常查看太吵。
 func RunShow(opts Options) error {
 	if !opts.Merged {
@@ -539,8 +542,12 @@ func RunShow(opts Options) error {
 				if readErr != nil {
 					return readErr
 				}
-				fmt.Fprintf(opts.Out, "// 来源：%s（原文；加 --merged 看合并后的生效字段）\n", path)
-				fmt.Fprint(opts.Out, string(raw))
+				redacted, err := redactJSONC(raw)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(opts.Out, "// 来源：%s（已脱敏；加 --merged 看合并后的生效字段）\n", path)
+				fmt.Fprint(opts.Out, string(redacted))
 				return nil
 			}
 		}
@@ -550,7 +557,23 @@ func RunShow(opts Options) error {
 	if err != nil {
 		return err
 	}
+	redacted, err := redactJSONC(content)
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(opts.Out, "// 来源：%s\n", source)
-	fmt.Fprint(opts.Out, string(content))
+	fmt.Fprint(opts.Out, string(redacted))
 	return nil
+}
+
+func redactJSONC(raw []byte) ([]byte, error) {
+	var v any
+	if err := jsonc.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	out, err := json.MarshalIndent(redact.Value(v), "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
 }

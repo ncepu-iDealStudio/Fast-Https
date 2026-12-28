@@ -161,12 +161,20 @@ func writeControlJSON(w http.ResponseWriter, status int, body ControlStateRespon
 
 func serveControlRateLimit(w http.ResponseWriter, r *http.Request) {
 	if !loopbackPeer(r.RemoteAddr) {
-		writeControlJSON(w, http.StatusForbidden, currentControlResponse(false, "FORBIDDEN", "control request must come from loopback"))
+		writeControlJSON(w, http.StatusForbidden, ControlStateResponse{
+			OK:      false,
+			Code:    "FORBIDDEN",
+			Message: "control request must come from loopback",
+		})
 		return
 	}
 	token, err := readRenewToken()
 	if err != nil || !bearerOK(r.Header.Get("Authorization"), token) {
-		writeControlJSON(w, http.StatusUnauthorized, currentControlResponse(false, "UNAUTHORIZED", "control bearer token rejected"))
+		writeControlJSON(w, http.StatusUnauthorized, ControlStateResponse{
+			OK:      false,
+			Code:    "UNAUTHORIZED",
+			Message: "control bearer token rejected",
+		})
 		return
 	}
 	switch r.Method {

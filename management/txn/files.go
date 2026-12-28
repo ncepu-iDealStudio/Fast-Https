@@ -38,11 +38,21 @@ func (OSFiles) Writable(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	probe := filepath.Join(dir, ".write-probe")
-	if err := os.WriteFile(probe, []byte("ok"), 0o600); err != nil {
+	f, err := os.CreateTemp(dir, ".write-probe-*")
+	if err != nil {
 		return err
 	}
-	return os.Remove(probe)
+	probe := f.Name()
+	_, werr := f.Write([]byte("ok"))
+	cerr := f.Close()
+	rerr := os.Remove(probe)
+	if werr != nil {
+		return werr
+	}
+	if cerr != nil {
+		return cerr
+	}
+	return rerr
 }
 
 func (e *Engine) files() FileOps {
@@ -52,7 +62,14 @@ func (e *Engine) files() FileOps {
 	return OSFiles{}
 }
 
-func listJSONRel(root string) (map[string]string, error) {
+func isManagedConfigRel(rel, mainBase string) bool {
+	if rel == mainBase {
+		return true
+	}
+	return strings.HasPrefix(rel, "conf.d/")
+}
+
+func listJSONRel(root, mainBase string) (map[string]string, error) {
 	out := map[string]string{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -69,7 +86,11 @@ func listJSONRel(root string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		out[filepath.ToSlash(rel)] = path
+		relSlash := filepath.ToSlash(rel)
+		if mainBase != "" && !isManagedConfigRel(relSlash, mainBase) {
+			return nil
+		}
+		out[relSlash] = path
 		return nil
 	})
 	return out, err
@@ -84,7 +105,7 @@ func livePath(liveMain, rel string) string {
 
 func (e *Engine) switchFiles(liveMain, candRoot string) error {
 	fsys := e.files()
-	cand, err := listJSONRel(candRoot)
+	cand, err := listJSONRel(candRoot, filepath.Base(liveMain))
 	if err != nil {
 		return err
 	}
@@ -94,7 +115,11 @@ func (e *Engine) switchFiles(liveMain, candRoot string) error {
 			return err
 		}
 		to := livePath(liveMain, rel)
-		if err := fsys.WriteAtomic(to, data, 0o644); err != nil {
+		perm := os.FileMode(0o644)
+		if info, statErr := os.Stat(to); statErr == nil && info.Mode().IsRegular() {
+			perm = info.Mode().Perm()
+		}
+		if err := fsys.WriteAtomic(to, data, perm); err != nil {
 			return err
 		}
 	}
@@ -124,7 +149,7 @@ func (e *Engine) switchFiles(liveMain, candRoot string) error {
 // backupTree 把线上配置树复制到临时目录，供失败补偿；不落 state。
 func (e *Engine) backupTree(liveMain, dest string) error {
 	fsys := e.files()
-	files, err := listJSONRel(filepath.Dir(liveMain))
+	files, err := listJSONRel(filepath.Dir(liveMain), filepath.Base(liveMain))
 	if err != nil {
 		return err
 	}

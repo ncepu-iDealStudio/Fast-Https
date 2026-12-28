@@ -93,6 +93,7 @@ func diffMap(path string, a, b map[string]any, out *[]Change) {
 	for k := range b {
 		keys[k] = struct{}{}
 	}
+	sensitiveHeaderObj := hasSensitiveHeaderKey(a) || hasSensitiveHeaderKey(b)
 	names := make([]string, 0, len(keys))
 	for k := range keys {
 		names = append(names, k)
@@ -102,13 +103,22 @@ func diffMap(path string, a, b map[string]any, out *[]Change) {
 		child := join(path, k)
 		av, aok := a[k]
 		bv, bok := b[k]
+		sensitiveField := redact.IsSensitiveKey(k) || (sensitiveHeaderObj && strings.EqualFold(k, "HeaderValue"))
 		switch {
 		case aok && !bok:
-			*out = append(*out, removed(child, k, av))
+			if sensitiveField {
+				*out = append(*out, Change{Path: child, Op: OpRemoved, Changed: true})
+			} else {
+				*out = append(*out, removed(child, k, av))
+			}
 		case !aok && bok:
-			*out = append(*out, added(child, k, bv))
+			if sensitiveField {
+				*out = append(*out, Change{Path: child, Op: OpAdded, Changed: true})
+			} else {
+				*out = append(*out, added(child, k, bv))
+			}
 		default:
-			if redact.IsSensitiveKey(k) {
+			if sensitiveField {
 				if !equalJSON(av, bv) {
 					*out = append(*out, Change{Path: child, Op: OpModified, Changed: true})
 				}
@@ -117,6 +127,17 @@ func diffMap(path string, a, b map[string]any, out *[]Change) {
 			diffValue(child, av, bv, out)
 		}
 	}
+}
+
+func hasSensitiveHeaderKey(m map[string]any) bool {
+	for k, v := range m {
+		if strings.EqualFold(k, "HeaderKey") {
+			if s, ok := v.(string); ok && redact.IsSensitiveHeader(s) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func diffSlice(path string, a, b []any, out *[]Change) {

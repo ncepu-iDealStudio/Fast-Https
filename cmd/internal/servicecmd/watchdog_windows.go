@@ -23,18 +23,26 @@ const (
 
 // 同一目录即同一组 PID、配置和控制命令。按目录标识命名，避免盘符
 // 大小写、短路径和目录联接导致另一个 stop 找不到正在等待的守护进程。
-func stopEventName() (*uint16, error) {
+func stopEventBaseName() (string, error) {
 	dir, err := os.Open(filepath.Dir(config.PID_FILE))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer dir.Close()
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(windows.Handle(dir.Fd()), &info); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("FastHttps.Stop.%08x.%08x%08x",
+		info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil
+}
+
+func stopEventName() (*uint16, error) {
+	base, err := stopEventBaseName()
+	if err != nil {
 		return nil, err
 	}
-	return windows.UTF16PtrFromString(fmt.Sprintf("Global\\FastHttps.Stop.%08x.%08x%08x",
-		info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow))
+	return windows.UTF16PtrFromString("Global\\" + base)
 }
 
 func newEvent(name *uint16) (windows.Handle, error) {
@@ -48,29 +56,62 @@ func newEvent(name *uint16) (windows.Handle, error) {
 	return h, err
 }
 
+// newEventWithFallback 优先使用 Global\，普通用户无 SeCreateGlobalPrivilege 时降级到 Local\。
+func newEventWithFallback(base string) (windows.Handle, error) {
+	gName, err := windows.UTF16PtrFromString("Global\\" + base)
+	if err != nil {
+		return 0, err
+	}
+	h, err := newEvent(gName)
+	if err == nil || !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return h, err
+	}
+	lName, err := windows.UTF16PtrFromString("Local\\" + base)
+	if err != nil {
+		return 0, err
+	}
+	return newEvent(lName)
+}
+
 // StopSupervised 不依赖可被改写或复用的 PID。先发送停止意图，再等
 // 守护进程释放事件，确保紧接着的 start 不会与上一轮并行。
 func StopSupervised() (bool, error) {
-	name, err := stopEventName()
+	base, err := stopEventBaseName()
 	if err != nil {
 		return false, err
 	}
+	gName, err := windows.UTF16PtrFromString("Global\\" + base)
+	if err != nil {
+		return false, err
+	}
+	lName, err := windows.UTF16PtrFromString("Local\\" + base)
+	if err != nil {
+		return false, err
+	}
+	names := []*uint16{gName, lName}
 	deadline := time.Now().Add(7 * time.Second)
 	signaled := false
 	for {
-		h, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
-		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		var h windows.Handle
+		var openErr error
+		for _, candidate := range names {
+			h, openErr = windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, candidate)
+			if openErr == nil {
+				break
+			}
+			if !errors.Is(openErr, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
+				return signaled, openErr
+			}
+		}
+		if h == 0 {
 			return signaled, nil
 		}
-		if err != nil {
-			return signaled, err
-		}
 		if !signaled {
-			err = windows.SetEvent(h)
+			openErr = windows.SetEvent(h)
 		}
 		windows.CloseHandle(h)
-		if err != nil {
-			return true, err
+		if openErr != nil {
+			return true, openErr
 		}
 		signaled = true
 		if time.Now().After(deadline) {
@@ -101,11 +142,7 @@ func hangRequestEvent(p *os.Process) (windows.Handle, error) {
 	if err != nil || queryErr != nil {
 		return 0, errors.Join(err, queryErr)
 	}
-	name, err := windows.UTF16PtrFromString(fmt.Sprintf("Global\\FastHttps.Hang.%d:%d", p.Pid, created.Nanoseconds()))
-	if err != nil {
-		return 0, err
-	}
-	return newEvent(name)
+	return newEventWithFallback(fmt.Sprintf("FastHttps.Hang.%d:%d", p.Pid, created.Nanoseconds()))
 }
 
 type restartHistory []time.Time

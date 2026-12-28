@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"fast-https/cmd/internal/procctl"
 	"fast-https/config"
+	"fast-https/infra/jsonc"
 	"fast-https/management/operation"
 	"fast-https/management/pathguard"
 	"fast-https/management/rtclient"
@@ -53,14 +55,25 @@ func PrintIndentedJSON(w io.Writer, v any) error {
 }
 
 // BannedRoots 返回站点文档根目录不允许落进去的位置：
-// 配置目录自身、证书目录、状态目录与日志根目录。
+// 配置目录自身、证书目录、状态目录与日志根目录（含主配置自定义的 log_root）。
 func BannedRoots(liveMain string) []string {
-	return []string{
+	roots := []string{
 		filepath.Dir(liveMain),
 		config.CERT_DIR,
 		ResolveStateDir(),
 		config.DEFAULT_LOG_ROOT,
 	}
+	if raw, err := os.ReadFile(liveMain); err == nil {
+		var parsed struct {
+			LogRoot string `json:"log_root"`
+		}
+		if jsonc.Unmarshal(raw, &parsed) == nil {
+			if lr := strings.TrimSpace(parsed.LogRoot); lr != "" {
+				roots = append(roots, lr)
+			}
+		}
+	}
+	return roots
 }
 
 // NewTxnEngine 构造配置事务引擎：状态目录来自 --state-dir，
@@ -68,6 +81,7 @@ func BannedRoots(liveMain string) []string {
 func NewTxnEngine(liveMain string, timeout time.Duration) *txn.Engine {
 	pidPath := config.PID_FILE
 	var before *rtclient.Snapshot
+	wasRunning := false
 	return &txn.Engine{
 		State:   StateDir(),
 		CertDir: resolveCertDir(liveMain),
@@ -77,11 +91,13 @@ func NewTxnEngine(liveMain string, timeout time.Duration) *txn.Engine {
 				return err
 			}
 			if st != procctl.ProcessRunning {
+				wasRunning = false
 				// 服务没在跑也允许提交：配置已经写到候选并切换完成，
 				// 下次启动会加载，没有 reload 可做。回滚反而是错的。
 				fmt.Fprintln(os.Stderr, "提示：fast-https 服务未运行，配置已写入，启动后生效")
 				return nil
 			}
+			wasRunning = true
 			before = nil
 			if snap, err := rtclient.Default().Get(ctx); err == nil {
 				cp := snap
@@ -115,7 +131,10 @@ func NewTxnEngine(liveMain string, timeout time.Duration) *txn.Engine {
 				return err
 			}
 			if st != procctl.ProcessRunning {
-				// 服务没在跑就没有健康检查可做，不构成失败。
+				if wasRunning {
+					return fmt.Errorf("service exited after reload: %w", svcctl.ErrNotRunning)
+				}
+				// 服务本来就没在跑，不需要健康检查。
 				return nil
 			}
 			opts := svcctl.Options{

@@ -148,7 +148,7 @@ type PatchOptions struct {
 // render 按文件自身的缩进风格生成新的值，只在需要时调用一次，
 // 因此调用方不必先自己扫一遍文件。
 func PatchMember(raw []byte, key string, render func(indent string) ([]byte, error), opt PatchOptions) ([]byte, error) {
-	masked := StripComments(raw)
+	masked := StripCommentsOnly(raw)
 	obj, err := ScanObject(masked)
 	if err != nil {
 		return nil, err

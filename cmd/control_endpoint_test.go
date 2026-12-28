@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -125,5 +126,22 @@ func TestControlRateLimitEndpointReadSetVerifyConflictClear(t *testing.T) {
 	})
 	if err != nil || code != http.StatusOK || clearResp.RateLimit.OverlayActive || clearResp.RateLimit.Rate != 50 || clearResp.RateLimit.Burst != 20 {
 		t.Fatalf("clear failed: code=%d err=%v resp=%+v", code, err, clearResp)
+	}
+
+	// 6. 未认证请求返回 401 时不得泄露运行态 Server/RateLimit/Capabilities
+	unauthResp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("unauth GET failed: %v", err)
+	}
+	defer unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth status = %d, want 401", unauthResp.StatusCode)
+	}
+	var leaked ControlStateResponse
+	if err := json.NewDecoder(unauthResp.Body).Decode(&leaked); err != nil {
+		t.Fatalf("decode 401 body: %v", err)
+	}
+	if leaked.Server.PID != 0 || leaked.RateLimit.Rate != 0 || len(leaked.Capabilities) != 0 {
+		t.Fatalf("401 response leaked live state: %+v", leaked)
 	}
 }

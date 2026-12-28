@@ -96,10 +96,10 @@ func afterStop() {
 }
 
 func rejectConn(ev *core.Event) bool {
-	if !safe.Bucket(ev) {
+	if safe.IsInBlacklist(ev) {
 		return true
 	}
-	return safe.IsInBlacklist(ev)
+	return !safe.Bucket(ev)
 }
 
 func handleListen(ev *core.Event) bool {
@@ -110,7 +110,7 @@ func handleListen(ev *core.Event) bool {
 			return true
 		}
 	}
-	if ev.Upgrade == "websocket" {
+	if ev.Upgraded && ev.Upgrade == "websocket" {
 		websocket.WebSocketHandler(ev)
 		return true
 	}
