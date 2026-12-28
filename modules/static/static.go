@@ -545,6 +545,14 @@ func windowsPathRejectRule(full string) string {
 // 与站点目录无关。
 func staticPathInRoot(root, rooted string) (string, bool) {
 	rootAbs := filepath.Clean(root)
+	// 非 Windows 平台反斜杠是合法文件名字符，不会作为目录分隔符处理；
+	// 统一拒绝相对路径中的原始反斜杠，保证跨平台路径穿越语义一致（BASE-002）。
+	if runtime.GOOS != "windows" {
+		rel := strings.TrimPrefix(rooted, root)
+		if strings.Contains(rel, `\`) {
+			return "", false
+		}
+	}
 	full := filepath.Clean(rooted)
 	if runtime.GOOS == "windows" {
 		normalized, ok := normalizeWindowsPath(full)

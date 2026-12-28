@@ -24,3 +24,6 @@ build/packaging/logrotate/*  text eol=lf
 build/packaging/repo/apt/*   text eol=lf
 build/packaging/repo/yum/*   text eol=lf
 build/packaging/*.json       text eol=lf
+
+# HTTP 请求测试夹具按 RFC 9112 要求必须使用 CRLF，避免 Linux 检出为 LF 导致单测失败（BASE-001）。
+runtime/request/testdata/*.http  text eol=crlf

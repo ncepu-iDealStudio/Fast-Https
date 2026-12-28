@@ -46,8 +46,8 @@
 
 ## 1. 基线红线（CI 当前会失败的问题）
 
-- [ ] **BASE-001** [P0][测试] `runtime/request` 单测在 Linux 失败 — `runtime/request/keepalive_reset_test.go:33`、`runtime/request/testdata/*.http` — 夹具文件在 Linux 检出为 LF，`ParseHeader` 要求 CRLF，返回 `Unknow invalid`；Windows 因 `core.autocrlf` 才能通过 — 在 `.gitattributes` 增加 `*.http -text`（或 `eol=crlf`），并在 `tests/packaging` 的行尾守卫里加反向断言（这些夹具必须是 CRLF）。
-- [ ] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
+- [x] **BASE-001** [P0][测试] `runtime/request` 单测在 Linux 失败 — `runtime/request/keepalive_reset_test.go:33`、`runtime/request/testdata/*.http` — 夹具文件在 Linux 检出为 LF，`ParseHeader` 要求 CRLF，返回 `Unknow invalid`；Windows 因 `core.autocrlf` 才能通过 — 在 `.gitattributes` 增加 `*.http -text`（或 `eol=crlf`），并在 `tests/packaging` 的行尾守卫里加反向断言（这些夹具必须是 CRLF）。
+- [x] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
 - [x] **BASE-003** [P0][缺陷] 代理缓存重启后读到旧条目。请求的 `no-cache` 曾同时阻止读取和刷新缓存。现允许可缓存的 GET 响应更新旧条目，仍禁止 `no-store` 写入。回归测试见 `tests/client_test/cache_zone_e2e_test.go`。
 - [ ] **BASE-004** [P0][测试] `cmd/internal/cachecmd`、`cmd/internal/sitecmd` 单测依赖宿主 80 端口空闲 — `cmd/internal/cachecmd/cache_test.go:64,100,128,163,178`、`cmd/internal/sitecmd/location_test.go:37`、`cmd/internal/sitecmd/site_test.go:114` — 写盘前的端口占用预检直接探测真实 80 端口，开发机或 CI 上只要有其它 Web 服务即失败 — 测试夹具改用随机高位端口，或把端口探测抽成可注入接口，在单测中替换。
 - [ ] **BASE-005** [P1][CI] 流水线未覆盖 Linux 下的上述失败 — `.workflow/go-test.yml:20-24` — 若 CI 只在 Windows 或未跑这些包，会长期带病合入 — CI 增加 `ubuntu-latest` 任务跑全量 `go test ./...`。
@@ -59,7 +59,7 @@
 
 ### 2.1 请求解析（runtime/request）
 
-- [ ] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
+- [x] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
 - [ ] **RT-002** [P2][规范] chunked trailer 只检查冒号，未校验字段名/值语法 — `runtime/request/chunked.go:149` — 非法 trailer 被静默接受 — 复用头字段校验函数，并拒绝 `Content-Length`/`Transfer-Encoding`/`Host` 等禁止出现在 trailer 的字段。
 - [ ] **RT-003** [P2][可靠性] trailer 超限检查可被单次大读取绕过 — `runtime/request/chunked.go:151` — 仅在未遇 CRLF 时检查 `len(buf)` — 每次追加与每行切分后都检查行长与累计长度。
 - [ ] **RT-004** [P2][性能] chunked 解码复制整份初始正文 — `runtime/request/chunked.go:94` — `append([]byte(nil), initial...)` 额外拷贝 — 直接切片消费或使用池化缓冲。
