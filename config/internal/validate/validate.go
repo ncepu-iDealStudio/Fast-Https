@@ -567,6 +567,10 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 			return err
 		}
 
+		if err := validateLocationProxyUpstream(typeStr, len(loc.ProxyPass), &loc.ProxyUpstream, where, i); err != nil {
+			return err
+		}
+
 		if err := validateLocationHealthCheck(typeStr, loc.ProxyPass.First(), &loc.HealthCheck, where, i); err != nil {
 			return err
 		}
@@ -617,6 +621,36 @@ func validateLocationProxySSL(typeStr, proxyPass string, pssl *model.ProxySSL, b
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pemBytes) {
 		return fmt.Errorf("%s: location[%d].proxy_ssl.ca contains no valid PEM certificate: %s", where, index, ca)
+	}
+	return nil
+}
+
+func validateLocationProxyUpstream(typeStr string, peerCount int, u *model.ProxyUpstream, where string, index int) error {
+	if u == nil || u.IsZero() {
+		return nil
+	}
+	if typeStr != "proxy" {
+		return fmt.Errorf("%s: location[%d].proxy_upstream is only valid for type \"proxy\"", where, index)
+	}
+	policy := strings.ToLower(strings.TrimSpace(u.Policy))
+	switch policy {
+	case "", "round_robin", "weighted_rr", "least_conn", "ip_hash":
+	default:
+		return fmt.Errorf("%s: location[%d].proxy_upstream.policy is invalid: %q", where, index, u.Policy)
+	}
+	if len(u.Weights) > 0 && peerCount > 0 && len(u.Weights) > peerCount {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.weights has %d entries, exceeding proxy_pass count %d", where, index, len(u.Weights), peerCount)
+	}
+	for j, w := range u.Weights {
+		if w <= 0 {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.weights[%d] must be >= 1, got %d", where, index, j, w)
+		}
+	}
+	if u.MaxFails < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.max_fails must be >= 0, got %d", where, index, u.MaxFails)
+	}
+	if u.FailTimeout < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.fail_timeout must be >= 0, got %d", where, index, u.FailTimeout)
 	}
 	return nil
 }

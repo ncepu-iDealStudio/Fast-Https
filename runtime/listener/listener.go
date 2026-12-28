@@ -53,6 +53,7 @@ type ListenCfg struct {
 	ProxyPeers     []string
 	ProxySetHeader []config.Header
 	ProxySSL       config.ProxySSL
+	ProxyUpstream  config.ProxyUpstream
 	ProxyCache     string
 	AppFireWall    []string
 	ReWrite        string
@@ -367,6 +368,7 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ProxyPassPath = paths.ProxyPassPath
 				data.ProxySetHeader = paths.ProxySetHeader
 				data.ProxySSL = paths.ProxySSL
+				data.ProxyUpstream = paths.ProxyUpstream
 				data.ProxyPeers = append([]string(nil), paths.ProxyPeers...)
 				data.AppFireWall = paths.AppFireWall
 				data.Limit = paths.Limit

@@ -532,6 +532,7 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	status, _ := strconv.Atoi(headCode)
 	// 这里只说明响应已经读完。HTTP 500 也算网络成功，不在这里改健康判断。
 	noteHTTPResponse(p.ProxyAddr, status)
+	recordPeerSuccess(p.ProxyAddr)
 
 	return status, nil
 }
@@ -672,25 +673,35 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 			}
 		}
 	}
-	peers := rotatePeers(activePeers(cfg))
+	peers, probes := orderPeers(cfg, ev, activePeers(cfg))
+	tried := make(map[string]bool, len(peers))
+	defer releaseUnusedProbes(probes, tried)
 	for i, addr := range peers {
+		tried[addr] = true
+		doneInflight := trackPeerInflight(addr)
 		one := *cfg
 		one.ProxyAddr = addr
 		one.ProxyPeers = nil
 		proxy, err := getProxy(ev, &ev.RR, &one)
 		if err != nil {
+			doneInflight()
+			recordPeerFailure(addr, cfg.ProxyUpstream)
 			logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v", addr, ev.RR.Req.Path, err)
 			continue
 		}
 		req := peerRequest(&one, ev)
 		if proxy.ProxyNeedCache && pc != nil && ev.Upgrade == "" {
 			proxy.proxyNeedCache(&one, pc, req, ev)
+			doneInflight()
 			return
 		}
 		retry := i+1 < len(peers) && ev.Upgrade == "" && canReplay(ev.RR.Req.Method)
-		if !proxy.proxyNoCache(&one, req, ev, retry) {
+		shouldRetry := proxy.proxyNoCache(&one, req, ev, retry)
+		doneInflight()
+		if !shouldRetry {
 			return
 		}
+		recordPeerFailure(addr, cfg.ProxyUpstream)
 	}
 	ev.RR.Res = DialFailureResponse(cfg)
 	ev.WriteResponseClose(nil)

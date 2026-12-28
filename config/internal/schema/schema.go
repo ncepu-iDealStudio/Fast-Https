@@ -163,6 +163,7 @@ type Path struct {
 	ProxyPass      ProxyPassList   `json:"proxy_pass"`
 	ProxySetHeader []model.Header         `json:"proxy_set_header"`
 	ProxySSL       model.ProxySSL         `json:"proxy_ssl"`
+	ProxyUpstream  model.ProxyUpstream    `json:"proxy_upstream"`
 	HealthCheck    model.ProxyHealthCheck `json:"health_check"`
 	AppFireWall    []string        `json:"appfirewall"`
 	ProxyCache     CacheRef        `json:"proxy_cache"`

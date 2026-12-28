@@ -63,20 +63,28 @@ func (r *coalescedResult) cloneResponse() *response.Response {
 // 调用方应回退到普通单请求回源路径。
 func fetchCoalesced(cfg *listener.ListenCfg, pc *ProxyCache, ev *core.Event, key string) bool {
 	val, err, _ := cacheFlight.Do(key, func() (any, error) {
-		peers := rotatePeers(activePeers(cfg))
+		peers, probes := orderPeers(cfg, ev, activePeers(cfg))
+		tried := make(map[string]bool, len(peers))
+		defer releaseUnusedProbes(probes, tried)
 		for _, addr := range peers {
+			tried[addr] = true
+			doneInflight := trackPeerInflight(addr)
 			one := *cfg
 			one.ProxyAddr = addr
 			one.ProxyPeers = nil
 			p, derr := getProxy(ev, &ev.RR, &one)
 			if derr != nil {
+				doneInflight()
+				recordPeerFailure(addr, cfg.ProxyUpstream)
 				logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v", addr, ev.RR.Req.Path, derr)
 				continue
 			}
 			req := peerRequest(&one, ev)
 			status, rerr := p.getDataFromServer(ev, req)
+			doneInflight()
 			if rerr != nil {
 				p.Close()
+				recordPeerFailure(addr, cfg.ProxyUpstream)
 				return &coalescedResult{leaderEv: ev}, rerr
 			}
 			releaseProxy(p)

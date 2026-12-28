@@ -31,6 +31,7 @@ type (
 	Certificate     = model.Certificate
 	ProxyConfig     = model.ProxyConfig
 	ProxySSL         = model.ProxySSL
+	ProxyUpstream    = model.ProxyUpstream
 	ProxyHealthCheck = model.ProxyHealthCheck
 	ForwardedFor    = model.ForwardedForConfig
 

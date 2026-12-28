@@ -117,6 +117,18 @@ type Try struct {
 	Next  string   `json:"next"`
 }
 
+// ProxyUpstream 配置多上游负载均衡策略与被动熔断（P2-1/P2-2）。
+type ProxyUpstream struct {
+	Policy      string `json:"policy,omitempty"`       // round_robin / weighted_rr / least_conn / ip_hash
+	Weights     []int  `json:"weights,omitempty"`      // 各上游权重，默认 1
+	MaxFails    int    `json:"max_fails,omitempty"`    // 连续失败阈值，0 表示关闭被动熔断
+	FailTimeout int    `json:"fail_timeout,omitempty"` // 熔断冷却秒数，默认 10s
+}
+
+func (u ProxyUpstream) IsZero() bool {
+	return strings.TrimSpace(u.Policy) == "" && len(u.Weights) == 0 && u.MaxFails == 0 && u.FailTimeout == 0
+}
+
 // ProxyHealthCheck 配置反向代理上游的隔离主动健康检测。
 // 默认关闭（Enabled=false）；开启后只发只读相对路径 GET，不改变选路与摘除名单，
 // 也不计入业务流量、缓存或被动健康计数。
@@ -179,6 +191,7 @@ type Path struct {
 	ProxyPassPath  string
 	ProxySetHeader []Header
 	ProxySSL       ProxySSL
+	ProxyUpstream  ProxyUpstream
 	HealthCheck    ProxyHealthCheck
 	AppFireWall    []string
 	ProxyCache     string
