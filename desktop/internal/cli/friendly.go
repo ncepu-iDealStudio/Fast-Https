@@ -145,11 +145,12 @@ func FriendlyMessage(msg, cmd string) string {
 	return clip(msg, 260)
 }
 
-// clip 截断长文本，避免把一整段 Go 错误/JSON 甩给用户。
+// clip 按 Unicode 字符数截断长文本，避免截断 UTF-8 中文导致乱码。
 func clip(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	return string(runes[:max]) + "…"
 }

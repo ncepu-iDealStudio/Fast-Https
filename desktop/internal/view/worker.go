@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ type workerOwner struct {
 }
 
 func (o workerOwner) matches(exe string) bool {
-	if o.PID <= 0 || o.Path != exe || len(o.Token) != 32 || strings.Trim(o.Token, "0123456789abcdef") != "" {
+	if o.PID <= 0 || !sameWorkerPath(o.Path, exe) || len(o.Token) != 32 || strings.Trim(o.Token, "0123456789abcdef") != "" {
 		return false
 	}
 	stamp, err := processStamp(o.PID, exe)
@@ -53,15 +54,26 @@ func workerPath(dir, kind string) string {
 // 短暂运行的配置查询也使用同名程序，避免把本管理端的查询识别成外部进程。
 var probeMu sync.Mutex
 
+func sameWorkerPath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 func workerState(dir, kind string) (string, workerOwner) {
 	probeMu.Lock()
 	defer probeMu.Unlock()
+	return workerStateLocked(dir, kind)
+}
+
+func workerStateLocked(dir, kind string) (string, workerOwner) {
 	exe := workerPath(dir, kind)
 	var o workerOwner
 	data, _ := os.ReadFile(filepath.Join(controlDir(dir), kind+".json"))
 	owned := json.Unmarshal(data, &o) == nil && o.matches(o.Path)
 	if owned {
-		if o.Path != exe {
+		if !sameWorkerPath(o.Path, exe) {
 			return "external", o
 		}
 	}
@@ -109,8 +121,11 @@ func workerJSON(dir, kind string, v any, args ...string) error {
 }
 
 // 调用者持有实例锁，只有本次创建的进程句柄可用于启动失败清理。
+// 持 probeMu 保护从 cmd.Start 到登记文件落盘的整个区间，防止并发轮询把刚拉起的子进程误判为外部进程。
 func startWorker(dir, kind, output string, intervalMS int64) error {
-	state, _ := workerState(dir, kind)
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	state, _ := workerStateLocked(dir, kind)
 	if state == "managed" {
 		return nil
 	}

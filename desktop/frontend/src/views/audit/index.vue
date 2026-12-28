@@ -135,8 +135,8 @@ usePolling(() => {
               <td class="mono">{{ a.at }}</td>
               <td><span class="fault-pill fault-pill--info">{{ a.kind }}</span></td>
               <td class="mono">{{ a.task_id || a.event_id || '—' }}</td>
-              <td class="mono">{{ String(a.details.actor || 'local') }}</td>
-              <td class="mono">{{ JSON.stringify(a.details) }}</td>
+              <td class="mono">{{ String(a.details?.actor || 'local') }}</td>
+              <td class="mono">{{ JSON.stringify(a.details ?? {}) }}</td>
             </tr>
           </tbody>
         </table>

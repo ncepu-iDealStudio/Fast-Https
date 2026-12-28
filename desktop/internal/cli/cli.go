@@ -10,14 +10,32 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
+
+const (
+	defaultCommandTimeout = 30 * time.Second
+	longCommandTimeout    = 120 * time.Second
+)
+
+func commandTimeout(args []string) time.Duration {
+	if len(args) > 0 {
+		switch args[0] {
+		case "cert", "acme", "service", "start", "stop", "reload", "restart", "agent":
+			return longCommandTimeout
+		}
+	}
+	return defaultCommandTimeout
+}
 
 // ErrorBody 是 --json 模式下失败时的错误封套。
 type ErrorBody struct {
@@ -63,7 +81,7 @@ func Binary(dir string) string {
 	return filepath.Join(dir, name)
 }
 
-func command(dir string, args []string) (*exec.Cmd, error) {
+func command(ctx context.Context, dir string, args []string) (*exec.Cmd, error) {
 	exe := Binary(dir)
 	if _, err := os.Stat(exe); err != nil {
 		// 开发态可能只有 go run，允许退回 PATH 里的可执行文件
@@ -71,7 +89,7 @@ func command(dir string, args []string) (*exec.Cmd, error) {
 			return nil, fmt.Errorf("未找到主程序 %s：桌面端需要与主程序放在同一目录", exe)
 		}
 	}
-	cmd := exec.Command(exe, args...)
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = dir
 	// 桌面只访问当前机器，不能继承命令行测试所用的远程快照地址。
 	cmd.Env = append(os.Environ(), "FASTHTTPS_RUNTIME_URL=http://127.0.0.1:9088/runtime")
@@ -86,13 +104,18 @@ func command(dir string, args []string) (*exec.Cmd, error) {
 // （{"level":"fatal",...,"message":"..."}）并 os.Exit(1)：这里把它翻译成
 // 人话——提取 message 字段作为错误返回，不把 JSON 甩给界面。
 func Run(dir string, args ...string) (string, error) {
-	cmd, err := command(dir, withLang(args))
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(args))
+	defer cancel()
+	cmd, err := command(ctx, dir, withLang(args))
 	if err != nil {
 		return "", err
 	}
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return text, fmt.Errorf("执行 %s %s 超时 (timeout)", filepath.Base(Binary(dir)), strings.Join(args, " "))
+		}
 		if msg := fatalMessage(text); msg != "" {
 			return text, fmt.Errorf("%s", msg)
 		}
@@ -127,14 +150,19 @@ func fatalMessage(text string) string {
 // 目前只有 config path（保留桌面端旧契约，直接输出 RuntimePaths）。
 func RunBareJSON[T any](dir string, args ...string) (T, error) {
 	var zero T
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(args))
+	defer cancel()
 	full := withLang(args)
 	full = append(full, "--json")
-	cmd, err := command(dir, full)
+	cmd, err := command(ctx, dir, full)
 	if err != nil {
 		return zero, err
 	}
 	out, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return zero, fmt.Errorf("%s 超时 (timeout)", strings.Join(args, " "))
+		}
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = err.Error()
@@ -236,9 +264,11 @@ func RunJSONWithMonitorDir[T any](dir, output string, args ...string) (T, []stri
 // RunJSONWithInput 支持通过标准输入传递含密钥的 JSON 载荷，避免密钥出现在进程命令行参数中。
 func RunJSONWithInput[T any](dir, output, stdinJSON string, args ...string) (T, []string, error) {
 	var zero T
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout(args))
+	defer cancel()
 	full := withLang(args)
 	full = append(full, "--json")
-	cmd, err := command(dir, full)
+	cmd, err := command(ctx, dir, full)
 	if err != nil {
 		return zero, nil, err
 	}
@@ -252,6 +282,9 @@ func RunJSONWithInput[T any](dir, output, stdinJSON string, args ...string) (T, 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return zero, nil, fmt.Errorf("%s 超时 (timeout)", strings.Join(args, " "))
+		}
 		// 主程序的失败封套写在 stdout（stderr 只放日志），命令行退出码非 0
 		// 时 Go 仍会把 stdout 一起返回：先试着解封套拿到 error.message，
 		// 否则界面只能看到「失败：exit status 10」这种没信息量的东西。

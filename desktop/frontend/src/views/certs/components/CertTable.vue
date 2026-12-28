@@ -12,9 +12,13 @@ const STATUS_KEY: Record<string, string> = {
   valid: 'certs.stValid', expiring: 'certs.stExpiring',
   expired: 'certs.stExpired', not_yet_valid: 'certs.stNotYetValid',
   missing: 'certs.stMissing', unreadable: 'certs.stUnreadable',
+  unknown: 'status.unknown',
 };
 function statusLabel(s: string): string {
-  return t(STATUS_KEY[s] ?? 'certs.stValid');
+  return t(STATUS_KEY[s] ?? 'status.unknown');
+}
+function primaryDomain(domain: string): string {
+  return String(domain ?? '').trim().split(/[\s,]+/)[0] || domain;
 }
 </script>
 
@@ -45,7 +49,7 @@ function statusLabel(s: string): string {
         <template v-if="c.daysLeft > 0"> · {{ t('certs.daysLeft', { days: c.daysLeft }) }}</template>
       </span>
       <span class="table__ops">
-        <button class="icon-btn" :title="t('certs.check')" :aria-label="t('certs.check')" @click="emit('check', c.domain)">
+        <button class="icon-btn" :title="t('certs.check')" :aria-label="t('certs.check')" @click="emit('check', primaryDomain(c.domain))">
           <Stethoscope :size="14" />
         </button>
       </span>

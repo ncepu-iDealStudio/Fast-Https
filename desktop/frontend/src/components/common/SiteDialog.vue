@@ -18,8 +18,11 @@ const { t } = useI18n();
 const editing = computed(() => !!props.editingId);
 const busy = ref(false);
 const error = ref('');
+const editable = ref(true);
+const editableNote = ref('');
 const info = ref<{ k: string; v: string }[]>([]);
 const raw = ref('');
+let loadSeq = 0;
 
 const form = reactive({
   // 本机建站基本都从 localhost 起步，默认填好省一次输入；多域名仍可继续写。
@@ -145,15 +148,18 @@ watch(
 watch(() => form.https, (on) => { if (!on) form.keepHttp = false; });
 
 watch(() => props.open, async (open) => {
+  const seq = ++loadSeq;
   if (!open) return;
   error.value = '';
+  editable.value = true;
+  editableNote.value = '';
   info.value = [];
   raw.value = '';
   void loadZones();
   if (!props.editingId) {
     Object.assign(form, {
       name: 'localhost', https: false, h2: true, keepHttp: false, httpPort: '80', httpsPort: '443', listen: '80',
-      type: 'local', root: '', proxyScheme: 'http://', proxy: '', cert: '', certKey: '',
+      type: 'local', root: '', proxyScheme: 'http://', proxy: '', symlinkPolicy: '', cert: '', certKey: '',
       zipGzip: true, zipBr: true, zipMinLength: 1024,
       zipSkipTypes: 'image/*, video/*, audio/*, font/woff2, application/zip, application/gzip',
       limitRate: 0, limitBurst: 0, limitMem: 0,
@@ -166,6 +172,9 @@ watch(() => props.open, async (open) => {
   busy.value = true;
   try {
     const d = await readSiteDetail(props.editingId);
+    if (seq !== loadSeq || !props.open) return;
+    editable.value = d.editable !== false;
+    editableNote.value = d.note ?? '';
     const ports = portsOf(d.listen);
     const tls = /ssl/i.test(d.listen ?? '');
     hydrating = true;
@@ -183,9 +192,17 @@ watch(() => props.open, async (open) => {
     }
     form.type = d.type === 'proxy' ? 'proxy' : 'local';
     form.root = d.root ?? '';
-    const mp = /^(https?:\/\/)?(.*)$/.exec(d.proxyPass ?? '');
-    form.proxyScheme = mp?.[1] || 'http://';
-    form.proxy = mp?.[2] ?? '';
+    const rawProxy = (d.proxyPass ?? '').trim();
+    const peers = rawProxy ? rawProxy.split(/\s+/) : [];
+    if (peers.length > 1) {
+      const firstScheme = /^(https?:\/\/)/i.exec(peers[0] ?? '')?.[1] || 'http://';
+      form.proxyScheme = firstScheme.toLowerCase();
+      form.proxy = rawProxy;
+    } else {
+      const mp = /^(https?:\/\/)?(.*)$/i.exec(rawProxy);
+      form.proxyScheme = (mp?.[1] || 'http://').toLowerCase();
+      form.proxy = mp?.[2] ?? '';
+    }
     form.symlinkPolicy = d.symlinkPolicy ?? '';
     form.cert = d.cert ?? '';
     form.certKey = d.certKey ?? '';
@@ -209,11 +226,18 @@ watch(() => props.open, async (open) => {
     ].filter((r) => r.v);
     raw.value = d.raw ?? '';
   } catch (e) {
+    if (seq !== loadSeq) return;
     error.value = messageOf(e);
   } finally {
-    busy.value = false;
+    if (seq === loadSeq) busy.value = false;
   }
 }, { immediate: true });
+
+function normalizeProxyPass(rawValue: string, scheme: string): string {
+  const peers = rawValue.trim().split(/\s+/).filter(Boolean);
+  if (!peers.length) return '';
+  return peers.map((p) => (/^https?:\/\//i.test(p) ? p : scheme + p)).join(' ');
+}
 
 function buildPayload(): SiteInput {
   const zip: string[] = [];
@@ -228,9 +252,7 @@ function buildPayload(): SiteInput {
     listen: listenText(),
     type: form.type,
     root: form.type === 'local' ? form.root : '',
-    proxyPass: form.type === 'proxy'
-      ? (/^https?:\/\//i.test(form.proxy.trim()) ? form.proxy.trim() : form.proxyScheme + form.proxy.trim())
-      : '',
+    proxyPass: form.type === 'proxy' ? normalizeProxyPass(form.proxy, form.proxyScheme) : '',
     symlinkPolicy: form.type === 'local' ? form.symlinkPolicy : '',
     cert: tls ? form.cert.trim() : '',
     certKey: tls ? form.certKey.trim() : '',
@@ -254,6 +276,7 @@ function buildPayload(): SiteInput {
 }
 
 async function submit(): Promise<void> {
+  if (editing.value && !editable.value) return;
   busy.value = true;
   error.value = '';
   try {
@@ -639,11 +662,12 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
       </details>
     </details>
 
+    <p v-if="editing && !editable" class="dialog-error">{{ editableNote || t('dialog.site.readonly') }}</p>
     <p v-if="error" class="dialog-error">{{ error }}</p>
 
     <template #footer>
       <FhButton @click="emit('update:open', false)">{{ t('common.cancel') }}</FhButton>
-      <FhButton variant="primary" :loading="busy" @click="submit">
+      <FhButton variant="primary" :loading="busy" :disabled="editing && !editable" @click="submit">
         {{ editing ? t('common.save') : t('dialog.site.titleAdd') }}
       </FhButton>
     </template>
