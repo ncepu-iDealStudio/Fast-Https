@@ -301,6 +301,12 @@ func convertPath(jl schema.Path) model.Path {
 			ServerName:         strings.TrimSpace(jl.ProxySSL.ServerName),
 			InsecureSkipVerify: jl.ProxySSL.InsecureSkipVerify,
 		},
+		ProxyUpstream: model.ProxyUpstream{
+			Policy:      strings.ToLower(strings.TrimSpace(jl.ProxyUpstream.Policy)),
+			Weights:     append([]int(nil), jl.ProxyUpstream.Weights...),
+			MaxFails:    jl.ProxyUpstream.MaxFails,
+			FailTimeout: jl.ProxyUpstream.FailTimeout,
+		},
 		HealthCheck: model.ProxyHealthCheck{
 			Enabled:            jl.HealthCheck.Enabled,
 			Path:               strings.TrimSpace(jl.HealthCheck.Path),
