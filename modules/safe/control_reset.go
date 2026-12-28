@@ -63,7 +63,6 @@ func ClearGlobalRateLimit(reason string) error {
 	runtimeOverlay.rateSet = false
 	runtimeOverlay.rate = 0
 	runtimeOverlay.burst = 0
-	runtimeOverlay.mu.Unlock()
 
 	rateOwnerTracker.mu.Lock()
 	rateOwnerTracker.owner = ""
@@ -71,7 +70,9 @@ func ClearGlobalRateLimit(reason string) error {
 	rateOwnerTracker.burst = 0
 	rateOwnerTracker.mu.Unlock()
 
-	limitInit()
+	limitInitLocked()
+	runtimeOverlay.mu.Unlock()
+
 	detail := "restore_config_inheritance"
 	if r := strings.TrimSpace(reason); r != "" {
 		detail = fmt.Sprintf("restore_config_inheritance owner=%s", r)

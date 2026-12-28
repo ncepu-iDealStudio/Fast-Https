@@ -109,7 +109,7 @@ func clientIP(ev *core.Event) string {
 		return direct
 	}
 	cfg := config.Current()
-	if cfg == nil || len(cfg.Proxy.TrustedProxies) == 0 {
+	if cfg == nil || (len(cfg.Proxy.TrustedPrefixes) == 0 && len(cfg.Proxy.TrustedProxies) == 0) {
 		return direct
 	}
 	directAddr, err := netip.ParseAddr(direct)
@@ -117,7 +117,7 @@ func clientIP(ev *core.Event) string {
 		return direct
 	}
 	directAddr = directAddr.Unmap()
-	if !ipInTrusted(directAddr, cfg.Proxy.TrustedProxies) {
+	if !ipInTrustedConfig(directAddr, cfg.Proxy.TrustedPrefixes, cfg.Proxy.TrustedProxies) {
 		return directAddr.String()
 	}
 	xff := ev.RR.Req.HeaderFold("X-Forwarded-For")
@@ -129,14 +129,27 @@ func clientIP(ev *core.Event) string {
 		cand := strings.TrimSpace(parts[i])
 		addr, err := netip.ParseAddr(cand)
 		if err != nil {
-			continue
+			// 右起遇到非法项即停止，避免跳过垃圾项误信其左侧客户端伪造的 IP。
+			return directAddr.String()
 		}
 		addr = addr.Unmap()
-		if !ipInTrusted(addr, cfg.Proxy.TrustedProxies) {
+		if !ipInTrustedConfig(addr, cfg.Proxy.TrustedPrefixes, cfg.Proxy.TrustedProxies) {
 			return addr.String()
 		}
 	}
 	return directAddr.String()
+}
+
+func ipInTrustedConfig(addr netip.Addr, prefixes []netip.Prefix, raw []string) bool {
+	if len(prefixes) > 0 {
+		for _, pfx := range prefixes {
+			if pfx.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	return ipInTrusted(addr, raw)
 }
 
 func ipInTrusted(addr netip.Addr, trusted []string) bool {

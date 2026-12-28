@@ -30,7 +30,9 @@ type Entry struct {
 
 // ValidateName 检查站点名能否安全地当文件名用。
 func ValidateName(name string) error {
-	name = strings.TrimSpace(name)
+	if name != strings.TrimSpace(name) {
+		return fmt.Errorf("站点名首尾不能包含空白：%q", name)
+	}
 	switch {
 	case name == "":
 		return errors.New("站点名不能为空")
@@ -54,6 +56,9 @@ func DisabledPath(dir, name string) string {
 
 // Find 在多个 include 目录里找站点文件，返回第一个存在的路径。
 func Find(dirs []string, name string) (string, bool) {
+	if err := ValidateName(name); err != nil {
+		return "", false
+	}
 	for _, dir := range dirs {
 		path := Path(dir, name)
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
@@ -65,6 +70,9 @@ func Find(dirs []string, name string) (string, bool) {
 
 // FindDisabled 找停用的站点文件。
 func FindDisabled(dirs []string, name string) (string, bool) {
+	if err := ValidateName(name); err != nil {
+		return "", false
+	}
 	for _, dir := range dirs {
 		path := DisabledPath(dir, name)
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {

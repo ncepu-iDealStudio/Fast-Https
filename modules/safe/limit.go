@@ -43,11 +43,21 @@ var g_ips = &ipLimiters{
 }
 
 func limitInit() {
+	runtimeOverlay.mu.Lock()
+	limitInitLocked()
+	runtimeOverlay.mu.Unlock()
+}
+
+func limitInitLocked() {
 	cfg := config.Current().Limit
 	r := cfg.Rate
 	b := cfg.Burst
-	if ovSet, ovRate, ovBurst := rateOverlayState(); ovSet {
-		r, b = ovRate, ovBurst
+	if runtimeOverlay.rateSet {
+		r, b = runtimeOverlay.rate, runtimeOverlay.burst
+	}
+	// rate > 0 而 burst <= 0 时默认按 burst = rate，避免 rate.NewLimiter(r, 0) 拦截 100% 流量。
+	if r > 0 && b <= 0 {
+		b = r
 	}
 	g_ips.mu.Lock()
 	g_ips.rate = everyFromRate(r)
@@ -115,7 +125,9 @@ func (il *ipLimiters) allow(ip string) bool {
 	l, ok := il.limiters[ip]
 	if !ok {
 		if len(il.limiters) >= maxIPBuckets {
-			il.sweepLocked(now)
+			if now.Sub(il.lastSweep) >= time.Second {
+				il.sweepLocked(now)
+			}
 			if len(il.limiters) >= maxIPBuckets {
 				return false
 			}

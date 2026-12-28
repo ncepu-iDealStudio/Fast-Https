@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"errors"
 	"fast-https/config"
 	"fast-https/infra/logging"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 )
+
+var headerEndSep = []byte("\r\n\r\n")
 
 const (
 	TRY_READ_LEN        = 2048
@@ -55,7 +58,7 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 		return -1
 	}
 
-	i := strings.Index(string(tmpData), "\r\n\r\n")
+	i := bytes.Index(tmpData, headerEndSep)
 	if i == -1 {
 		// parse failed! "no \r\n\r\n"
 		// caller need call this again maybe
@@ -64,7 +67,8 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	}
 
 	res := response.ResponseInit()
-	if err := res.HttpResParse(string(tmpData)); err != nil && err != response.ResponseOk {
+	// 只解析头部块，避免把整个响应体转成 string 再拷贝一遍。
+	if err := res.HttpResParse(string(tmpData[:i+4])); err != nil && err != response.ResponseOk {
 		return upstreamBadFraming
 	}
 	rka.res = res
@@ -76,9 +80,9 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	if code >= 100 && code < 200 && code != 101 {
 		return interimResponse
 	}
-	// 101 Switching Protocols（如 WebSocket 升级）：握手响应头在 \r\n\r\n 处即完整，
-	// 后续字节属于升级后的隧道帧，不能进 readUntilEOF 等待上游关闭连接。
-	if code == 101 || rka.isUpgradeRequest() {
+	// 仅在真正收到上游 101 Switching Protocols 时才在 \r\n\r\n 处结束读取；
+	// 不能仅凭客户端发了 Upgrade 请求头就跳过非 101 响应的 body 帧解析。
+	if code == 101 {
 		rka.body = tmpData[i+4:]
 		return 0
 	}
@@ -133,10 +137,6 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	}
 }
 
-func (rka *ReadKeepAlive) isUpgradeRequest() bool {
-	return rka.p != nil && rka.p.ev != nil && rka.p.ev.Upgrade == "websocket"
-}
-
 // isHeadRequest 报告当前请求是否为 HEAD。rka.p / ev / Req 在单测里可能缺失。
 func (rka *ReadKeepAlive) isHeadRequest() bool {
 	if rka.p == nil || rka.p.ev == nil || rka.p.ev.RR.Req == nil {
@@ -169,11 +169,10 @@ func bodylessStatus(res *response.Response) bool {
 // 累计长度受 max_body_size 限制：无长度声明的响应不能让上游无限撑大内存。
 func (rka *ReadKeepAlive) readUntilEOF() error {
 	limit := maxChunkedBody()
-	buf := make([]byte, READ_BODY_BYTES_LEN)
+	buf := make([]byte, READ_BYTES_LEN)
 	for {
 		n, err := rka.Read(buf)
 		if n > 0 {
-			rka.finalStr = append(rka.finalStr, buf[:n]...)
 			rka.body = append(rka.body, buf[:n]...)
 			if limit > 0 && len(rka.body) > limit {
 				return ProxyErrorUpstreamBodyTooLarge
@@ -199,15 +198,24 @@ func (rka *ReadKeepAlive) readUntilEOF() error {
 // 此前实现只把带 chunk 帧的原始 body 原样透传，客户端会收到 chunk 元数据
 // 以及与实际内容矛盾的 Content-Length。
 func (rka *ReadKeepAlive) parseChunked() error {
+	buf := make([]byte, CHUNCKED_BODY_SIZE)
+	var readErr error
 	body, err := request.ReadChunked(rka.body, func() ([]byte, error) {
-		buf := make([]byte, CHUNCKED_BODY_SIZE)
-		n, err := rka.Read(buf)
-		if err != nil {
-			return nil, err
+		n, rerr := rka.Read(buf)
+		if n > 0 {
+			return buf[:n], nil
 		}
-		return buf[:n], nil
+		if rerr != nil {
+			readErr = rerr
+			return nil, rerr
+		}
+		return nil, io.EOF
 	}, maxChunkedBody())
 	if err != nil {
+		if neterr, ok := readErr.(net.Error); ok && neterr.Timeout() {
+			noteReadTimeout(proxyAddrOf(rka))
+			return ProxyErrorReadFromUpstreamTimeout
+		}
 		if errors.Is(err, request.ErrBodyTooLarge) {
 			return ProxyErrorUpstreamBodyTooLarge
 		}
@@ -217,7 +225,6 @@ func (rka *ReadKeepAlive) parseChunked() error {
 	rka.res.SetHeader("Content-Length", strconv.Itoa(len(body)))
 	rka.res.Body = body
 	rka.body = body
-	rka.finalStr = rka.res.GenerateResponse()
 	return nil
 }
 
@@ -252,13 +259,24 @@ func proxyAddrOf(rka *ReadKeepAlive) string {
 // 落进缓存）等于投毒；超时同样按错误处理而不是交付半截 body。
 func (rka *ReadKeepAlive) ReadBytes(size int) error {
 	totalLen := size
+	bufSize := READ_BYTES_LEN
+	if totalLen < bufSize {
+		bufSize = totalLen
+	}
+	tmpBuf := make([]byte, bufSize)
 	for totalLen > 0 {
-		readLen := READ_BODY_BYTES_LEN
-		if totalLen < READ_BODY_BYTES_LEN {
+		readLen := len(tmpBuf)
+		if totalLen < readLen {
 			readLen = totalLen
 		}
-		tmpBuf := make([]byte, readLen)
-		tempLen, err := rka.Read(tmpBuf)
+		tempLen, err := rka.Read(tmpBuf[:readLen])
+		if tempLen > 0 {
+			rka.body = append(rka.body, tmpBuf[:tempLen]...)
+			totalLen -= tempLen
+			if totalLen <= 0 {
+				return nil
+			}
+		}
 		if err != nil {
 			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
 				noteReadTimeout(proxyAddrOf(rka))
@@ -266,9 +284,9 @@ func (rka *ReadKeepAlive) ReadBytes(size int) error {
 			}
 			return err
 		}
-		rka.finalStr = append(rka.finalStr, tmpBuf[:tempLen]...)
-		rka.body = append(rka.body, tmpBuf[:tempLen]...)
-		totalLen -= tempLen
+		if tempLen == 0 {
+			return io.ErrUnexpectedEOF
+		}
 	}
 	return nil
 }
@@ -312,7 +330,14 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 			return ProxyErrorUpstreamBodyTooLarge
 		}
 		lenOnce, err := rka.Read(tmpByte)
+		if lenOnce > 0 {
+			rka.gotBytes = true
+			rka.finalStr = append(rka.finalStr, tmpByte[:lenOnce]...)
+		}
 		if err != nil {
+			if lenOnce > 0 && err == io.EOF {
+				continue
+			}
 			neterr, ok := err.(net.Error)
 			if ok && neterr.Timeout() {
 				noteReadTimeout(proxyAddrOf(rka))
@@ -327,10 +352,8 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 			}
 		}
 		if lenOnce == 0 {
-			return nil
+			return io.ErrUnexpectedEOF
 		}
-		rka.gotBytes = true
-		rka.finalStr = append(rka.finalStr, tmpByte[:lenOnce]...)
 	}
 }
 

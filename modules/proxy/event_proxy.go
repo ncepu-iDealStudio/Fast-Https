@@ -4,7 +4,6 @@ package proxy
 import (
 	"bytes"
 	"crypto/tls"
-	"errors"
 	"fast-https/config"
 	"fast-https/core"
 	"io"
@@ -46,6 +45,8 @@ type Proxy struct {
 	respReadEOF bool
 	// readGotBytes 标记本次读上游是否已收到至少 1 字节响应数据，用于区分复用死连接可安全重试。
 	readGotBytes bool
+	// parsedRes 缓存 ReadKeepAlive 已解析好的响应头，避免 ChangeHeader 把完整响应转 string 二次解析。
+	parsedRes *response.Response
 }
 
 // Register installs the reverse-proxy handlers for HTTP and HTTPS upstreams.
@@ -211,6 +212,7 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 		p.respEmptyBody = false
 		p.respReadEOF = false
 		p.readGotBytes = false
+		p.parsedRes = nil
 	}
 	return p, nil
 }
@@ -222,7 +224,7 @@ func releaseProxy(p *Proxy) {
 	if p == nil || p.isClosed() {
 		return
 	}
-	if p.ev != nil && p.ev.Upgrade == "websocket" {
+	if p.ev != nil && p.ev.Upgraded && p.ev.Upgrade == "websocket" {
 		return
 	}
 	if p.ProxyNeedClose {
@@ -239,12 +241,20 @@ func releaseProxy(p *Proxy) {
 
 func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle) string {
 
-	temp_res := response.ResponseInit()
-	if err := temp_res.HttpResParse(string(tmpByte)); err != nil && err != response.ResponseOk {
-		logging.ConsoleLog.Error().Msgf("proxy: invalid upstream response headers: %v", err)
-		p.ProxyNeedClose = true
-		rr.Res = response.DefaultServerHeaderError()
-		return "509"
+	var temp_res *response.Response
+	reusedParsed := false
+	if p.parsedRes != nil {
+		temp_res = p.parsedRes
+		p.parsedRes = nil
+		reusedParsed = true
+	} else {
+		temp_res = response.ResponseInit()
+		if err := temp_res.HttpResParse(string(tmpByte)); err != nil && err != response.ResponseOk {
+			logging.ConsoleLog.Error().Msgf("proxy: invalid upstream response headers: %v", err)
+			p.ProxyNeedClose = true
+			rr.Res = response.DefaultServerHeaderError()
+			return "509"
+		}
 	}
 
 	var head_code string
@@ -262,9 +272,13 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 	// RFC 9112：HTTP/1.1 上游默认持久连接（即使省略 Connection 头），
 	// 仅在显式 Connection: close、HTTP/1.0 未声明 keep-alive、靠 EOF 结束响应，
 	// 或先前读响应时已检测到 trailingBytes 违约时关闭上游连接。
-	if p.respReadEOF || upstreamCloseRequested(firstLineDec, temp_res.GetHeader("Connection")) {
+	upstreamConnHeader := temp_res.GetHeader("Connection")
+	if p.respReadEOF || upstreamCloseRequested(firstLineDec, upstreamConnHeader) {
 		p.ProxyNeedClose = true
 	}
+
+	// 剥离上游响应中的逐跳头（101 协议升级时保留 Connection/Upgrade）。
+	stripResponseHopByHop(temp_res, head_code == "101")
 
 	temp_res.DelHeader("Server")
 	temp_res.SetHeader("Server", "Fast-Https")
@@ -272,19 +286,56 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 	temp_body := rr.Res.Body
 	rr.Res = temp_res
 
-	if isKeepalive {
+	if isKeepalive || reusedParsed {
 		rr.Res.Body = temp_body
 	} else if request.HasTransferEncodingToken(rr.Res.GetHeader("Transfer-Encoding"), "chunked") {
-		if decoded, err := request.ReadChunked(rr.Res.Body, func() ([]byte, error) {
+		decoded, err := request.ReadChunked(rr.Res.Body, func() ([]byte, error) {
 			return nil, io.EOF
-		}, maxChunkedBody()); err == nil {
-			rr.Res.Body = decoded
-			rr.Res.DelHeader("Transfer-Encoding")
-			rr.Res.SetHeader("Content-Length", strconv.Itoa(len(decoded)))
+		}, maxChunkedBody())
+		if err != nil {
+			p.ProxyNeedClose = true
+			rr.Res = response.DefaultBadGateway()
+			return "502"
 		}
+		rr.Res.Body = decoded
+		rr.Res.DelHeader("Transfer-Encoding")
+		rr.Res.SetHeader("Content-Length", strconv.Itoa(len(decoded)))
+	}
+
+	// 上游靠 EOF 定界（无 Content-Length 且无 chunked）时，对 Keep-Alive 客户端必须补齐
+	// Content-Length，否则客户端会一直等连接关闭导致挂死。
+	if p.respReadEOF && !p.respEmptyBody && head_code != "101" && head_code != "204" && head_code != "304" &&
+		rr.Res.GetHeader("Content-Length") == "" && rr.Res.GetHeader("Transfer-Encoding") == "" {
+		rr.Res.SetHeader("Content-Length", strconv.Itoa(len(rr.Res.Body)))
 	}
 
 	return head_code
+}
+
+// stripResponseHopByHop 剥离上游响应里的逐跳首部及 Connection 点名的扩展首部（RFC 9110 §7.6.1）。
+func stripResponseHopByHop(res *response.Response, is101 bool) {
+	if res == nil {
+		return
+	}
+	if connVal := res.GetHeader("Connection"); connVal != "" {
+		for _, tok := range strings.Split(connVal, ",") {
+			name := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(tok))
+			if name == "" {
+				continue
+			}
+			if is101 && strings.EqualFold(name, "Upgrade") {
+				continue
+			}
+			res.DelHeader(name)
+		}
+	}
+	for _, h := range []string{"Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer"} {
+		res.DelHeader(h)
+	}
+	if !is101 {
+		res.DelHeader("Connection")
+		res.DelHeader("Upgrade")
+	}
 }
 
 // upstreamCloseRequested 报告上游是否会在本次响应后关闭连接。
@@ -310,38 +361,22 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 	p.respEmptyBody = false
 	p.respReadEOF = false
 	p.readGotBytes = false
-	if !ev.RR.Req.IsKeepalive() {
-		if ev.Upgrade == "websocket" {
-			logging.ConsoleLog.Debug().Msg("-----This is Read websocket")
-			web := make([]byte, 1024)
-			var n int
-			n, err = p.Read(web)
-			if err != nil {
-				logging.ConsoleLog.Debug().Msgf("proxy event: can't read websocket %v", err.Error())
-				err = errors.New("proxy read websocket")
-				return
+	p.parsedRes = nil
+	if !ev.RR.Req.IsKeepalive() && ev.Upgrade != "websocket" {
+		rcc := ReadConnectionClose{
+			p: p,
+		}
+		logging.ConsoleLog.Debug().Msg("-----This is ReadConnectionClose")
+		resData, err = rcc.proxyReadAll()
+		if len(resData) > 0 {
+			p.readGotBytes = true
+		}
+		p.respReadEOF = true
+		if err != nil {
+			if err != ProxyErrorReadFromUpstreamTimeout {
+				logging.ConsoleLog.Debug().Msgf("can't read connection close %v", err.Error())
 			}
-			if n > 0 {
-				p.readGotBytes = true
-			}
-			resData = web[:n]
-		} else {
-			rcc := ReadConnectionClose{
-				p: p,
-			}
-			logging.ConsoleLog.Debug().Msg("-----This is ReadConnectionClose")
-			resData, err = rcc.proxyReadAll()
-			if len(resData) > 0 {
-				p.readGotBytes = true
-			}
-			p.respReadEOF = true
-			if err != nil {
-				if err != ProxyErrorReadFromUpstreamTimeout {
-					logging.ConsoleLog.Debug().Msgf("can't read connection close %v", err.Error())
-				}
-				return
-			}
-
+			return
 		}
 	} else {
 		rka := ReadKeepAlive{
@@ -358,6 +393,7 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 			}
 			return
 		}
+		p.parsedRes = rka.res
 		resData = rka.finalStr
 		ev.RR.Res.Body = rka.body
 		if rka.trailingBytes {
@@ -455,15 +491,6 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 }
 
 func (p *Proxy) proxyNeedCache(cfg *listener.ListenCfg, pc *ProxyCache, req_data []byte, ev *core.Event) {
-	if status, ok := pc.Serve(ev); ok {
-		// 命中缓存：借来的上游连接没被使用，直接归还
-		releaseProxy(p)
-		compressResponse(cfg, ev)
-		logProxyAccess(ev, status, len(ev.RR.Res.Body))
-		writeProxyResponse(ev)
-		return
-	}
-
 	status, err := p.getDataFromServer(ev, req_data)
 	if err != nil {
 		// 上游连接状态未知，一律关闭不回收
@@ -533,22 +560,36 @@ func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.
 		}
 		return false
 	}
+	// 仅在上游明确返回 101 Switching Protocols 且确认 Upgrade: websocket 时才进入隧道模式；
+	// 若上游拒绝或忽略升级（返回 200/401/403/404 等），必须清掉升级标记并正常释放上游连接，
+	// 防止攻击者借任意反代路由拿到绕过 WAF/鉴权/路径隔离的原始 TCP 隧道。
+	upgraded := ev.Upgrade == "websocket" &&
+		status == 101 &&
+		ev.RR.Res != nil &&
+		strings.EqualFold(strings.TrimSpace(ev.RR.Res.GetHeader("Upgrade")), "websocket")
+	if upgraded {
+		ev.Upgraded = true
+		logProxyAccess(ev, status, len(ev.RR.Res.Body))
+		ev.WriteResponse(nil)
+		ev.Reuse = true
+		return false
+	}
+	if ev.Upgrade != "" {
+		ev.Upgrade = ""
+		ev.Upgraded = false
+		ev.RR.CircleData = nil
+		ev.RR.ProxyConnInit = false
+	}
 	compressResponse(cfg, ev)
 	logProxyAccess(ev, status, len(ev.RR.Res.Body))
 	// proxy server return valid data
 	if ev.RR.Req.IsKeepalive() {
 		ev.WriteResponse(nil)
 		ev.Reuse = true
-	} else if ev.Upgrade == "websocket" {
-		ev.WriteResponse(nil)
-		ev.Reuse = true
 	} else {
 		ev.WriteResponseClose(nil)
 	}
-	// websocket 会话由 CircleData 持有这条连接，其余归还进池
-	if ev.Upgrade != "websocket" {
-		releaseProxy(p)
-	}
+	releaseProxy(p)
 	return false
 }
 
@@ -568,8 +609,9 @@ func canReplay(method string) bool {
 
 func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	// 启用缓存时先查本地缓存，命中即直接回放，避免无意义建连或在全上游故障时无法服务有效缓存。
+	// 升级请求（如 WebSocket）禁止走代理缓存。
 	var pc *ProxyCache
-	if cfg.ProxyCache != "" {
+	if cfg.ProxyCache != "" && ev.Upgrade == "" {
 		zone, _ := config.Current().CacheZoneByName(cfg.ProxyCache)
 		pc = NewProxyCache(zone)
 		if status, ok := pc.Serve(ev); ok {
@@ -590,7 +632,7 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 			continue
 		}
 		req := peerRequest(&one, ev)
-		if proxy.ProxyNeedCache && pc != nil {
+		if proxy.ProxyNeedCache && pc != nil && ev.Upgrade == "" {
 			proxy.proxyNeedCache(&one, pc, req, ev)
 			return
 		}

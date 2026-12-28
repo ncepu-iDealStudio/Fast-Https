@@ -27,10 +27,23 @@ type BlacklistEntry struct {
 type Blacklist struct {
 	mu      sync.RWMutex
 	entries []BlacklistEntry
+	ipSet   map[string]struct{}
 }
 
 func NewBlacklist() *Blacklist {
-	return &Blacklist{}
+	return &Blacklist{
+		ipSet: make(map[string]struct{}),
+	}
+}
+
+func (b *Blacklist) rebuildIndexLocked() {
+	idx := make(map[string]struct{}, len(b.entries))
+	for _, e := range b.entries {
+		for _, ip := range e.IPs {
+			idx[normalizeIP(ip)] = struct{}{}
+		}
+	}
+	b.ipSet = idx
 }
 
 // Add 添加一条录入（单 IP、"a,b" 列表或 "a-b" 段）。
@@ -49,6 +62,12 @@ func (b *Blacklist) Add(source, entry string) error {
 		}
 	}
 	b.entries = append(b.entries, BlacklistEntry{Raw: entry, IPs: ips, Source: source})
+	if b.ipSet == nil {
+		b.ipSet = make(map[string]struct{}, len(ips))
+	}
+	for _, ip := range ips {
+		b.ipSet[normalizeIP(ip)] = struct{}{}
+	}
 	return nil
 }
 
@@ -67,11 +86,13 @@ func (b *Blacklist) removeReturningRaw(entry string) (string, error) {
 	for i, e := range b.entries {
 		if e.Raw == entry {
 			b.entries = append(b.entries[:i], b.entries[i+1:]...)
+			b.rebuildIndexLocked()
 			return e.Raw, nil
 		}
 		for _, ip := range e.IPs {
 			if ip == entry || normalizeIP(ip) == target {
 				b.entries = append(b.entries[:i], b.entries[i+1:]...)
+				b.rebuildIndexLocked()
 				return e.Raw, nil
 			}
 		}
@@ -79,19 +100,13 @@ func (b *Blacklist) removeReturningRaw(entry string) (string, error) {
 	return "", fmt.Errorf("IP 或 IP 段 %s 不在黑名单中", entry)
 }
 
-// Contains 报告 ip 是否命中黑名单（IPv4/IPv6 及 IPv4-mapped IPv6 归一化后比对）。
+// Contains 报告 ip 是否命中黑名单（IPv4/IPv6 及 IPv4-mapped IPv6 归一化后 O(1) 比对）。
 func (b *Blacklist) Contains(ip string) bool {
 	target := normalizeIP(ip)
 	b.mu.RLock()
-	defer b.mu.RUnlock()
-	for _, e := range b.entries {
-		for _, listed := range e.IPs {
-			if normalizeIP(listed) == target {
-				return true
-			}
-		}
-	}
-	return false
+	_, ok := b.ipSet[target]
+	b.mu.RUnlock()
+	return ok
 }
 
 // Entries 返回录入的拷贝（供控制面查询）。
@@ -114,7 +129,7 @@ func (b *Blacklist) Size() int {
 var g_list Blacklist
 
 // blacklistInit 以配置为底、叠加控制面 overlay 重建黑名单。
-// 在本地临时列表组装完毕后再持锁原子替换，避免 reload 期间出现短暂空黑名单窗口。
+// 持 runtimeOverlay.mu 与控制面变更串行，避免 reload 窗口吞掉刚刚添加/删除的黑名单条目。
 func blacklistInit() {
 	next := NewBlacklist()
 	for _, value := range config.Current().BlackList {
@@ -122,10 +137,18 @@ func blacklistInit() {
 			logging.ConsoleLog.Warn().Msgf("blacklist: skip invalid config entry %q: %s", value, err.Error())
 		}
 	}
-	applyBlacklistOverlayTo(next)
+	runtimeOverlay.mu.Lock()
+	for entry := range runtimeOverlay.removed {
+		_ = next.Remove(entry)
+	}
+	for entry := range runtimeOverlay.added {
+		_ = next.Add(BlacklistSourceRuntime, entry)
+	}
 	g_list.mu.Lock()
 	g_list.entries = next.entries
+	g_list.ipSet = next.ipSet
 	g_list.mu.Unlock()
+	runtimeOverlay.mu.Unlock()
 }
 
 // IsInBlacklist 连接级黑名单检查（cmd 的 RejectConn 钩子调用）。

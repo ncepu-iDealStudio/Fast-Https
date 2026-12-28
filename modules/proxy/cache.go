@@ -79,12 +79,15 @@ func (pc *ProxyCache) ExpireFor(status int) int {
 }
 
 // Serve 命中缓存时把条目还原进 ev.RR.Res，并返回状态码。
-// 未命中、客户端要求不走缓存、携带认证凭据、或者键为空都返回 false。
+// 未命中、客户端要求不走缓存、携带认证凭据/Range/条件头、或者键为空都返回 false。
 func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 	if !pc.methodAllowed(ev.RR.Req.Method) {
 		return 0, false
 	}
 	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
+		return 0, false
+	}
+	if ev.RR.Req.HeaderFold("Range") != "" || ev.RR.Req.HeaderFold("If-None-Match") != "" || ev.RR.Req.HeaderFold("If-Modified-Since") != "" {
 		return 0, false
 	}
 	key := pc.CacheKey(ev)
@@ -107,9 +110,17 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if !pc.methodAllowed(ev.RR.Req.Method) || strings.EqualFold(strings.TrimSpace(ev.RR.Req.Method), "HEAD") {
 		return
 	}
+	// 1xx、206（分段响应）和 304（无正文）禁止写入共享缓存，避免在 any:<ttl> 下造成共享缓存投毒/DoS。
+	if (status >= 100 && status < 200) || status == 206 || status == 304 {
+		return
+	}
 	// 请求 no-cache 要求回源，允许用可缓存的新响应刷新旧条目。
-	// no-store 或携带认证信息的请求仍然不能写入共享缓存。
-	if strings.Contains(strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control")), "no-store") || ev.RR.Req.HeaderFold("Authorization") != "" {
+	// no-store、认证凭据或 Range/条件请求不能写入共享缓存。
+	if strings.Contains(strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control")), "no-store") ||
+		ev.RR.Req.HeaderFold("Authorization") != "" ||
+		ev.RR.Req.HeaderFold("Range") != "" ||
+		ev.RR.Req.HeaderFold("If-None-Match") != "" ||
+		ev.RR.Req.HeaderFold("If-Modified-Since") != "" {
 		return
 	}
 	key := pc.CacheKey(ev)
@@ -147,8 +158,22 @@ func (pc *ProxyCache) responseDisablesCache(res *response.Response) bool {
 	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") || strings.Contains(cc, "private") {
 		return true
 	}
-	if strings.TrimSpace(res.Headers["Vary"]) == "*" {
+	// 含 Set-Cookie 或 Content-Range 的响应可能携带用户会话或局部字节，禁止进入共享缓存。
+	if len(res.SetCookies) > 0 || strings.TrimSpace(res.Headers["Set-Cookie"]) != "" || strings.TrimSpace(res.Headers["Content-Range"]) != "" {
 		return true
+	}
+	// 缓存键只含 host+uri，不含 Origin/Cookie/Accept 等请求头：
+	// Vary 包含 * 或任何除 Accept-Encoding 以外的头时，拒绝共享缓存以防跨源/跨用户投毒。
+	if vary := strings.TrimSpace(res.Headers["Vary"]); vary != "" {
+		for _, tok := range strings.Split(vary, ",") {
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			if t == "*" || !strings.EqualFold(t, "Accept-Encoding") {
+				return true
+			}
+		}
 	}
 	if strings.TrimSpace(res.Headers["Content-Encoding"]) != "" {
 		return true
@@ -195,7 +220,9 @@ func cachedResponse(entry *cache.CacheEntry) *response.Response {
 	}
 	res.SetHeader("Server", "Fast-Https")
 	res.SetHeader("Date", response.CachedDate())
-	res.SetHeader("Content-Length", strconv.Itoa(len(entry.Data)))
+	if entry.Status != 204 && entry.Status != 304 {
+		res.SetHeader("Content-Length", strconv.Itoa(len(entry.Data)))
+	}
 	res.Body = append([]byte(nil), entry.Data...)
 	return res
 }

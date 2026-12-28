@@ -259,14 +259,13 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 
 	contentType := getContentType(name)
 
+	isHead := rr.Req != nil && strings.EqualFold(rr.Req.Method, "HEAD")
+	// 大文件（> 4 MiB）在 HEAD 下禁止全量压缩，避免零带宽内存放大；普通资源保持 HEAD 与 GET 一致。
+	const maxHeadCompressBytes = 4 << 20
 	var payload []byte
 	encoding := ""
 	stream := true
-	// 压缩条件：无 Range（压缩后 Range 语义失效）、文件达到 min_length
-	// 阈值、Content-Type 不在已压缩类型清单里。三条任一不满足就流式
-	// 原样返回，避免为几字节的响应付出压缩成本或把已压缩内容再压一遍。
-	// 跳过原因写 debug 级拒绝日志：不改响应，但在排障时能定位是哪条配置。
-	if rngStart == -1 {
+	if !(isHead && file_size > maxHeadCompressBytes) && rngStart == -1 {
 		if rule := compressibleReason(lisdata, contentType, file_size); rule != "" {
 			if lisdata.Zip != config.ZIP_NONE {
 				logger := logging.RejectDebug("compression_skipped", rule, logging.RemoteIP(ev.Conn))
@@ -325,10 +324,14 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	rr.Res.SetHeader("Connection", connection)
 
 	// HTTP/2 由协议层负责分帧与流控，不能直接写底层连接，
-	// 把响应体交给 Res，由 EventWrite 统一写出。
+	// 把响应体交给 Res，由 EventWrite 统一写出。HEAD 不读正文，防止大文件 OOM。
 	if rr.Req != nil && rr.Req.H2 {
 		var body []byte
 		switch {
+		case isHead:
+			if file != nil {
+				file.Close()
+			}
 		case rngStart >= 0:
 			if _, err := file.Seek(rngStart, io.SeekStart); err != nil {
 				file.Close()
@@ -455,15 +458,22 @@ func parseRange(spec string, size int64) (int64, int64, int) {
 
 // directoryRedirect 判断请求指向一个真实存在的目录却没有结尾斜杠，
 // 返回应当 301 过去的地址（query 原样带上）。
-func directoryRedirect(root, reqPath, filePath string) (string, bool) {
+// 必须在 os.Stat 之前拦截隐藏目录和违背 symlink_policy 的符号链接，避免 301/404 枚举侧信道。
+func directoryRedirect(cfg *listener.ListenCfg, reqPath, filePath string) (string, bool) {
 	pathOnly, query, _ := strings.Cut(reqPath, "?")
 	if pathOnly == "" || strings.HasSuffix(pathOnly, "/") {
 		return "", false
 	}
+	if hiddenPathSegment(pathOnly) {
+		return "", false
+	}
 	fsPath, _, _ := strings.Cut(filePath, "?")
 
-	fsPath, inRoot := staticPathInRoot(root, fsPath)
+	fsPath, inRoot := staticPathInRoot(cfg.StaticRoot, fsPath)
 	if !inRoot {
+		return "", false
+	}
+	if symlinkBlocked(cfg.SymlinkPolicy, cfg.StaticRoot, fsPath) {
 		return "", false
 	}
 	info, err := os.Stat(fsPath)
@@ -694,8 +704,11 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	// 目录请求缺结尾斜杠：先 301 补齐，再谈取文件。
 	// nginx 的 try_files $uri/ 就是这个行为，缺了它 /about 会直接 404，
 	// 页面里的相对链接也会因为基准路径不同而失效。
-	if target, ok := directoryRedirect(cfg.StaticRoot, rr.Req.Path, path); ok {
+	if target, ok := directoryRedirect(cfg, rr.Req.Path, path); ok {
 		event301(ev, target)
+		log := dynlog.DynLogger{}
+		log.Status(301)
+		dynlog.Log(&log, ev)
 		return
 	}
 
@@ -709,7 +722,10 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		}
 		if res == -10 {
 			ev.Reuse = false
-			if !rr.Req.H2 {
+			if rr.Req.H2 {
+				ev.RR.Res = response.DefaultServerError()
+				_ = ev.WriteResponse(nil)
+			} else {
 				ev.Close()
 			}
 		} else {
@@ -719,6 +735,10 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		res := getResBytes(&log, cfg, path, rr.Req.GetConnection(), ev)
 		if res == -1 {
 			ev.RR.Res = NotFoundResponse(cfg)
+			_ = ev.WriteResponse(nil)
+		}
+		if res == -10 && rr.Req.H2 {
+			ev.RR.Res = response.DefaultServerError()
 			_ = ev.WriteResponse(nil)
 		}
 		if !rr.Req.H2 {

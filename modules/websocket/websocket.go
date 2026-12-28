@@ -8,6 +8,8 @@ import (
 	"fast-https/modules/proxy"
 	"io"
 	"net"
+	"sync"
+	"time"
 )
 
 // like a tcp proxy
@@ -25,6 +27,7 @@ func WebSocketHandler(ev *core.Event) {
 	if p.ProxyType == config.PROXY_HTTPS && p.ProxyTlsConn != nil {
 		upstreamConn = p.ProxyTlsConn
 	}
+	var wg sync.WaitGroup
 	defer func() {
 		if p.Close != nil {
 			_ = p.Close()
@@ -32,15 +35,19 @@ func WebSocketHandler(ev *core.Event) {
 			_ = upstreamConn.Close()
 		}
 		ev.Close()
+		wg.Wait()
 	}()
 
 	// 双向共享同一份空闲状态：任意方向有数据都算活动。
+	// 读循环只设 SetReadDeadline，避免单向流持续写出时被另一侧的统一 SetDeadline 误杀。
 	idle := core.NewTunnelIdle()
 
+	wg.Add(1)
 	go func() {
-		buffer := make([]byte, 1024)
+		defer wg.Done()
+		buffer := make([]byte, 4096)
 		for {
-			ev.Conn.SetDeadline(idle.Deadline())
+			_ = ev.Conn.SetReadDeadline(idle.Deadline())
 			n, err := ev.Conn.Read(buffer)
 			if err != nil {
 				if err == io.EOF {
@@ -64,6 +71,7 @@ func WebSocketHandler(ev *core.Event) {
 			}
 			idle.Touch()
 
+			_ = upstreamConn.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
 			_, err = upstreamConn.Write(buffer[:n])
 			if err != nil {
 				if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
@@ -79,10 +87,10 @@ func WebSocketHandler(ev *core.Event) {
 		}
 	}()
 
-	buffer := make([]byte, 1024)
+	buffer := make([]byte, 4096)
 	for {
 
-		upstreamConn.SetDeadline(idle.Deadline())
+		_ = upstreamConn.SetReadDeadline(idle.Deadline())
 		n, err := upstreamConn.Read(buffer)
 		if err != nil {
 			if err == io.EOF {
@@ -104,6 +112,7 @@ func WebSocketHandler(ev *core.Event) {
 		}
 		idle.Touch()
 
+		_ = ev.Conn.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
 		_, err = ev.Conn.Write(buffer[:n])
 		if err != nil {
 

@@ -2,34 +2,42 @@
 package proxy_tcp
 
 import (
+	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/logging"
 	"io"
 	"net"
+	"sync"
+	"time"
 )
 
-// This is a simple demo
+// ProxyEventTcp 把原始 TCP 连接转发到配置的上游。
 func ProxyEventTcp(ev *core.Event, proxyaddr string) {
 
-	conn2, err := net.Dial("tcp", proxyaddr)
+	conn2, err := net.DialTimeout("tcp", proxyaddr, config.Current().Proxy.UpstreamTimeoutDuration())
 	if err != nil {
 		// 建连失败必须返回，否则下面 conn2 就是空指针解引用
 		logging.PrintErr("Can't connect to "+proxyaddr, err.Error())
 		ev.Close()
 		return
 	}
+	var wg sync.WaitGroup
 	defer func() {
 		_ = conn2.Close()
 		ev.Close()
+		wg.Wait()
 	}()
 
 	// 双向共享同一份空闲状态：任意方向有数据都算活动。
+	// 读循环只设 SetReadDeadline，避免单向流持续写出时被另一侧的统一 SetDeadline 误杀。
 	idle := core.NewTunnelIdle()
 
+	wg.Add(1)
 	go func() {
-		buffer := make([]byte, 1024)
+		defer wg.Done()
+		buffer := make([]byte, 4096)
 		for {
-			ev.Conn.SetDeadline(idle.Deadline())
+			_ = ev.Conn.SetReadDeadline(idle.Deadline())
 			n, err := ev.Conn.Read(buffer)
 			if err != nil {
 				if err == io.EOF {
@@ -41,26 +49,27 @@ func ProxyEventTcp(ev *core.Event, proxyaddr string) {
 					if idle.Expired() {
 						logging.ConsoleLog.Debug().Msg("tcp_proxy: idle tunnel closed")
 						ev.Close()
-						conn2.Close()
+						_ = conn2.Close()
 						return
 					}
 					continue
 				} else {
 					logging.PrintWarn("[1]tcp_proxy: Proxy read error ", err.Error())
-					conn2.Close()
+					_ = conn2.Close()
 					return
 				}
 			}
 			idle.Touch()
 
+			_ = conn2.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
 			_, err = conn2.Write(buffer[:n])
 			if err != nil {
 				if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
 					ev.Close()
-					conn2.Close()
+					_ = conn2.Close()
 					return
 				} else {
-					conn2.Close()
+					_ = conn2.Close()
 					logging.PrintWarn("tcp_proxy: Proxy Write error ", err.Error())
 					break
 				}
@@ -68,10 +77,10 @@ func ProxyEventTcp(ev *core.Event, proxyaddr string) {
 		}
 	}()
 
-	buffer := make([]byte, 1024)
+	buffer := make([]byte, 4096)
 	for {
 
-		conn2.SetDeadline(idle.Deadline())
+		_ = conn2.SetReadDeadline(idle.Deadline())
 		n, err := conn2.Read(buffer)
 		if err != nil {
 			if err == io.EOF {
@@ -80,28 +89,29 @@ func ProxyEventTcp(ev *core.Event, proxyaddr string) {
 				if idle.Expired() {
 					logging.ConsoleLog.Debug().Msg("tcp_proxy: idle tunnel closed")
 					ev.Close()
-					conn2.Close()
+					_ = conn2.Close()
 					return
 				}
 				continue
 			} else {
 				logging.PrintWarn("tcp_proxy: Proxy read error ", err.Error())
-				conn2.Close()
+				_ = conn2.Close()
 				return
 			}
 
 		}
 		idle.Touch()
 
+		_ = ev.Conn.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
 		_, err = ev.Conn.Write(buffer[:n])
 		if err != nil {
 
 			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
-				conn2.Close()
+				_ = conn2.Close()
 				return
 			} else {
 				logging.PrintWarn("tcp_proxy: Proxy Write error ", err.Error())
-				conn2.Close()
+				_ = conn2.Close()
 				break
 			}
 		}
