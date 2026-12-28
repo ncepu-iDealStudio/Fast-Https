@@ -581,6 +581,7 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 		GetCertificate: certs.get,
 		Time:           time.Now,
 	}
+	config.Current().TLS.ApplyToTLSConfig(tlsConfig)
 	if h2 {
 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 	}

@@ -125,6 +125,9 @@ func validateConfigAt(configPath string, opts validateOpts) ([]string, error) {
 	if err := validateDefaultCertificate(root.TLS, baseDir, opts); err != nil {
 		return nil, err
 	}
+	if err := validateTLSOptions(root.TLS); err != nil {
+		return nil, err
+	}
 	if err := validateProxy(root.Proxy); err != nil {
 		return nil, err
 	}
@@ -315,6 +318,20 @@ func disabledSiteFiles(includes []string, opts validateOpts) []string {
 		})
 	}
 	return out
+}
+
+func validateTLSOptions(tlsCfg schema.TLS) error {
+	for i, raw := range tlsCfg.SSLProtocols {
+		if _, ok := model.ParseTLSProtocol(raw); !ok {
+			return fmt.Errorf("tls.ssl_protocols[%d]: unsupported or insecure protocol %q (supported: TLSv1.2, TLSv1.3)", i, raw)
+		}
+	}
+	for i, raw := range tlsCfg.SSLCiphers {
+		if _, ok := model.ParseTLSCipherSuite(raw); !ok {
+			return fmt.Errorf("tls.ssl_ciphers[%d]: unknown or insecure cipher suite %q", i, raw)
+		}
+	}
+	return nil
 }
 
 // validateDefaultCertificate 校验 tls.default_certificate：要么不配，要么

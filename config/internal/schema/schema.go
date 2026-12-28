@@ -268,9 +268,11 @@ type ForwardedFor struct {
 }
 
 // TLS 是全局 TLS 段。default_certificate 只在 SNI 未命中任何站点证书时
-// 兜底，不改变按域名选证书的行为。
+// 兜底，不改变按域名选证书的行为；ssl_protocols / ssl_ciphers 控制 TLS 版本与密码套件。
 type TLS struct {
 	DefaultCertificate Certificate `json:"default_certificate"`
+	SSLProtocols       []string    `json:"ssl_protocols,omitempty"`
+	SSLCiphers         []string    `json:"ssl_ciphers,omitempty"`
 }
 
 // Certificate 是一对证书文件路径。
