@@ -92,6 +92,12 @@ func readPID(dir string) (int, bool) {
 	if json.Unmarshal(raw, &p) != nil {
 		return 0, false
 	}
+	// 只忽略已确认被无关进程复用的桌面 PID。无法读取映像时仍须拒绝代停。
+	if p.Desktop == 1 && p.PID > 0 {
+		if image := processImagePath(uint32(p.PID)); image != "" && !sameWorkerPath(image, ServerBinary(dir)) {
+			return 0, false
+		}
+	}
 	return p.PID, p.Desktop == 1
 }
 

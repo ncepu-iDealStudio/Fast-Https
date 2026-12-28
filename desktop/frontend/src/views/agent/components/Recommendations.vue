@@ -314,7 +314,7 @@ async function confirmIgnore(): Promise<void> {
               {{ canApproveAdjustment(item, policy) ? t('agent.adj.previewAndApprove') : t('agent.adj.inspectDetail') }}
             </FhButton>
             <FhButton
-              v-if="item.scope_mismatch && item.status === 'suggested' && (item.proposed_value.rate ?? 0) > 0"
+              v-if="!item.expired && item.scope_mismatch && item.status === 'suggested' && (item.proposed_value.rate ?? 0) > 0"
               size="small"
               :disabled="!!busy"
               @click="globalConfirm = item"

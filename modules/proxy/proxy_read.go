@@ -178,6 +178,9 @@ func bodylessStatus(res *response.Response) bool {
 // 累计长度受 max_body_size 限制：无长度声明的响应不能让上游无限撑大内存。
 func (rka *ReadKeepAlive) readUntilEOF() error {
 	limit := maxChunkedBody()
+	if limit > 0 && len(rka.body) > limit {
+		return ProxyErrorUpstreamBodyTooLarge
+	}
 	buf := make([]byte, READ_BYTES_LEN)
 	for {
 		n, err := rka.Read(buf)
@@ -377,73 +380,25 @@ type ReadConnectionClose struct {
 	p *Proxy
 }
 
+// 短连接也按请求方法与最终响应帧读取。只有确实没有长度的响应才读到 EOF。
 func (rcc *ReadConnectionClose) proxyReadAll() ([]byte, error) {
-	headerLimit := maxUpstreamHeader()
-	bodyLimit := maxChunkedBody()
-	var resData []byte
-	headerEnd := -1
-	tmpByte := make([]byte, 1024)
-	for {
-		len_once, err := rcc.p.Read(tmpByte)
-		if len_once > 0 {
-			resData = append(resData, tmpByte[:len_once]...)
-			if headerEnd < 0 {
-				if idx := bytes.Index(resData, headerEndSep); idx >= 0 {
-					headerEnd = idx + 4
-					if headerLimit > 0 && headerEnd > headerLimit {
-						rcc.p.Close()
-						return nil, ProxyErrorUpstreamBodyTooLarge
-					}
-				} else if headerLimit > 0 && len(resData) > headerLimit {
-					rcc.p.Close()
-					return nil, ProxyErrorUpstreamBodyTooLarge
-				}
-			}
-			if headerEnd >= 0 && bodyLimit > 0 && len(resData)-headerEnd > bodyLimit {
-				rcc.p.Close()
-				return nil, ProxyErrorUpstreamBodyTooLarge
-			}
-		}
-		if err != nil {
-			if err == io.EOF { // read all
-				break
-			} else {
-				rcc.p.Close()
-				if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
-					noteReadTimeout(rcc.p.ProxyAddr)
-					return nil, ProxyErrorReadFromUpstreamTimeout
-				}
-				return nil, err // can't read
-			}
-		}
-	}
-
-	return decodeCloseResponse(resData, bodyLimit)
-}
-
-// decodeCloseResponse 解码 Connection: close 分支读到的 chunked 上游响应，
-// 防止带分块元数据的原始正文被直接写进缓存或透传给客户端。
-func decodeCloseResponse(raw []byte, bodyLimit int) ([]byte, error) {
-	idx := bytes.Index(raw, headerEndSep)
-	if idx < 0 {
-		return raw, nil
-	}
-	res := response.ResponseInit()
-	_ = res.HttpResParse(string(raw[:idx+4]))
-	if !request.HasTransferEncodingToken(res.GetHeader("Transfer-Encoding"), "chunked") {
-		return raw, nil
-	}
-	body, err := request.ReadChunked(raw[idx+4:], func() ([]byte, error) {
-		return nil, io.EOF
-	}, bodyLimit)
+	r := ReadKeepAlive{p: rcc.p}
+	err := r.proxyKeepAlive()
+	rcc.p.readGotBytes = r.gotBytes
 	if err != nil {
-		if errors.Is(err, request.ErrBodyTooLarge) {
-			return nil, ProxyErrorUpstreamBodyTooLarge
-		}
+		rcc.p.Close()
 		return nil, err
 	}
-	res.DelHeader("Transfer-Encoding")
-	res.SetHeader("Content-Length", strconv.Itoa(len(body)))
-	res.Body = body
-	return res.GenerateResponse(), nil
+	rcc.p.respEmptyBody = r.emptyBody
+	if r.emptyBody {
+		r.res.DelHeader("Transfer-Encoding")
+	}
+	// 事件路径复用解析结果，避免把完整正文重新拼接、转成字符串再解析。
+	if ev := rcc.p.ev; ev != nil && ev.RR.Res != nil {
+		rcc.p.parsedRes = r.res
+		ev.RR.Res.Body = r.body
+		return r.finalStr, nil
+	}
+	r.res.Body = r.body
+	return r.res.GenerateResponse(), nil
 }

@@ -25,13 +25,14 @@ VALUES (?, ?, 'PENDING', 0, ?, ?)`, taskID, eventID, at, at)
 
 // Store 是 Agent 自己的 SQLite 文件，不使用 Server 的状态目录。
 type Store struct {
-	history       chan<- historyRecord
-	historyAt     time.Time
-	recovery      *hangController // 只由常驻观测循环持有
-	db            *sql.DB
-	alertTarget   string
-	lastCertErr   string
-	lastCertErrAt time.Time
+	desktopSession bool
+	history        chan<- historyRecord
+	historyAt      time.Time
+	recovery       *hangController // 只由常驻观测循环持有
+	db             *sql.DB
+	alertTarget    string
+	lastCertErr    string
+	lastCertErrAt  time.Time
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -320,19 +321,27 @@ func (s *Store) SetCursor(n int64, prefix string) error {
 	return err
 }
 
+func (s *Store) agentID() string {
+	if s.desktopSession {
+		return "desktop"
+	}
+	return "local"
+}
+
 func (s *Store) Beat(now time.Time, pid int, started, lastEvent, lastErr string) error {
 	at := now.UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(`
 INSERT INTO agent_heartbeat (id, agent_id, pid, started_at, heartbeat_at, last_event_at, last_success_at, last_error)
-VALUES (1, 'local', ?, ?, ?, NULLIF(?, ''), CASE WHEN ? = '' THEN ? ELSE NULL END, ?)
+VALUES (1, ?, ?, ?, ?, NULLIF(?, ''), CASE WHEN ? = '' THEN ? ELSE NULL END, ?)
 ON CONFLICT(id) DO UPDATE SET
+  agent_id = excluded.agent_id,
   pid = excluded.pid,
   started_at = excluded.started_at,
   heartbeat_at = excluded.heartbeat_at,
   last_event_at = COALESCE(excluded.last_event_at, agent_heartbeat.last_event_at),
   last_success_at = CASE WHEN excluded.last_error = '' THEN excluded.heartbeat_at ELSE agent_heartbeat.last_success_at END,
   last_error = excluded.last_error`,
-		pid, started, at, lastEvent, lastErr, at, lastErr)
+		s.agentID(), pid, started, at, lastEvent, lastErr, at, lastErr)
 	return err
 }
 

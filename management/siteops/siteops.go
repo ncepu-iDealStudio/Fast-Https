@@ -228,9 +228,9 @@ func CloneLiveTree(liveMain string) (string, error) {
 }
 
 // ensureConfdInclude 确保候选主配置包含指向 conf.d 的 http.include：
-// 1. 原本含绝对路径时改写为相对候选根的 ["conf.d"]；
-// 2. 用户手改主配置删掉 http 或 http.include 时自动补回 ["./conf.d"]，避免
-//    site add 将站点写入 conf.d 后事务静默成功、服务端却不加载该目录。
+//  1. 原本含绝对路径时改写为相对候选根的 ["conf.d"]；
+//  2. 用户手改主配置删掉 http 或 http.include 时自动补回 ["./conf.d"]，避免
+//     site add 将站点写入 conf.d 后事务静默成功、服务端却不加载该目录。
 func ensureConfdInclude(raw []byte) ([]byte, bool, error) {
 	var root struct {
 		HTTP *struct {
@@ -316,15 +316,33 @@ func Add(dirs []string, in AddInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, ok := site.Find(dirs, name); ok {
-		return "", fmt.Errorf("%w: site %s already exists", ErrConflict, name)
-	}
-	if _, ok := site.FindDisabled(dirs, name); ok {
-		return "", fmt.Errorf("%w: site %s already exists (disabled)", ErrConflict, name)
-	}
 	listens := resolveListens(in.TLS, in.Listens)
 	if err := rejectDuplicateServerName(dirs, "", strings.TrimSpace(in.Domain), listens); err != nil {
 		return "", err
+	}
+	// 同域名的独立端口可分别建站。只有默认文件确实属于这个域名时才派生新文件名。
+	if _, existing, found, err := site.LoadExisting(dirs, name); err != nil {
+		return "", err
+	} else if found {
+		ports := listenPortSet(listens...)
+		if sharedDomain(domainSet(in.Domain), existing.ServerName) == "" || len(ports) == 0 {
+			return "", fmt.Errorf("%w: site %s already exists", ErrConflict, name)
+		}
+		var suffix []string
+		for port := range ports {
+			suffix = append(suffix, port)
+		}
+		sort.Strings(suffix)
+		name += "-" + strings.Join(suffix, "-")
+		if err := site.ValidateName(name); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUsage, err)
+		}
+		if _, ok := site.Find(dirs, name); ok {
+			return "", fmt.Errorf("%w: site %s already exists", ErrConflict, name)
+		}
+	}
+	if _, ok := site.FindDisabled(dirs, name); ok {
+		return "", fmt.Errorf("%w: site %s already exists (disabled)", ErrConflict, name)
 	}
 	if (in.SSLCertificate != "" || in.SSLCertificateKey != "") && !hasSSL(listens) {
 		return "", fmt.Errorf("%w: --ssl-certificate requires a TLS listen (use --tls or \"443 ssl\" in --listen)", ErrUsage)

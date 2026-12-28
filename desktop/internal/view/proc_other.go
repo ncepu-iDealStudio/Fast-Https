@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 type ProcessInfo struct {
@@ -16,6 +17,11 @@ type ProcessInfo struct {
 
 func processPresent(pid int) bool {
 	return pid > 0 && unix.Kill(pid, 0) != unix.ESRCH
+}
+
+func processImagePath(pid uint32) string {
+	path, _ := os.Readlink(filepath.Join("/proc", strconv.FormatUint(uint64(pid), 10), "exe"))
+	return strings.TrimSuffix(path, " (deleted)")
 }
 
 func GetProcessesByName(name string) []ProcessInfo {

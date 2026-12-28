@@ -599,7 +599,7 @@ export const zhCN: Record<string, string> = {
   'dialog.certcheck.iChain': '证书链',
 
   // ---- 关闭确认弹窗 ----
-  'dialog.close.title': '要隐藏到后台还是直接退出？',
+  'dialog.close.title': '选择关闭方式',
   'dialog.close.body': '隐藏到后台：桌面端继续在系统托盘运行，点托盘图标可恢复窗口。<br/>直接退出：结束桌面端进程，并停止 <span class="mono">fast-https</span> 服务。',
   'dialog.close.quit': '直接退出',
   'dialog.close.hide': '隐藏到后台',
@@ -836,7 +836,7 @@ export const zhCN: Record<string, string> = {
   // ---- 设置页：运行时路径 ----
   'settings.pathsTitle': '运行时路径',
   'settings.pathsNote': '由主程序提供',
-  'settings.pathsHint': '外观与主题在左下角「本机管理」菜单里调整；关闭窗口会隐藏到后台托盘，托盘菜单「退出」才会结束程序。',
+  'settings.pathsHint': '外观与主题在左下角「本机管理」菜单里调整。选择「隐藏到后台」可保留服务，选择「退出并停服」会停止本实例。',
   'paths.config': '主配置',
   'paths.cert': '证书目录',
   'paths.log': '日志目录',
@@ -1434,6 +1434,12 @@ export const zhCN: Record<string, string> = {
   'agent.rec.mntEndedNotice': '退出复核通过，计划维护已结束。',
   'agent.rec.mntRecheckPendingNotice': '退出复核存在未满足项，已保持自动化暂停（pending_recheck），请核查上方提示。',
   'agent.rec.title': '卡死恢复与只读检查清单',
+  'agent.rec.hangPaused': '卡死恢复已暂停',
+  'agent.rec.desktopOnly': '桌面会话只读，卡死恢复未运行',
+  'agent.perm.desktopOnly': '此处显示已保存的授权。桌面托管的 Agent 不执行卡死重启，也不运行自动限流或撤销演练。',
+  'agent.perm.envPaused': '环境变量 FASTHTTPS_AGENT_EMERGENCY_PAUSED 正在强制暂停。请先移除该设置并重启相关进程。',
+  'agent.perm.verifyPause': '未能确认暂停状态，请刷新后核对。',
+  'agent.perm.capMode.desktop_read_only': '桌面会话只读',
   'agent.rec.hangEnabled': '卡死恢复已启用',
   'agent.rec.hangDisabled': '卡死恢复关闭',
   'agent.rec.runCheck': '运行模拟检查（零重启）',

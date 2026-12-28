@@ -599,7 +599,7 @@ export const enUS: Record<string, string> = {
   'dialog.certcheck.iChain': 'Chain',
 
   // ---- Close window dialog ----
-  'dialog.close.title': 'Hide to tray or quit?',
+  'dialog.close.title': 'Choose how to close the console',
   'dialog.close.body': 'Hide to tray: the console keeps running in the system tray; click the tray icon to restore the window.<br/>Quit: exits the console and stops the <span class="mono">fast-https</span> service.',
   'dialog.close.quit': 'Quit',
   'dialog.close.hide': 'Hide to tray',
@@ -834,7 +834,7 @@ export const enUS: Record<string, string> = {
   // ---- Settings: runtime paths ----
   'settings.pathsTitle': 'Runtime paths',
   'settings.pathsNote': 'Provided by the main program',
-  'settings.pathsHint': 'Adjust appearance and theme in the "Local Console" menu at the bottom left; closing the window hides to the tray — only "Exit" in the tray menu ends the program.',
+  'settings.pathsHint': 'Change appearance and theme in the Local Console menu. Hide to tray keeps services running. Quit and stop stops this instance.',
   'paths.config': 'Main config',
   'paths.cert': 'Cert folder',
   'paths.log': 'Log folder',
@@ -1432,6 +1432,12 @@ export const enUS: Record<string, string> = {
   'agent.rec.mntEndedNotice': 'Post-maintenance recheck passed; maintenance ended.',
   'agent.rec.mntRecheckPendingNotice': 'Post-check has unmet conditions; automation remains paused (pending_recheck).',
   'agent.rec.title': 'Hang Recovery & Read-Only Checklist',
+  'agent.rec.hangPaused': 'Hang recovery paused',
+  'agent.rec.desktopOnly': 'Desktop session is read-only. Hang recovery is inactive.',
+  'agent.perm.desktopOnly': 'These are saved settings. The desktop-managed Agent skips hang restarts and rate-limit application and revocation drills.',
+  'agent.perm.envPaused': 'FASTHTTPS_AGENT_EMERGENCY_PAUSED forces a pause. Clear it and restart the affected processes before resuming.',
+  'agent.perm.verifyPause': 'Could not verify the pause state. Refresh to check it.',
+  'agent.perm.capMode.desktop_read_only': 'Read-only desktop session',
   'agent.rec.hangEnabled': 'Hang recovery enabled',
   'agent.rec.hangDisabled': 'Hang recovery disabled',
   'agent.rec.runCheck': 'Run dry-run check (0 restarts)',

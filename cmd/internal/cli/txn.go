@@ -227,6 +227,14 @@ func EmitTxnResult(cmd *cobra.Command, id string, res txn.Result) error {
 		"rolled_back":  res.RolledBack,
 		"config_state": res.ConfigState,
 	}
+	if id == "site.add" {
+		for _, change := range res.Diff.Changes {
+			if change.Op == "added" && filepath.ToSlash(filepath.Dir(change.Path)) == "conf.d" && filepath.Ext(change.Path) == ".json" {
+				data["site_name"] = strings.TrimSuffix(filepath.Base(change.Path), ".json")
+				break
+			}
+		}
+	}
 	if res.Operation.ID != "" {
 		data["operation_id"] = res.Operation.ID
 		data["status"] = res.Operation.Status
@@ -242,6 +250,9 @@ func EmitTxnResult(cmd *cobra.Command, id string, res txn.Result) error {
 			return nil
 		}
 		return PrintIndentedJSON(cmd.OutOrStdout(), res.Diff)
+	}
+	if name, ok := data["site_name"].(string); ok {
+		fmt.Fprintf(cmd.OutOrStdout(), "site_name=%s ", name)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s %s version=%s\n",
 		res.Operation.ID, res.Operation.Status, res.Version)

@@ -230,7 +230,7 @@ function fmtMs(v?: number): string {
             <ShieldCheck :size="14" />{{ t('agent.adj.previewAndApprove') }}
           </FhButton>
           <FhButton
-            v-if="item.scope_mismatch && item.status === 'suggested' && (item.proposed_value.rate ?? 0) > 0"
+            v-if="!item.expired && item.scope_mismatch && item.status === 'suggested' && (item.proposed_value.rate ?? 0) > 0"
             size="small"
             variant="primary"
             :loading="busy === 'global'"

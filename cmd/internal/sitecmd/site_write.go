@@ -19,7 +19,7 @@ func addSiteWriteCommands(root *cobra.Command) {
 		Long: cli.T(
 			"复制当前配置树到候选目录、写入站点文件，再走 config apply 同一套事务（校验、临时备份、reload、可回滚）。\n"+
 				"带 --domain 时全部字段来自 flag；不带 --domain 且标准输入是终端时进向导。\n"+
-				"站点名由域名规范化得到。同名站点，或同一监听端口上已存在的 server_name，都会以退出码 10 拒绝（同域名挂不同端口是合法的）。\n"+
+				"同一域名在不同端口建站时，默认文件名已占用则追加端口后缀。同域名同端口或文件名仍冲突时返回 10。\n"+
 				"证书默认按域名命名（config/cert/<域名>.pem）：文件已存在就直接复用，不会覆盖；"+
 				"多个站点可以用 --ssl-certificate 指向同一张证书（如通配符证书）。"+
 				"新建站点默认开启 br+gzip 压缩（阈值 1 KB，自动跳过图片/音视频/字体/压缩包），"+
@@ -28,7 +28,7 @@ func addSiteWriteCommands(root *cobra.Command) {
 				"纯 flag 模式非 dry-run 需 --yes；在终端里会询问 y/N，向导模式在最后一屏确认。",
 			"Copy the live config tree, write the site file on the candidate, then apply it with the same transaction\n"+
 				"as config apply. With --domain everything comes from flags; without it, an interactive terminal enters the wizard.\n"+
-				"A duplicate name, or a server_name already served on the same listen port, exits with code 10 (the same domain on a different port is fine).\n"+
+				"Separate ports for the same domain get a port suffix when needed. A duplicate domain and port or conflicting file name exits with code 10.\n"+
 				"Certificates are named after the domain (config/cert/<domain>.pem) and reused when the file already exists, never overwritten;\n"+
 				"several sites may point at one certificate via --ssl-certificate (e.g. a wildcard certificate).\n"+
 				"New sites get br+gzip compression by default (1 KB threshold, images/media/fonts/archives skipped);\n"+
@@ -39,7 +39,7 @@ func addSiteWriteCommands(root *cobra.Command) {
 		SilenceUsage: true,
 		RunE:         RunAdd,
 	}
-	add.Flags().String("domain", "", cli.T("站点域名（同时用作 server_name 与文件名；省略且能交互时进向导）", "site domain (used as server_name and file name; omit to enter the wizard when interactive)"))
+	add.Flags().String("domain", "", cli.T("站点域名（用作 server_name 和默认文件名；省略且能交互时进向导）", "site domain (used as server_name and default file name; omit to enter the wizard when interactive)"))
 	add.Flags().String("root", "", cli.T("本地站点文档根目录", "document root for a local site"))
 	add.Flags().StringArray("listen", nil, cli.T("监听值，可重复", "listen value, repeatable"))
 	add.Flags().String("proxy-pass", "", cli.T("反代上游，设置后站点类型为 proxy", "proxy upstream; when set, the site type is proxy"))

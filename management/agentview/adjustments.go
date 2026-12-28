@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -82,6 +81,7 @@ type AdjustmentPolicyView struct {
 	ConfigSource          string `json:"config_source"` // default | file | env | file+env
 	ConfigPath            string `json:"config_path,omitempty"`
 	MaintenanceActive     bool   `json:"maintenance_active"`
+	PausedByEnvironment   bool   `json:"paused_by_environment,omitempty"`
 }
 
 // EffectWindowSummary 是调节前/后单个同口径窗口的统计结果。
@@ -206,7 +206,9 @@ func ReadAdjustmentPolicy(configPath string) (AdjustmentPolicyView, error) {
 		hasEnv = true
 		out.AllowManualAdjustment = v == "1" || v == "true"
 	}
-	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MAINTENANCE"))); v == "1" || v == "true" {
+	out.PausedByEnvironment = pausedByEnvironment()
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MAINTENANCE"))); v == "1" || v == "true" || out.PausedByEnvironment {
+		hasEnv = true
 		out.MaintenanceActive = true
 	}
 	hasFile := false
@@ -225,10 +227,8 @@ func ReadAdjustmentPolicy(configPath string) (AdjustmentPolicyView, error) {
 				hasFile = true
 				out.AllowManualAdjustment = *doc.AllowManualAdjustment
 			}
-			if doc.MaintenanceActive != nil && *doc.MaintenanceActive {
-				out.MaintenanceActive = true
-			}
-			if doc.EmergencyPaused != nil && *doc.EmergencyPaused {
+			if (doc.MaintenanceActive != nil && *doc.MaintenanceActive) || (doc.EmergencyPaused != nil && *doc.EmergencyPaused) {
+				hasFile = true
 				out.MaintenanceActive = true
 			}
 		} else if !os.IsNotExist(err) {
@@ -252,29 +252,7 @@ func SaveAdjustmentPolicy(configPath string, allow bool) (AdjustmentPolicyView, 
 	if path == "" {
 		return AdjustmentPolicyView{}, errors.New("agent config path is empty")
 	}
-	doc := map[string]any{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if jerr := json.Unmarshal(raw, &doc); jerr != nil {
-			return AdjustmentPolicyView{}, fmt.Errorf("parse agent config: %w", jerr)
-		}
-	} else if !os.IsNotExist(err) {
-		return AdjustmentPolicyView{}, err
-	}
-	doc["allow_manual_adjustment"] = allow
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return AdjustmentPolicyView{}, err
-	}
-	encoded, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return AdjustmentPolicyView{}, err
-	}
-	encoded = append(encoded, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
-		return AdjustmentPolicyView{}, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := writePermissionFields(path, map[string]any{"allow_manual_adjustment": allow}); err != nil {
 		return AdjustmentPolicyView{}, err
 	}
 	return ReadAdjustmentPolicy(path)
@@ -629,10 +607,21 @@ func EvaluateEffectComparison(dir string, adj AdjustmentItem, now time.Time) Adj
 		}
 		return out
 	}
-	improved := (out.P95DeltaMS != nil && *out.P95DeltaMS <= -20) ||
-		(out.ErrorDeltaPoints != nil && *out.ErrorDeltaPoints <= -1.0) ||
-		(out.CPUDeltaPoints != nil && *out.CPUDeltaPoints <= -5.0)
-	if improved {
+	// 延迟和错误率优先于资源收益，不能让一项改善掩盖另一项恶化。
+	if (out.ErrorDeltaPoints != nil && *out.ErrorDeltaPoints > 0) ||
+		(out.P95DeltaMS != nil && *out.P95DeltaMS > 0) {
+		out.Verdict = "tradeoff_warning"
+		out.Summary = "调节后总体延迟或 5xx 比例上升，请核对业务影响并评估是否撤销"
+		return out
+	}
+	if out.TrafficDeltaRatio == nil || out.P95DeltaMS == nil || out.ErrorDeltaPoints == nil {
+		out.Comparable = false
+		out.IncomparableReason = "missing_quality_metrics"
+		out.Verdict = "inconclusive"
+		out.Summary = "暂时无法判断：缺少前后可比的流量、延迟或 5xx 数据"
+		return out
+	}
+	if *out.P95DeltaMS <= -20 || *out.ErrorDeltaPoints <= -1.0 {
 		out.Verdict = "improved"
 		out.Summary = "在可比流量下压力或延迟改善，且未观察到站点拒绝量激增；到期后请按流程复查并决定撤销"
 	} else {

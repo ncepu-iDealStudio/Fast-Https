@@ -357,6 +357,7 @@ function openMonitorForSite(siteKey: string): void {
         </button>
       </div>
       <RecoverySettings
+        :desktop-managed="managed"
         v-if="recoverySubTab === 'recovery'"
         :state-dir="panel?.StateDir || ''"
         :maintenance="maintenance"
@@ -364,6 +365,7 @@ function openMonitorForSite(siteKey: string): void {
         @refresh="inspect(true)"
       />
       <PermissionSettings
+        :desktop-managed="managed"
         v-else
         :state-dir="panel?.StateDir || ''"
         :permissions="permissions"

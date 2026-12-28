@@ -227,16 +227,16 @@ fast-https site update blog --symlink-policy= --yes   # 传空表示回到默认
 fast-https site show blog
 fast-https site delete blog --yes</code></pre>
 <ul>
-<li><strong>site add</strong>：<code>--domain</code> 必填，站点名由域名规范化得到；<code>--root</code> 或 <code>--proxy-pass</code> 二选一。同名或同 <code>server_name</code> 已存在时退出码 10。<code>--root</code> 必须是已存在的目录，不能含 <code>..</code>，也不能指向配置、证书、状态或日志目录。非 dry-run 在脚本/非终端中必须 <code>--yes</code>，在终端里会询问 <code>y/N</code>。新建站点默认开启 <code>br+gzip</code> 压缩（阈值 1 KB，跳过图片/音视频/字体/压缩包），见 6.4。</li>
+<li><strong>site add</strong>：<code>--domain</code> 必填，站点名由域名规范化得到；<code>--root</code> 或 <code>--proxy-pass</code> 二选一。同一域名可在不同端口分别建站。若默认文件已由该域名的启用站点使用，新站点名会附加端口，例如 <code>example.com-8081</code>。用 JSON 输出中的 <code>data.site_name</code> 确认实际名称。同域名端口重叠、文件名被其他站点占用或与停用站点重名时返回退出码 10。<code>--root</code> 必须是已存在的目录，不能含 <code>..</code>，也不能指向配置、证书、状态或日志目录。非 dry-run 在脚本/非终端中必须 <code>--yes</code>，在终端里会询问 <code>y/N</code>。新建站点默认开启 <code>br+gzip</code> 压缩（阈值 1 KB，跳过图片/音视频/字体/压缩包），见 6.4。</li>
 <li>多上游可用 <code>--proxy-pass &#39;[&#34;http://a:80&#34;,&#34;http://b:80&#34;]&#39;</code>。同一组地址的协议和 URI 路径必须相同。桌面端在反代地址框中用空格分隔完整 URL。</li>
 <li><strong>site update</strong>：只允许 <code>--listen</code>、<code>--server-name</code>、<code>--root</code>、<code>--proxy-pass</code>、<code>--tls</code>、<code>--ssl-certificate*</code>，以及主 location 上的高级配置 <code>--zip</code>、<code>--zip-min-length</code>、<code>--zip-skip-types</code>、<code>--limit-*</code>、<code>--auth-*</code>、<code>--cache-*</code>、<code>--symlink-policy</code>。内联在主配置 <code>http.server[]</code> 里的站点返回退出码 11。注释与未建模字段由补丁保留。</li>
 <li><strong>site location</strong>：<code>list / add / update / delete / set</code> 管理主 location 之外的路径（例如 <code>/api</code> 反代）；<code>add/update</code> 用 <code>--url</code>、<code>--type</code>、<code>--root</code>、<code>--proxy-pass</code>，所有写子命令在脚本/非终端中都需要 <code>--yes</code>，终端中会询问 <code>y/N</code>。主 location <code>/</code> 不允许删除。</li>
 <li><strong>符号链接策略</strong>：<code>site add/update</code> 的 <code>--symlink-policy</code> 取 <code>check-at-load</code>（默认）、<code>reject</code>、<code>allow</code>，只对 <code>local</code> 站点生效；<code>site update --symlink-policy=</code> 传空串表示删掉该键、回到默认。代理站点带此参数返回退出码 2。</li>
 <li><strong>site disable / enable</strong>：把 <code>&lt;name&gt;.json</code> 改名为 <code>&lt;name&gt;.json.disabled</code> 或改回（<code>include</code> 只加载 <code>*.json</code>）。<code>site list --json</code> 里停用站点为 <code>enabled: false</code>。</li>
 <li><strong>site delete</strong>：脚本/非终端中必须 <code>--yes</code>，终端中会询问 <code>y/N</code>。只删站点配置文件，不删内容目录、证书、私钥；配置仍留在版本快照里，可用 <code>config rollback</code> 找回。</li>
-<li><strong>交互式</strong>：<code>fast-https site add</code> 不带 <code>--domain</code> 且标准输入是终端时进向导，一题一屏依次问站点名（也是文件名）、监听端口、类型、是否 TLS；最后一屏按所选类型决定——静态站点问站点根目录，反向代理问上游地址（<code>http://127.0.0.1:8080</code>）；加 <code>--plain</code> 改成逐行问答。最后一屏确认即视为 <code>--yes</code>。标准输入不是终端时不会挂起，会提示改用 <code>--domain</code> 等参数。</li>
+<li><strong>交互式</strong>：<code>fast-https site add</code> 不带 <code>--domain</code> 且标准输入是终端时进向导，一题一屏依次问域名、监听端口、类型、是否 TLS；最后一屏按所选类型决定——静态站点问站点根目录，反向代理问上游地址（<code>http://127.0.0.1:8080</code>）；加 <code>--plain</code> 改成逐行问答。最后一屏确认即视为 <code>--yes</code>。标准输入不是终端时不会挂起，会提示改用 <code>--domain</code> 等参数。</li>
 <li><strong>反代站点（旧 init）</strong>：<code>--type proxy --proxy-pass http://127.0.0.1:8080</code>。</li>
-<li><strong>改已有站点</strong>：用 <code>site update &lt;name&gt;</code>，只改白名单字段（<code>--listen</code>、<code>--server-name</code>、<code>--root</code>、<code>--proxy-pass</code>、<code>--tls</code>），不接受 <code>--type</code>。同名站点不再隐式更新，<code>site add</code> 遇到重名直接返回冲突（退出码 10）。</li>
+<li><strong>改已有站点</strong>：用 <code>site update &lt;name&gt;</code>，只改白名单字段（<code>--listen</code>、<code>--server-name</code>、<code>--root</code>、<code>--proxy-pass</code>、<code>--tls</code>），不接受 <code>--type</code>。<code>site add</code> 只创建新文件，不覆盖已有站点。</li>
 <li><strong>多端口</strong>：<code>--listen</code> 可重复，一个文件就能同时监听多个端口，站点文件里写成数组。</li>
 </ul>
 <pre><code class="language-bash">  fast-https site add --domain blog.example --listen 80 \
@@ -476,7 +476,7 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
 &#34;location&#34;: [
   { &#34;url&#34;: &#34;/&#34;, &#34;type&#34;: &#34;proxy&#34;, &#34;proxy_pass&#34;: &#34;http://127.0.0.1:8080&#34;, &#34;proxy_cache&#34;: &#34;edge&#34; }
 ]</code></pre>
-<p><code>valid</code> 的格式是 <code>状态码:时长</code>，<code>any</code> 匹配其余状态码；命中会顺延一个周期（读即续期）。 缓存键由程序生成（<code>$host$request_uri</code>，带区名前缀），方法固定 GET/HEAD。 目录相对程序数据目录（Windows 归档为 exe 所在目录，Linux 包为 <code>/usr/share/fast-https</code>）。</p>
+<p><code>valid</code> 的格式是 <code>状态码:时长</code>，<code>any</code> 匹配其余状态码；有效期从写入时算起，命中不会延长过期时间。 缓存键由程序生成（<code>$host$request_uri</code>，带区名前缀），方法固定 GET/HEAD。 目录相对程序数据目录（Windows 归档为 exe 所在目录，Linux 包为 <code>/usr/share/fast-https</code>）。</p>
 <p>缓存区可用 <code>fast-https cache list / add / update / delete</code> 管理，或到桌面端 「缓存区」页维护；站点弹窗里直接选择缓存区。删除仍被站点引用的缓存区会被拒绝。 站点命令只接受已定义的区名：<code>site add|update --cache-zone edge</code>，写错会在执行前报错。 <code>cache add/update/delete</code> 在终端里会先询问 <code>y/N</code>；脚本/非终端中需要加 <code>--yes</code>。</p>
 <h3 id="sec-27">6.6 Basic 认证与限流</h3>
 <pre><code class="language-json">{
@@ -644,7 +644,7 @@ fast-https config tls --cert= --key=   # 清除，回到默认回落行为</code
 <tr><td><code>agent approve &lt;plan-id&gt; --yes</code></td><td>只执行计划中唯一的 <code>upstream drain</code> 或 <code>upstream undrain</code>。审批过期或步骤哈希不一致时退出码 10，名单不变。会摘掉最后一个地址时退出码 6，名单和 <code>proxy_pass</code> 都不变</td></tr>
 <tr><td><code>agent reconcile &lt;plan-id&gt; --yes</code></td><td>核对操作记录、名单及运行时，更新中断的审批和任务。不会重放操作。不能确认时转人工复核</td></tr>
 <tr><td><code>agent reject &lt;plan-id&gt; --yes</code></td><td>拒绝待批计划或人工关闭待复核计划，保留已生效的名单修改</td></tr>
-<tr><td><code>site add</code></td><td>受控新增站点（<code>--domain</code>、<code>--root</code> 或 <code>--proxy-pass</code>、<code>--listen</code>、<code>--tls</code>、<code>--symlink-policy</code>）。走配置事务，非 dry-run 在脚本/非终端中必须 <code>--yes</code>，终端中会询问 <code>y/N</code>。同名或同 <code>server_name</code> 退出码 10</td></tr>
+<tr><td><code>site add</code></td><td>受控新增站点（<code>--domain</code>、<code>--root</code> 或 <code>--proxy-pass</code>、<code>--listen</code>、<code>--tls</code>、<code>--symlink-policy</code>）。走配置事务，非 dry-run 在脚本/非终端中必须 <code>--yes</code>，终端中会询问 <code>y/N</code>。同域名可分端口建站，端口重叠或目标文件名冲突时退出码 10</td></tr>
 <tr><td><code>site update &lt;name&gt;</code></td><td>受控更新白名单字段（<code>--listen</code>、<code>--server-name</code>、<code>--root</code>、<code>--proxy-pass</code>、<code>--tls</code> 与主 location 高级配置，含 <code>--symlink-policy</code>）。内联主配置站点退出码 11</td></tr>
 <tr><td><code>site delete &lt;name&gt;</code></td><td>受控删除站点配置（不删内容目录与证书）。脚本/非终端中必须 <code>--yes</code>，终端中会询问 <code>y/N</code></td></tr>
 <tr><td><code>site enable &lt;name&gt;</code> / <code>site disable &lt;name&gt;</code></td><td>把 <code>&lt;name&gt;.json</code> 与 <code>&lt;name&gt;.json.disabled</code> 互改并 reload。可逆操作，不要求 <code>--yes</code></td></tr>

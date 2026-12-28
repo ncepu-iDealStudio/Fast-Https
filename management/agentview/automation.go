@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"fast-https/infra/files"
 )
 
 // CapabilityPermission 描述单项运维能力的实际生效权限、配置来源与边界说明（9F.1）。
@@ -32,8 +34,10 @@ type AutoAdjustmentBounds struct {
 
 // PermissionsView 是 9F.1 按能力授权与 9F.6 紧急停用的完整视图。
 type PermissionsView struct {
+	DesktopSession        bool                   `json:"desktop_session,omitempty"`
 	Preset                string                 `json:"preset"` // read_only | manual_approval | controlled_auto
 	EmergencyPaused       bool                   `json:"emergency_paused"`
+	PausedByEnvironment   bool                   `json:"paused_by_environment"`
 	AllowManualAdjustment bool                   `json:"allow_manual_adjustment"`
 	AutoRestartHang       bool                   `json:"auto_restart_hang"`
 	HealthPort            int                    `json:"health_port"`
@@ -112,6 +116,7 @@ type EvidenceChannelView struct {
 
 // RecoveryStatusView 展示 9F.2/9F.4/9F.7 的卡死恢复与四通道隔离状态。
 type RecoveryStatusView struct {
+	DesktopSession           bool                  `json:"desktop_session,omitempty"`
 	AutoRestartHang          bool                  `json:"auto_restart_hang"`
 	HealthPort               int                   `json:"health_port"`
 	EmergencyPaused          bool                  `json:"emergency_paused"`
@@ -151,6 +156,11 @@ CREATE INDEX IF NOT EXISTS agent_maintenance_status_idx ON agent_maintenance(sta
 	return err
 }
 
+func pausedByEnvironment() bool {
+	v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_EMERGENCY_PAUSED"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 // ReadPermissions 读取 9F.1 按能力授权与来源（新用户默认 read_only，不静默改写既有配置）。
 func ReadPermissions(configPath string) (PermissionsView, error) {
 	path := resolveAgentConfigPath(configPath)
@@ -175,7 +185,8 @@ func ReadPermissions(configPath string) (PermissionsView, error) {
 	}
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_EMERGENCY_PAUSED"))); v != "" {
 		hasEnv = true
-		out.EmergencyPaused = v == "1" || v == "true"
+		out.PausedByEnvironment = pausedByEnvironment()
+		out.EmergencyPaused = out.PausedByEnvironment
 	}
 
 	hasFile := false
@@ -236,14 +247,7 @@ func ReadPermissions(configPath string) (PermissionsView, error) {
 			if f.AutoMaxExecPerHour != nil && *f.AutoMaxExecPerHour > 0 {
 				out.Bounds.MaxExecPerHour = *f.AutoMaxExecPerHour
 			}
-			// 兼容已有配置：若未写 preset 但已开启自动操作或人工审批，如实反映实际权限，绝不把已开启的自动操作标成只读！
-			if strings.TrimSpace(f.PermissionPreset) == "" {
-				if out.AutoRestartHang || out.AutoRateLimit || out.AutoRevokeRateLimit {
-					out.Preset = "controlled_auto"
-				} else if out.AllowManualAdjustment {
-					out.Preset = "manual_approval"
-				}
-			}
+
 		} else if !os.IsNotExist(err) {
 			return out, err
 		}
@@ -258,8 +262,35 @@ func ReadPermissions(configPath string) (PermissionsView, error) {
 		out.ConfigSource = "env"
 	}
 
+	// 兼容旧配置及单项授权：预设不得低估已实际开启的能力。
+	out.normalizePreset()
 	out.Capabilities = buildCapabilityPermissions(out)
 	return out, nil
+}
+
+func (v *PermissionsView) normalizePreset() {
+	if v.AutoRestartHang || v.AutoRateLimit || v.AutoRevokeRateLimit {
+		v.Preset = "controlled_auto"
+	} else if v.Preset == "read_only" && v.AllowManualAdjustment {
+		v.Preset = "manual_approval"
+	}
+}
+
+// ApplySession 保留用户保存的授权，仅将当前桌面会话禁止的能力标记为只读。
+func (v *PermissionsView) ApplySession(desktop bool) {
+	v.DesktopSession = desktop
+	if !v.DesktopSession {
+		return
+	}
+	for i := range v.Capabilities {
+		c := &v.Capabilities[i]
+		switch c.ID {
+		case "hang_restart", "global_rate_limit_auto", "global_rate_limit_auto_revoke":
+			c.Mode, c.Source = "desktop_read_only", "desktop_session"
+			c.Effective, c.CanAutoEnable = false, false
+			c.Note = "桌面托管会话不执行卡死重启、自动限流或撤销演练"
+		}
+	}
 }
 
 func buildCapabilityPermissions(v PermissionsView) []CapabilityPermission {
@@ -275,6 +306,9 @@ func buildCapabilityPermissions(v PermissionsView) []CapabilityPermission {
 	rateManualMode := "read_only"
 	if v.AllowManualAdjustment {
 		rateManualMode = "manual_approval"
+		if v.EmergencyPaused {
+			rateManualMode = "paused"
+		}
 	}
 
 	drillMode := func(enabled bool) string {
@@ -306,7 +340,7 @@ func buildCapabilityPermissions(v PermissionsView) []CapabilityPermission {
 		{
 			ID:            "global_rate_limit_manual",
 			Mode:          rateManualMode,
-			Effective:     v.AllowManualAdjustment,
+			Effective:     v.AllowManualAdjustment && !v.EmergencyPaused,
 			Source:        src,
 			CanAutoEnable: false,
 			Note:          "允许经预览与确认人工应用/撤销全局 per-IP 临时限流",
@@ -342,6 +376,19 @@ func buildCapabilityPermissions(v PermissionsView) []CapabilityPermission {
 // 切换至 controlled_auto 时绝不批量开启未验证操作或自动动作，必须逐项显式开启。
 func SavePermissions(configPath string, patch PermissionsPatch) (PermissionsView, error) {
 	path := resolveAgentConfigPath(configPath)
+	pauseOnly := patch == (PermissionsPatch{EmergencyPaused: patch.EmergencyPaused})
+	// 紧急停用不得被其他功能的配置错误挡住，也不顺带持久化环境变量。
+	if patch.EmergencyPaused != nil {
+		if *patch.EmergencyPaused && pauseOnly {
+			if err := writePermissionFields(path, map[string]any{"emergency_paused": true}); err != nil {
+				return PermissionsView{}, err
+			}
+			return ReadPermissions(path)
+		}
+		if !*patch.EmergencyPaused && pausedByEnvironment() {
+			return PermissionsView{}, errors.New("FASTHTTPS_AGENT_EMERGENCY_PAUSED is still enabled; automation remains paused")
+		}
+	}
 	cur, err := ReadPermissions(path)
 	if err != nil {
 		return PermissionsView{}, err
@@ -407,6 +454,12 @@ func SavePermissions(configPath string, patch PermissionsPatch) (PermissionsView
 		next.Bounds.MaxExecPerHour = *patch.MaxExecPerHour
 	}
 
+	requested := next.Preset
+	next.normalizePreset()
+	if patch.Preset != nil && (requested != next.Preset || requested == "manual_approval" && !next.AllowManualAdjustment) {
+		return PermissionsView{}, fmt.Errorf("permission preset %s conflicts with requested capabilities", requested)
+	}
+
 	// 参数合法性校验
 	if next.AutoRestartHang {
 		if next.HealthPort < 1 || next.HealthPort > 65535 || next.HealthPort == 9088 || next.HealthPort == 9089 {
@@ -426,47 +479,58 @@ func SavePermissions(configPath string, patch PermissionsPatch) (PermissionsView
 		return PermissionsView{}, errors.New("auto_max_executions_per_hour must be 1..12")
 	}
 
-	doc := map[string]any{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if jerr := json.Unmarshal(raw, &doc); jerr != nil {
-			return PermissionsView{}, fmt.Errorf("parse agent config: %w", jerr)
-		}
-	} else if !os.IsNotExist(err) {
-		return PermissionsView{}, err
+	fields := map[string]any{
+		"permission_preset":            next.Preset,
+		"allow_manual_adjustment":      next.AllowManualAdjustment,
+		"auto_restart_hang":            next.AutoRestartHang,
+		"auto_rate_limit":              next.AutoRateLimit,
+		"auto_revoke_rate_limit":       next.AutoRevokeRateLimit,
+		"auto_adjustment_dry_run":      next.AutoAdjustmentDryRun,
+		"auto_rate_min":                next.Bounds.MinRate,
+		"auto_rate_max":                next.Bounds.MaxRate,
+		"auto_max_duration_seconds":    next.Bounds.MaxDurationSecs,
+		"auto_cooldown_seconds":        next.Bounds.CooldownSecs,
+		"auto_max_executions_per_hour": next.Bounds.MaxExecPerHour,
 	}
-	doc["permission_preset"] = next.Preset
-	doc["emergency_paused"] = next.EmergencyPaused
-	doc["allow_manual_adjustment"] = next.AllowManualAdjustment
-	doc["auto_restart_hang"] = next.AutoRestartHang
 	if next.HealthPort > 0 {
-		doc["health_port"] = next.HealthPort
+		fields["health_port"] = next.HealthPort
 	}
-	doc["auto_rate_limit"] = next.AutoRateLimit
-	doc["auto_revoke_rate_limit"] = next.AutoRevokeRateLimit
-	doc["auto_adjustment_dry_run"] = next.AutoAdjustmentDryRun
-	doc["auto_rate_min"] = next.Bounds.MinRate
-	doc["auto_rate_max"] = next.Bounds.MaxRate
-	doc["auto_max_duration_seconds"] = next.Bounds.MaxDurationSecs
-	doc["auto_cooldown_seconds"] = next.Bounds.CooldownSecs
-	doc["auto_max_executions_per_hour"] = next.Bounds.MaxExecPerHour
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return PermissionsView{}, err
+	if patch.EmergencyPaused != nil {
+		fields["emergency_paused"] = *patch.EmergencyPaused
+		if pauseOnly {
+			fields = map[string]any{"emergency_paused": *patch.EmergencyPaused}
+		}
 	}
-	encoded, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return PermissionsView{}, err
-	}
-	encoded = append(encoded, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
-		return PermissionsView{}, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := writePermissionFields(path, fields); err != nil {
 		return PermissionsView{}, err
 	}
 	return ReadPermissions(path)
+}
+
+func writePermissionFields(path string, fields map[string]any) error {
+	doc := map[string]json.RawMessage{}
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+			return errors.New("agent config must be a valid JSON object")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for key, value := range fields {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		doc[key] = raw
+	}
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return files.WriteAtomic(path, append(encoded, '\n'), 0o600)
 }
 
 // ReadMaintenanceStatus 读取计划维护窗口状态与历史（9F.3）。
@@ -491,7 +555,11 @@ func ReadMaintenanceStatus(stateDir string, now time.Time) (MaintenanceStatusVie
 	rows, err := db.Query(`
 SELECT maintenance_id, status, target, reason, notify_scope, started_at, ends_at, ended_at,
        actor, pause_verified, post_check_json, created_at, updated_at
-FROM agent_maintenance ORDER BY created_at DESC LIMIT 20`)
+FROM agent_maintenance
+WHERE status IN ('active','pending_recheck') OR maintenance_id IN (
+ SELECT maintenance_id FROM agent_maintenance ORDER BY created_at DESC, rowid DESC LIMIT 20
+)
+ORDER BY created_at DESC, rowid DESC`)
 	if err != nil {
 		return out, err
 	}
@@ -514,7 +582,9 @@ FROM agent_maintenance ORDER BY created_at DESC LIMIT 20`)
 				r.Status = "pending_recheck"
 			}
 		}
-		out.Recent = append(out.Recent, r)
+		if len(out.Recent) < 20 {
+			out.Recent = append(out.Recent, r)
+		}
 		if out.Current == nil && (r.Status == "active" || r.Status == "pending_recheck") {
 			copyRec := r
 			out.Current = &copyRec
@@ -544,10 +614,17 @@ func ReadRecoveryStatus(stateDir, configPath string, now time.Time) (RecoverySta
 	if err != nil {
 		return RecoveryStatusView{}, err
 	}
-	mnt, _ := ReadMaintenanceStatus(stateDir, now)
-
+	mnt, err := ReadMaintenanceStatus(stateDir, now)
+	if err != nil {
+		return RecoveryStatusView{}, err
+	}
+	status, err := readStatusAt(stateDir, now)
+	if err != nil {
+		return RecoveryStatusView{}, err
+	}
 	out := RecoveryStatusView{
-		AutoRestartHang:     perm.AutoRestartHang,
+		DesktopSession:      status.DesktopSession,
+		AutoRestartHang:     perm.AutoRestartHang && !status.DesktopSession,
 		HealthPort:          perm.HealthPort,
 		EmergencyPaused:     perm.EmergencyPaused,
 		MaintenanceBlocked:  mnt.AutomationPaused,
@@ -555,6 +632,10 @@ func ReadRecoveryStatus(stateDir, configPath string, now time.Time) (RecoverySta
 		HangRecoveryNote:    "进程存活但双通道连续 3 轮无响应（卡死）才由 Agent 核验后请求重启；同事故最多 1 次，冷却 10 分钟，新实例连续 2 次健康检查通过才算恢复，5 分钟未确认转人工且绝不重放",
 		DisconnectWarning:   "警告：触发卡死重启会立即断开当前所有活跃连接，请在启用前完成下方恢复检查清单并核对独立健康端口",
 		RecentAttempts:      []HangAttemptRecord{},
+	}
+
+	if status.DesktopSession {
+		out.HangRecoveryNote = "桌面托管会话只读，不执行卡死重启"
 	}
 
 	// 读取最新观测中的恢复结论与四通道隔离证据

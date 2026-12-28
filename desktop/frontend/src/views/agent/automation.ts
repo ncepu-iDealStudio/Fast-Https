@@ -23,6 +23,8 @@ export interface AutoAdjustmentBounds {
 }
 
 export interface PermissionsView {
+  desktop_session?: boolean;
+  paused_by_environment?: boolean;
   preset: PermissionPreset | string;
   emergency_paused: boolean;
   allow_manual_adjustment: boolean;
@@ -86,6 +88,7 @@ export interface EvidenceChannelView {
 }
 
 export interface RecoveryStatusView {
+  desktop_session?: boolean;
   auto_restart_hang: boolean;
   health_port: number;
   emergency_paused: boolean;

@@ -113,7 +113,7 @@ fast-https agent approvals --json
 Agent 针对持续资源压力与业务质量同时恶化的场景提供分层建议与受控调节（CLI `fast-https agent adjustments ...` 与桌面端「智能运维 → 优化建议」），遵循以下边界：
 
 - **先验证能力边界**：仅已通过运行中实例本机鉴权控制通道（`127.0.0.1:9089/control/rate-limit`，沿用 `renew.token` 环回 Bearer 鉴权）验证读取、预览、写入、复查与撤销（恢复磁盘配置继承）的**全局 per-IP 限流**（`global_rate_limit`，单位明确标注 `req/s per IP + burst`）开放人工批准；连接数上限（`max_connections`）、内存持续增长（`memory_growth`）与磁盘空间不足（`disk_low`）均保持只读建议模式，绝不自动删除文件。
-- **负向守卫与作用域隔离**：健康高流量、短时突发、单纯上游故障不生成限流建议；缺少可信基线（完成响应 `< 20` 或无有效 QPS）不编造建议数值；默认处于只读模式（`allow_manual_adjustment=false`）。单站点检出的异常强制标记 `scope_mismatch=true` 并禁止直批，如需全局临时限流必须通过 `create-global` 单独生成列出全体受影响站点的待批计划后再确认。
+- **负向守卫与作用域隔离**：健康高流量、短时突发、单纯上游故障不生成限流建议；缺少可信基线（完成响应 `< 20` 或无有效 QPS）不编造建议数值；默认处于只读模式（`allow_manual_adjustment=false`）。单站点检出的异常强制标记 `scope_mismatch=true` 并禁止直批，如需全局临时限流必须通过 `create-global` 单独生成列出全体受影响站点的待批计划后再确认。来源建议必须仍在有效期内，新计划最长有效 30 分钟，且不会晚于来源建议过期。过期后需重新评估。
 - **前后对照、人工撤销与重启核对**：批准前先持久化操作编号并校验实例 PID/启动时间/配置代次/原值，写入后回读核验；观察期内按同实例前后同口径窗口对比总体及逐站点延迟、完成量、5xx 与拒绝量，出现 CPU 下降但其他站点拒绝激增时显式点名受损站点并提示撤销；撤销前校验当前值与所有者，若管理员已在外部改写则保留管理员新值并转人工复核；Agent 启动或 `reconcile` 时核对未终态记录，跨 Server 重启绝不重放旧计划。
 
 ### 维护模式、恢复检查清单与按能力授权（9F）
@@ -122,7 +122,8 @@ Agent 在受控自动化前提供按能力授权、计划维护、只读恢复�
 
 - **权限与演练**。默认只读。选用 `controlled_auto` 后可单独开启卡死恢复、临时限流演练和撤销演练。后两项始终仅演练，旧配置中的 `auto_adjustment_dry_run=false` 不会授权写入。常驻 Agent 每约 10 秒检查一次当前建议或生效策略，依据实时值、采样、维护状态和授权边界记录 `auto_adjustment_decision`。相同决策不重复记录。实际应用或撤销需要人工确认。
 - **恢复检查清单与四通道隔离（9F.2 / 9F.4 / 9F.7）**：`fast-https agent recovery check` 只读核查独立静态健康页、本机 `/runtime`、托管身份、主配置校验、双通道健康基线与守卫条件（真实重启次数恒为 `0`），并明确区分崩溃拉起（Windows watchdog / systemd）与卡死重启（需警告断开连接、10 分钟冷却、5 分钟验证超时转人工且绝不重放）。后端主动探测与真实代理请求仅用于业务定位，绝不替代本机探针触发 Server 重启。
-- **计划维护与紧急停用（9F.3 / 9F.6）**：`agent maintenance start|end` 在 `agent_maintenance`（schema v15）记录维护窗口，生效期拦截自动重启与调节并清空健康基线（退出后须重新获取有效样本）；退出维护时核对运行实例与未撤销策略，手动停服绝不会随维护到期自动启动，未通过复核时保持 `pending_recheck` 暂停状态。`agent automation pause --yes` 立即设置 `emergency_paused=true` 阻止后续自动操作，列出未撤销策略与手工恢复步骤且不清除审计。
+- **桌面托管**：权限页保留已保存的配置。当前心跳标记为 `desktop_session=true` 时，卡死重启、自动限流和撤销演练的能力状态为 `desktop_read_only`，在本会话中均不执行。显式选择只读或人工审批预设时，不能同时开启与之冲突的能力。
+- **计划维护与紧急停用（9F.3 / 9F.6）**：`agent maintenance start|end` 在 `agent_maintenance`（schema v15）记录维护窗口，生效期拦截自动重启与调节并清空健康基线（退出后须重新获取有效样本）；退出维护时核对运行实例与未撤销策略，手动停服绝不会随维护到期自动启动，未通过复核时保持 `pending_recheck` 暂停状态。`agent automation pause --yes` 立即设置 `emergency_paused=true` 阻止后续自动操作，列出未撤销策略与手工恢复步骤且不清除审计。单独暂停不校验无关的限流参数，恢复时会重新校验。环境变量 `FASTHTTPS_AGENT_EMERGENCY_PAUSED=true` 或 `1` 同样会阻止人工调节审批，此时 `paused_by_environment=true`，解除暂停前须清除环境设置并重启受影响的进程。
 
 维护期间，待发送和待重试的通知均按 `notify_scope` 筛选。默认只保留 error 与 critical 级别的投递；`suppress_all` 和 `record_only` 只记录本地状态。已静默的通知标为 `suppressed`，不在退出后补发。进入维护前已发出的请求无法撤回。
 

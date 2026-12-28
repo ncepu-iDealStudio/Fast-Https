@@ -26,6 +26,7 @@ import type {
 } from '../automation';
 
 const props = defineProps<{
+  desktopManaged: boolean;
   stateDir: string;
   maintenance?: MaintenanceStatusView;
   recovery?: RecoveryStatusView;
@@ -227,7 +228,9 @@ async function confirmEndMaintenance(): Promise<void> {
       <div class="row">
         <ClipboardCheck :size="16" />
         <b class="grow">{{ t('agent.rec.title') }}</b>
-        <span class="fault-pill" :class="recovery?.auto_restart_hang ? 'fault-pill--info' : ''">
+        <span v-if="desktopManaged || recovery?.desktop_session" class="fault-pill">{{ t('agent.rec.desktopOnly') }}</span>
+        <span v-else-if="recovery?.emergency_paused || recovery?.maintenance_blocked" class="fault-pill">{{ t('agent.rec.hangPaused') }}</span>
+        <span v-else-if="recovery" class="fault-pill" :class="recovery.auto_restart_hang ? 'fault-pill--info' : ''">
           {{ recovery?.auto_restart_hang ? t('agent.rec.hangEnabled') : t('agent.rec.hangDisabled') }}
         </span>
         <FhButton size="small" variant="primary" :loading="busy === 'check'" :disabled="!!busy || !stateDir" @click="runDryCheck">
@@ -242,7 +245,7 @@ async function confirmEndMaintenance(): Promise<void> {
         </div>
         <div class="detail-card">
           <b>{{ t('agent.rec.hangTitle') }}</b>
-          <small>{{ recovery.hang_recovery_note }}</small>
+          <small>{{ desktopManaged || recovery.desktop_session ? t('agent.perm.desktopOnly') : recovery.hang_recovery_note }}</small>
         </div>
       </div>
 

@@ -48,6 +48,8 @@ func newAgentPermissionsShowCmd() *cobra.Command {
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 			}
+			status, _ := agentview.ReadStatus(dir)
+			perm.ApplySession(status.DesktopSession)
 			activeAdj, err := agentview.ActiveAdjustments(dir)
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
@@ -58,8 +60,8 @@ func newAgentPermissionsShowCmd() *cobra.Command {
 					"active_adjustments": activeAdj,
 				}, nil)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "preset=%s emergency_paused=%t source=%s active_adjustments=%d\n",
-				perm.Preset, perm.EmergencyPaused, perm.ConfigSource, len(activeAdj))
+			fmt.Fprintf(cmd.OutOrStdout(), "preset=%s emergency_paused=%t paused_by_environment=%t desktop_session=%t source=%s active_adjustments=%d\n",
+				perm.Preset, perm.EmergencyPaused, perm.PausedByEnvironment, perm.DesktopSession, perm.ConfigSource, len(activeAdj))
 			return nil
 		},
 	}
@@ -160,6 +162,8 @@ func newAgentPermissionsSetCmd() *cobra.Command {
 				"auto_adjustment_dry_run": perm.AutoAdjustmentDryRun,
 				"actor":                   "cli",
 			})
+			status, _ := agentview.ReadStatus(dir)
+			perm.ApplySession(status.DesktopSession)
 			activeAdj, err := agentview.ActiveAdjustments(dir)
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
@@ -228,8 +232,8 @@ func newAgentRecoveryStatusCmd() *cobra.Command {
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, command, st, nil)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "auto_restart_hang=%t health_port=%d baseline=%t cooldown=%ds attempts=%d\n",
-				st.AutoRestartHang, st.HealthPort, st.BaselineVerified, st.CooldownRemainingSeconds, len(st.RecentAttempts))
+			fmt.Fprintf(cmd.OutOrStdout(), "auto_restart_hang=%t desktop_session=%t health_port=%d baseline=%t cooldown=%ds attempts=%d\n",
+				st.AutoRestartHang, st.DesktopSession, st.HealthPort, st.BaselineVerified, st.CooldownRemainingSeconds, len(st.RecentAttempts))
 			return nil
 		},
 	}
@@ -254,8 +258,10 @@ func newAgentRecoveryCheckCmd() *cobra.Command {
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 			}
-			recStatus, _ := agentview.ReadRecoveryStatus(dir, cfgPath, now)
-			mnt, _ := agentview.ReadMaintenanceStatus(dir, now)
+			recStatus, err := agentview.ReadRecoveryStatus(dir, cfgPath, now)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
 
 			checks := []RecoveryCheckItem{}
 			prohibited := []string{}
@@ -345,15 +351,18 @@ func newAgentRecoveryCheckCmd() *cobra.Command {
 			}
 
 			// 6. 授权、维护期与紧急停用守卫
-			guardOK := perm.AutoRestartHang && !perm.EmergencyPaused && !mnt.AutomationPaused
+			guardOK := recStatus.AutoRestartHang && !perm.EmergencyPaused && !recStatus.MaintenanceBlocked
 			guardDetail := "已开启卡死恢复授权，且未处于维护期或紧急停用状态"
-			if !perm.AutoRestartHang {
+			if recStatus.DesktopSession {
+				guardDetail = "桌面托管会话只读，已保存的卡死恢复授权在本会话中不生效"
+				prohibited = append(prohibited, guardDetail)
+			} else if !perm.AutoRestartHang {
 				guardDetail = "auto_restart_hang 当前为关闭状态（默认安全关闭）"
 				prohibited = append(prohibited, "尚未显式开启卡死恢复授权")
 			} else if perm.EmergencyPaused {
 				guardDetail = "紧急停用已激活，所有自动重启均被拦截"
 				prohibited = append(prohibited, "紧急停用已开启")
-			} else if mnt.AutomationPaused {
+			} else if recStatus.MaintenanceBlocked {
 				guardDetail = "计划维护生效中或退出后待复核，禁止重启"
 				prohibited = append(prohibited, "计划维护拦截中")
 			}
@@ -486,13 +495,6 @@ func newAgentMaintenanceStartCmd() *cobra.Command {
 			}
 
 			now := time.Now().UTC()
-			cur, err := agentview.ReadMaintenanceStatus(dir, now)
-			if err != nil {
-				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
-			}
-			if cur.AutomationPaused {
-				return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "an active maintenance window is already running"}
-			}
 			id := "mnt_" + randomHex(6)
 			at := now.Format(time.RFC3339)
 			endsAt := now.Add(time.Duration(durationMinutes) * time.Minute).Format(time.RFC3339)
@@ -502,12 +504,20 @@ func newAgentMaintenanceStartCmd() *cobra.Command {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
 			defer tx.Rollback()
-			if _, err := tx.Exec(`
+			res, err := tx.Exec(`
 INSERT INTO agent_maintenance (
   maintenance_id, status, target, reason, notify_scope, started_at, ends_at, actor, pause_verified, post_check_json, created_at, updated_at
-) VALUES (?, 'active', ?, ?, ?, ?, ?, 'cli', 1, '{}', ?, ?)`,
-				id, target, reason, notifyScope, at, endsAt, at, at); err != nil {
+)
+SELECT ?, 'active', ?, ?, ?, ?, ?, 'cli', 1, '{}', ?, ?
+WHERE NOT EXISTS (SELECT 1 FROM agent_maintenance WHERE status IN ('active','pending_recheck'))`,
+				id, target, reason, notifyScope, at, endsAt, at, at)
+			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			} else if n == 0 {
+				return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "an active maintenance window is already running"}
 			}
 			if err := insertAdjustmentAudit(tx, at, "", "maintenance_started", map[string]any{
 				"maintenance_id": id,
@@ -673,8 +683,15 @@ func newAgentAutomationStatusCmd() *cobra.Command {
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeConfigInvalid, Message: err.Error(), Cause: err}
 			}
-			mnt, _ := agentview.ReadMaintenanceStatus(dir, now)
-			rec, _ := agentview.ReadRecoveryStatus(dir, cfgPath, now)
+			mnt, err := agentview.ReadMaintenanceStatus(dir, now)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			rec, err := agentview.ReadRecoveryStatus(dir, cfgPath, now)
+			if err != nil {
+				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			perm.ApplySession(rec.DesktopSession)
 			activeAdj, err := agentview.ActiveAdjustments(dir)
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}
@@ -687,8 +704,8 @@ func newAgentAutomationStatusCmd() *cobra.Command {
 					"active_adjustments": activeAdj,
 				}, nil)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "preset=%s emergency_paused=%t maintenance=%t active_adjustments=%d\n",
-				perm.Preset, perm.EmergencyPaused, mnt.AutomationPaused, len(activeAdj))
+			fmt.Fprintf(cmd.OutOrStdout(), "preset=%s emergency_paused=%t paused_by_environment=%t desktop_session=%t maintenance=%t active_adjustments=%d\n",
+				perm.Preset, perm.EmergencyPaused, perm.PausedByEnvironment, perm.DesktopSession, mnt.AutomationPaused, len(activeAdj))
 			return nil
 		},
 	}
@@ -724,6 +741,8 @@ func newAgentAutomationPauseCmd(pause bool) *cobra.Command {
 				"emergency_paused": pause,
 				"actor":            "cli",
 			})
+			status, _ := agentview.ReadStatus(dir)
+			perm.ApplySession(status.DesktopSession)
 			activeAdj, err := agentview.ActiveAdjustments(dir)
 			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: "cannot verify active adjustments: " + err.Error(), Cause: err}

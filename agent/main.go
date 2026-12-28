@@ -176,10 +176,11 @@ func processEventsStore(ctx context.Context, st *Store, cfg Config, checkCerts, 
 	if cfg.alerts != nil {
 		st.alertTarget = cfg.alerts.target
 	}
+	st.desktopSession = cfg.desktopSession
 	pulse := func() {
-		_, _ = st.db.Exec(`INSERT INTO agent_heartbeat(id,agent_id,pid,started_at,heartbeat_at) VALUES(1,'local',?,?,?)
- ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
-			os.Getpid(), processStarted.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
+		_, _ = st.db.Exec(`INSERT INTO agent_heartbeat(id,agent_id,pid,started_at,heartbeat_at) VALUES(1,?,?,?,?)
+ ON CONFLICT(id) DO UPDATE SET agent_id=excluded.agent_id,pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
+			st.agentID(), os.Getpid(), processStarted.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
 	}
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -83,6 +84,21 @@ func ReadPid(path string) (int, error) {
 	pid, ok := pidGidMap["pid"]
 	if !ok {
 		return 0, fmt.Errorf("PID or GID not found in JSON data")
+	}
+	// 桌面启动的服务与执行 status/start/stop 的 CLI 是同一可执行文件。
+	// PID 被其他程序复用时按无有效记录处理，不向该进程发送信号。
+	if pidGidMap["desktop"] == 1 && pid > 0 {
+		if image := processImagePath(pid); image != "" {
+			exe, err := os.Executable()
+			if err == nil && !strings.EqualFold(filepath.Clean(image), filepath.Clean(exe)) {
+				imageInfo, imageErr := os.Stat(image)
+				exeInfo, exeErr := os.Stat(exe)
+				if imageErr == nil && exeErr == nil && os.SameFile(imageInfo, exeInfo) {
+					return pid, nil
+				}
+				return 0, fmt.Errorf("stale desktop pid %d: %w", pid, os.ErrNotExist)
+			}
+		}
 	}
 	return pid, nil
 }

@@ -38,7 +38,7 @@ CLI：`fast-https cache list / add / update / delete`；`site add|update --cache
 
 - **键**：`区名|$host$request_uri` 取 MD5（`GetMd5`）；按 MD5 尾部两位分目录存储，避免单目录文件爆炸。区名前缀保证两个区即使 URI 相同也不会互相命中。
 - **写入**：请求协程把条目投进 1000 深的异步队列（满则丢弃，不阻塞请求），落盘协程写文件成功后才建索引（防止半成品被读路径当成有效条目）。
-- **索引**：`CacheIndex`——`map[string]*CacheNode`（键 → 过期时间/落盘路径），RWMutex 全程持锁；"读即续期"（命中顺延一个 valid 周期）。
+- **索引**：`CacheIndex`——`map[string]*CacheNode`（键 → 过期时间/落盘路径），查询使用共享读锁。写入时按 `valid` 确定过期时间，命中不会延长有效期。过期条目即使还未被清理，也按未命中处理。
 - **热层**（2026-10）：落盘成功同步进内存副本，命中零 IO；双上限（4096 条/64MB）LRU 淘汰，过期清理/索引失效同步摘除热副本。
 - **过期**：清扫协程每秒全量扫描，过期条目摘索引 + 删盘 + 释放记账。
 - **回放**：剔除逐跳头与 `Set-Cookie`/`Date`/`Content-Length`，回放时重写 Date 与实际长度；仅 GET/HEAD 可读取缓存。客户端要求 `no-cache` 时回源，可缓存的 GET 响应会刷新旧条目。`no-store` 禁止读取和写入缓存。
@@ -47,7 +47,7 @@ CLI：`fast-https cache list / add / update / delete`；`site add|update --cache
 
 ## 测试
 
-`modules/cache/`：cache_test（写入回放/续期/过期/max_size/磁盘一致性）、hot_lru_test（热层/LRU/字节上限/过期同步）、concurrent_test（并发写读清理无丢索引、同键覆盖写记账一致）、load_cache_test（按缓存区目录恢复）。
+`modules/cache/`：cache_test（写入回放/读取不续期/过期/max_size/磁盘一致性）、hot_lru_test（热层/LRU/字节上限/过期同步）、concurrent_test（并发写读清理无丢索引、同键覆盖写记账一致）、load_cache_test（按缓存区目录恢复）。
 `modules/proxy/`：cache_key_test（区名 + `$host$request_uri` 键生成、区隔离、空区/空目录、Host 大小写与端口差异、稳定性）。
 
 ## 已知限制

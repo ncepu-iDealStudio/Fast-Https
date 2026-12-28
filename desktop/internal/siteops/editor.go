@@ -39,7 +39,7 @@ type parsedSite struct {
 	certKey string
 }
 
-// parseSiteInput 做快速校验并归一化。域名即 CLI 的站点名（文件名主干），
+// parseSiteInput 做快速校验并归一化。站点名以创建事务返回的文件名为准，
 // 多域名时空格分隔（nginx 风格），第一个是主域名。
 func parseSiteInput(in SiteInput) (parsedSite, error) {
 	var p parsedSite
@@ -128,7 +128,7 @@ var (
 
 const defaultZipMinLength = 1024
 
-// planAdd 把弹窗输入翻译成 CLI 参数：site add 建站（域名即文件名），
+// planAdd 把弹窗输入翻译成 CLI 参数：site add 建站，
 // 多域名时再用 site update --server-name 补全 server_name。
 func planAdd(in SiteInput) ([][]string, error) {
 	p, err := parseSiteInput(in)
@@ -209,9 +209,12 @@ func AddSite(dir string, in SiteInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	primary := strings.Fields(in.Name)[0]
+	primary := strings.ToLower(strings.Fields(in.Name)[0])
 	var msgs []string
-	for _, args := range plan {
+	for i, args := range plan {
+		if i > 0 && args[1] == "update" {
+			args[2] = primary
+		}
 		data, err := runSite(dir, args...)
 		if err != nil {
 			if len(msgs) > 0 {
@@ -219,6 +222,12 @@ func AddSite(dir string, in SiteInput) (string, error) {
 				return "", fmt.Errorf("补充站点配置失败（已回滚新建站点）：%w", err)
 			}
 			return "", err
+		}
+		// 同域名跨端口时返回的名称带端口后缀。补写和回滚都只能作用于新文件。
+		if i == 0 {
+			if name := cli.Str(cli.AsMap(data), "site_name"); name != "" {
+				primary = name
+			}
 		}
 		msgs = append(msgs, txnMessage(data, "创建", primary))
 	}

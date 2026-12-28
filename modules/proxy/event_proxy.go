@@ -404,6 +404,7 @@ func upstreamCloseRequested(firstLine []string, connection string) bool {
 }
 
 func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err error) {
+	p.ev = ev
 	p.ProxyNeedClose = false
 	p.respEmptyBody = false
 	p.respReadEOF = false
@@ -415,9 +416,6 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 		}
 		logging.ConsoleLog.Debug().Msg("-----This is ReadConnectionClose")
 		resData, err = rcc.proxyReadAll()
-		if len(resData) > 0 {
-			p.readGotBytes = true
-		}
 		p.respReadEOF = true
 		if err != nil {
 			if err != ProxyErrorReadFromUpstreamTimeout {

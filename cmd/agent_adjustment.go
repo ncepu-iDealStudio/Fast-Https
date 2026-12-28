@@ -299,8 +299,11 @@ func runAgentAdjustmentApprove(cmd *cobra.Command, id string) error {
 	if !policy.AllowManualAdjustment {
 		return &cli.CLIError{Command: command, Code: cli.CodePermissionDenied, Message: "manual adjustment is disabled (read-only mode); enable allow_manual_adjustment first"}
 	}
+	if policy.PausedByEnvironment {
+		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "FASTHTTPS_AGENT_EMERGENCY_PAUSED is active; new adjustments are blocked"}
+	}
 	if policy.MaintenanceActive {
-		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "maintenance mode is active; new adjustments are blocked"}
+		return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "maintenance or emergency pause is active; new adjustments are blocked"}
 	}
 
 	db, err := openAgentWritableDB(dir, command)
@@ -777,6 +780,10 @@ func newAgentAdjustmentsCreateGlobalCmd() *cobra.Command {
 
 			now := time.Now().UTC()
 			at := now.Format(time.RFC3339)
+			expires, err := time.Parse(time.RFC3339, src.ExpiresAt)
+			if err != nil || !now.Before(expires) {
+				return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "source recommendation expired or missing expiry; evaluate again"}
+			}
 			next := src
 			next.DetectedSite = ""
 			next.ScopeMismatch = false
@@ -785,7 +792,10 @@ func newAgentAdjustmentsCreateGlobalCmd() *cobra.Command {
 			next.TargetScope = "global_per_ip"
 			next.CreatedAt = at
 			next.UpdatedAt = at
-			next.ExpiresAt = now.Add(30 * time.Minute).Format(time.RFC3339)
+			// 变更范围不能延长原始证据的有效期。
+			if limit := now.Add(30 * time.Minute); expires.After(limit) {
+				next.ExpiresAt = limit.Format(time.RFC3339)
+			}
 			next.Risk = fmt.Sprintf("已由单站点异常（%s）单独生成全局 per-IP 限流计划，将同时影响全部托管站点（%s），请核对后再批准",
 				src.DetectedSite, strings.Join(src.AffectedSites, "、"))
 			next.Note = fmt.Sprintf("spawned_from=%s detected_site=%s", src.AdjustmentID, src.DetectedSite)
@@ -802,9 +812,14 @@ func newAgentAdjustmentsCreateGlobalCmd() *cobra.Command {
 			} else if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
 			}
-			if _, err := tx.Exec(`UPDATE agent_adjustment SET status='superseded', review_reason=?, updated_at=? WHERE adjustment_id=? AND status='suggested'`,
-				"replaced_by_global_plan:"+next.AdjustmentID, at, src.AdjustmentID); err != nil {
+			res, err := tx.Exec(`UPDATE agent_adjustment SET status='superseded', review_reason=?, updated_at=?
+ WHERE adjustment_id=? AND status='suggested' AND plan_hash=? AND expires_at=? AND julianday(expires_at)>julianday('now')`,
+				"replaced_by_global_plan:"+next.AdjustmentID, at, src.AdjustmentID, src.PlanHash, src.ExpiresAt)
+			if err != nil {
 				return &cli.CLIError{Command: command, Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return &cli.CLIError{Command: command, Code: cli.CodeConflict, Message: "source recommendation changed or expired; evaluate again", Cause: err}
 			}
 			if err := insertAdjustmentAudit(tx, at, src.SourceTaskID, "adjustment_global_plan_created", map[string]any{
 				"source_adjustment_id": src.AdjustmentID,

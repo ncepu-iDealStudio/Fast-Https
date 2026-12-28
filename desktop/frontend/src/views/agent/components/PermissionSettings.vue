@@ -27,6 +27,7 @@ import {
 } from '../automation';
 
 const props = defineProps<{
+  desktopManaged: boolean;
   stateDir: string;
   permissions?: PermissionsView;
   activeAdjustments: AdjustmentItem[];
@@ -38,6 +39,11 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const desktopSession = computed(() => props.desktopManaged || props.permissions?.desktop_session);
+const capabilities = computed(() => (props.permissions?.capabilities ?? []).map(c => {
+  if (!desktopSession.value || !['hang_restart', 'global_rate_limit_auto', 'global_rate_limit_auto_revoke'].includes(c.id)) return c;
+  return { ...c, mode: 'desktop_read_only', effective: false, source: 'desktop_session', note: t('agent.perm.desktopOnly') };
+}));
 const busy = ref('');
 const error = ref('');
 const notice = ref('');
@@ -126,11 +132,17 @@ async function confirmEmergencyToggle(): Promise<void> {
   error.value = '';
   notice.value = '';
   try {
-    await runCommand([
+    const result = await runCommand([
       'agent', 'automation', nextPause ? 'pause' : 'resume',
       '--state-dir', props.stateDir, '--yes',
     ]);
     pauseDialog.value = false;
+    const actual = (result.data as { permissions?: PermissionsView })?.permissions;
+    if (actual?.emergency_paused !== nextPause) {
+      error.value = actual?.paused_by_environment ? t('agent.perm.envPaused') : t('agent.perm.verifyPause');
+      emit('refresh');
+      return;
+    }
     notice.value = nextPause ? t('agent.perm.pausedNotice') : t('agent.perm.resumedNotice');
     emit('refresh');
   } catch (e) {
@@ -148,13 +160,13 @@ async function confirmEmergencyToggle(): Promise<void> {
       <div class="row">
         <OctagonAlert :size="16" class="fault-ico--warn" />
         <b class="grow">{{ t('agent.perm.emergencyTitle') }}</b>
-        <span class="fault-pill" :class="permissions?.emergency_paused ? 'fault-pill--critical' : 'fault-pill--ok'">
+        <span v-if="permissions" class="fault-pill" :class="permissions.emergency_paused ? 'fault-pill--critical' : 'fault-pill--ok'">
           {{ permissions?.emergency_paused ? t('agent.perm.emergencyActive') : t('agent.perm.emergencyNormal') }}
         </span>
         <FhButton
           size="small"
           :variant="permissions?.emergency_paused ? 'primary' : 'default'"
-          :disabled="!!busy || !stateDir"
+          :disabled="!!busy || !stateDir || permissions?.paused_by_environment"
           @click="pauseDialog = true"
         >
           <Play v-if="permissions?.emergency_paused" :size="13" />
@@ -163,6 +175,7 @@ async function confirmEmergencyToggle(): Promise<void> {
         </FhButton>
       </div>
       <p>{{ t('agent.perm.emergencyDesc') }}</p>
+      <p v-if="permissions?.paused_by_environment" class="warning">{{ t('agent.perm.envPaused') }}</p>
 
       <div v-if="activeAdjustments.length > 0" class="warning">
         <AlertTriangle :size="15" />
@@ -193,6 +206,7 @@ async function confirmEmergencyToggle(): Promise<void> {
       </div>
       <p>{{ t('agent.perm.desc') }}</p>
 
+      <p v-if="desktopSession" class="warning">{{ t('agent.perm.desktopOnly') }}</p>
       <div class="perm-presets">
         <button
           v-for="p in presets"
@@ -278,7 +292,7 @@ async function confirmEmergencyToggle(): Promise<void> {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="c in permissions.capabilities" :key="c.id">
+            <tr v-for="c in capabilities" :key="c.id">
               <td class="mono">{{ t(`agent.perm.cap.${c.id}`) }}</td>
               <td>
                 <span class="fault-pill" :class="c.effective ? 'fault-pill--info' : ''">
