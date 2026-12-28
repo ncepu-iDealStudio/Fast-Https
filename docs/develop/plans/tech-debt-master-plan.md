@@ -142,7 +142,7 @@
 - [ ] **PRX-009** [P2][性能] 连接池容量写死 `newConnPool(8, 30*time.Second)` — `modules/proxy/pool.go:17` — 高并发下池过小，空闲时间不可调 — 增加 `upstream_keepalive`/`keepalive_timeout` 配置。
 - [ ] **PRX-010** [P3][可维护性] `ProxyAddr string // TODO: upstream` — `modules/proxy/event_proxy.go:23` — 多上游未实现的占位注释 — 随 FEAT-001（多上游）一并处理。
 - [ ] **PRX-011** [P2][安全] `InsecureSkipVerify` 配置项可被打开 — `modules/proxy/tls.go:58`（G402） — 需审计日志与醒目告警 — 开启时启动日志 WARN，并在 `diagnose` 中列为风险项。
-- [ ] **PRX-012** [P1][依赖] GO-2026-7051 可达：`ReadKeepAlive.Read → tls.Conn.Read → idna.ToASCII` — `modules/proxy/proxy_read.go:229` — 构造的主机名可导致 CPU 耗尽 — 升级 `golang.org/x/net` 至 ≥ v0.64.0（见 DEP-001）。
+- [x] **PRX-012** [P1][依赖] GO-2026-7051 可达：`ReadKeepAlive.Read → tls.Conn.Read → idna.ToASCII` — `modules/proxy/proxy_read.go:229` — 构造的主机名可导致 CPU 耗尽 — 升级 `golang.org/x/net` 至 ≥ v0.64.0（见 DEP-001）。
 
 ### 3.1 WebSocket / TCP 代理
 
@@ -481,7 +481,7 @@
 
 ### 11.4 依赖
 
-- [ ] **DEP-001** [P0][安全] `golang.org/x/net v0.61.0` 存在可达漏洞 GO-2026-7051 — `go.mod` — 升级至 ≥ v0.64.0（最新 v0.65.0）。
+- [x] **DEP-001** [P0][安全] `golang.org/x/net v0.61.0` 存在可达漏洞 GO-2026-7051 — `go.mod` — 升级至 ≥ v0.64.0（最新 v0.65.0）。
 - [ ] **DEP-002** [P1][依赖] `github.com/guardianwaf/guardianwaf v0.6.0 → v1.0.0`（主版本稳定） — `go.mod` — 评估 API 变化后升级（与 SAFE-004 关闭语义一起验证）。
 - [ ] **DEP-003** [P2][依赖] `github.com/klauspost/compress v1.17.2 → v1.21.0` — 落后多个小版本，含性能与安全修复。
 - [ ] **DEP-004** [P2][依赖] `github.com/mholt/acmez/v3 v3.1.7 → v3.2.0`。
