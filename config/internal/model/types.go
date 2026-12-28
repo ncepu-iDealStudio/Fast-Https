@@ -3,6 +3,7 @@
 package model
 
 import (
+	"crypto/tls"
 	"net"
 	"net/netip"
 	"strings"
@@ -388,8 +389,77 @@ func (p Proxy) TunnelIdleTimeoutDuration() time.Duration {
 
 // TLSConfig 是全局 TLS 段。DefaultCertificate 只在 SNI 未命中任何站点
 // 证书时兜底；未配置时沿用历史行为（回落证书列表第一张）。
+// SSLProtocols 与 SSLCiphers 用于合规场景限制 TLS 最低/最高版本与允许的密码套件（CFG-015）。
 type TLSConfig struct {
 	DefaultCertificate Certificate `json:"default_certificate"`
+	SSLProtocols       []string    `json:"ssl_protocols,omitempty"`
+	SSLCiphers         []string    `json:"ssl_ciphers,omitempty"`
+}
+
+// ParseTLSProtocol 把配置里的 TLS 协议名解析为 crypto/tls 版本常量。
+// 仅允许安全版本 TLSv1.2 与 TLSv1.3，拒绝已弃用的 TLSv1.0/TLSv1.1/SSLv3。
+func ParseTLSProtocol(name string) (uint16, bool) {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "TLSV1.2", "TLS1.2":
+		return tls.VersionTLS12, true
+	case "TLSV1.3", "TLS1.3":
+		return tls.VersionTLS13, true
+	default:
+		return 0, false
+	}
+}
+
+// ParseTLSCipherSuite 按 IANA 名称查找 Go 标准库认可的安全密码套件 ID。
+func ParseTLSCipherSuite(name string) (uint16, bool) {
+	target := strings.ToUpper(strings.TrimSpace(name))
+	for _, suite := range tls.CipherSuites() {
+		if strings.EqualFold(suite.Name, target) {
+			return suite.ID, true
+		}
+	}
+	return 0, false
+}
+
+// ApplyToTLSConfig 把配置的协议版本范围与密码套件应用到 *tls.Config。
+// 未配置 ssl_protocols 时默认最低 TLS 1.2。
+func (t TLSConfig) ApplyToTLSConfig(dst *tls.Config) {
+	if dst == nil {
+		return
+	}
+	minVer := uint16(tls.VersionTLS12)
+	maxVer := uint16(0)
+	if len(t.SSLProtocols) > 0 {
+		minVer = 0
+		for _, raw := range t.SSLProtocols {
+			v, ok := ParseTLSProtocol(raw)
+			if !ok {
+				continue
+			}
+			if minVer == 0 || v < minVer {
+				minVer = v
+			}
+			if v > maxVer {
+				maxVer = v
+			}
+		}
+		if minVer == 0 {
+			minVer = tls.VersionTLS12
+		}
+	}
+	dst.MinVersion = minVer
+	dst.MaxVersion = maxVer
+
+	if len(t.SSLCiphers) > 0 {
+		suites := make([]uint16, 0, len(t.SSLCiphers))
+		for _, raw := range t.SSLCiphers {
+			if id, ok := ParseTLSCipherSuite(raw); ok {
+				suites = append(suites, id)
+			}
+		}
+		if len(suites) > 0 {
+			dst.CipherSuites = suites
+		}
+	}
 }
 
 // Certificate 是一对证书文件路径。

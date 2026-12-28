@@ -232,7 +232,7 @@
 - [ ] **CFG-012** [P2][可维护性] `validateServerWith` 127 行、`validateConfigAt` 92 行 — `config/internal/validate/validate.go:394,94` — 拆分为按字段的小校验器。
 - [ ] **CFG-013** [P2][缺陷] 主配置与 include 的重复 `server_name`/监听冲突需在合并视图上统一检测 — `config/internal/validate/validate.go:125-143,255-281` — 交叉冲突可能漏检 — 在合并后统一检查并补用例。
 - [ ] **CFG-014** [P2][安全] TLS 只校验文件存在，不校验证书/私钥配对与私钥权限 — `config/internal/validate/validate.go:326-345` — `tls.LoadX509KeyPair` 验证配对，私钥权限过宽告警。
-- [ ] **CFG-015** [P1][安全] 无法配置 TLS 最低版本与密码套件 — `config/internal/schema/schema.go:200-213` — 合规场景（等保、PCI）需要禁 TLS1.0/1.1 与弱套件 — 增加 `ssl_protocols`、`ssl_ciphers`、`ssl_prefer_server_ciphers`（三端同步）。
+- [x] **CFG-015** [P1][安全] 无法配置 TLS 最低版本与密码套件 — `config/internal/schema/schema.go:200-213` — 合规场景（等保、PCI）需要禁 TLS1.0/1.1 与弱套件 — 增加 `ssl_protocols`、`ssl_ciphers`、`ssl_prefer_server_ciphers`（三端同步）。
 - [ ] **CFG-016** [P2][功能缺失] 无 HSTS、OCSP Stapling 配置 — `config/internal/schema` — HTTPS 站点基础能力 — 增加 `hsts` 与 OCSP stapling。
 - [ ] **CFG-017** [P2][测试] `config/internal/schema` 覆盖率 0%，`config/internal/source` 0%，`config` 15.4%，`config/internal/paths` 35.7% — 关键解析层无直接单测 — 补表驱动与 fuzz 测试。
 - [ ] **CFG-018** [P2][测试] `config/internal/sitefile/sitefile_test.go:136` 赋值未使用 — staticcheck SA4006 — 测试意图失效 — 修正断言。

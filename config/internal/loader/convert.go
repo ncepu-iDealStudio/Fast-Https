@@ -120,10 +120,14 @@ func ProcessRoot(configPath string) (model.Fast_Https, error) {
 	cfg.Acme = jc.Acme
 	cfg.Security = jc.Security
 	cfg.Cache = convertCacheZones(jc.Cache)
-	cfg.TLS = model.TLSConfig{DefaultCertificate: model.Certificate{
-		Certificate: jc.TLS.DefaultCertificate.Certificate,
-		Key:         jc.TLS.DefaultCertificate.Key,
-	}}
+	cfg.TLS = model.TLSConfig{
+		DefaultCertificate: model.Certificate{
+			Certificate: jc.TLS.DefaultCertificate.Certificate,
+			Key:         jc.TLS.DefaultCertificate.Key,
+		},
+		SSLProtocols: append([]string(nil), jc.TLS.SSLProtocols...),
+		SSLCiphers:   append([]string(nil), jc.TLS.SSLCiphers...),
+	}
 	proxy, err := convertProxy(jc.Proxy)
 	if err != nil {
 		return cfg, err
