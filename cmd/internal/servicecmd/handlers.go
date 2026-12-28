@@ -121,7 +121,7 @@ func handleListen(ev *core.Event) bool {
 
 func rejectLocation(cfg *listener.ListenCfg, ev *core.Event) bool {
 	cl := safe.CountLimitFor(cfg.ID)
-	ip := safe.RemoteIP(ev)
+	ip := safe.ClientIP(ev)
 	if cl != nil && !cl.Insert(ip) {
 		safe.CountHandler(ev.RR)
 		return true

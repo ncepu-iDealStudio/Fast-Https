@@ -201,7 +201,7 @@
 - [ ] **SAFE-003** [P2][安全] 单条黑名单录入展开总量无上限 — `modules/safe/blacklist.go:157` — 多段范围可累积成巨大列表，耗尽内存 — 对整条与全表设置上限，改存 CIDR 不展开。
 - [ ] **SAFE-004** [P2][并发] WAF 引擎原子替换后立即关闭旧引擎 — `modules/appfirewall/waf.go:34` — 在途请求可能使用已关闭的引擎 — 引用计数或延迟关闭。
 - [ ] **SAFE-005** [P2][测试] `modules/safe/counts_test.go:54` 存在 `x || x` 恒等表达式 — staticcheck SA4000 — 断言写错导致测试无效 — 修正断言。
-- [ ] **SAFE-006** [P1][功能缺失] 无“可信代理下的真实 IP”用于限流/黑名单 — `docs/nginx-core-gap.md` 第 3 节 — `trusted_proxies` 只用于 XFF 转发（`config/internal/loader/convert.go:158`），限流与黑名单仍用连接地址；挂 CDN 时全部客户端被视为同一 IP — 实现 `real_ip_header` + `set_real_ip_from`，在安全模块统一取 `ClientIP`。
+- [x] **SAFE-006** [P1][功能缺失] 无“可信代理下的真实 IP”用于限流/黑名单 — `docs/nginx-core-gap.md` 第 3 节 — `trusted_proxies` 只用于 XFF 转发（`config/internal/loader/convert.go:158`），限流与黑名单仍用连接地址；挂 CDN 时全部客户端被视为同一 IP — 实现 `real_ip_header` + `set_real_ip_from`，在安全模块统一取 `ClientIP`。
 - [ ] **SAFE-007** [P2][功能缺失] `Snapshot.LocationRejected` 无写入点，恒为 0 — `docs/product-design-latest.md` 第 8 节 — 对外暴露误导性数据 — 在 location 级拒绝处计数，并补测试。
 - [ ] **SAFE-008** [P2][安全] 站点写入固定 `.tmp` 文件名 — `modules/site/site.go:99,165` — 并发写互相覆盖、可被 symlink 抢占 — `os.CreateTemp` 同目录生成。
 - [ ] **SAFE-009** [P2][并发] 站点更新读-改-写无锁 — `modules/site/site.go:140` — 并发修改丢失更新 — 串行化或乐观版本检查。
@@ -524,7 +524,7 @@
 
 - [ ] **FEAT-001** [P1][功能缺失] 多上游 + 拨号失败切换（R8） — `docs/develop/plans/upstream-failover-plan.md` — 按该计划实施；先做“拨号失败试下一个”，再做被动健康检查与权重。
 - [ ] **FEAT-002** [P1][功能缺失] 可配置的代理超时：`proxy_connect_timeout`/`proxy_read_timeout`/`proxy_send_timeout` — `docs/nginx-core-gap.md` 第 3 节（当前读写固定 20 秒） — 按 location 配置（三端同步）。
-- [ ] **FEAT-003** [P1][功能缺失] 真实客户端 IP（`real_ip`） — 同 SAFE-006。
+- [x] **FEAT-003** [P1][功能缺失] 真实客户端 IP（`real_ip`） — 同 SAFE-006。
 - [ ] **FEAT-004** [P1][功能缺失] TLS 协议/套件/HSTS/OCSP — 同 CFG-015、CFG-016。
 - [ ] **FEAT-005** [P1][功能缺失] 内置日志轮转 + reopen — 同 INF-020、CLI-039。
 - [ ] **FEAT-006** [P2][功能缺失] 运行计数对外接口（连接数、状态码分布、上游耗时），可选 Prometheus `/metrics` — `docs/nginx-core-gap.md` “运行计数”行 — 当前只在进程内 `Snapshot`；至少在 `/runtime` 暴露，并评估 Prometheus 文本格式。

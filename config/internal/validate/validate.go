@@ -362,6 +362,26 @@ func validateProxy(proxy schema.Proxy) error {
 			return fmt.Errorf("proxy.trusted_proxies[%d]: invalid IP or CIDR: %q", i, item)
 		}
 	}
+	for i, raw := range proxy.SetRealIPFrom {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			return fmt.Errorf("proxy.set_real_ip_from[%d]: must not be empty", i)
+		}
+		if _, err := netip.ParsePrefix(item); err == nil {
+			continue
+		}
+		if _, err := netip.ParseAddr(item); err != nil {
+			return fmt.Errorf("proxy.set_real_ip_from[%d]: invalid IP or CIDR: %q", i, item)
+		}
+	}
+	if hdr := strings.TrimSpace(proxy.RealIPHeader); hdr != "" {
+		if strings.ContainsAny(hdr, " \t\r\n:") {
+			return fmt.Errorf("proxy.real_ip_header: invalid header name %q", hdr)
+		}
+		if len(proxy.SetRealIPFrom) == 0 && len(proxy.TrustedProxies) == 0 {
+			return fmt.Errorf("proxy.real_ip_header requires proxy.set_real_ip_from or proxy.trusted_proxies")
+		}
+	}
 	return nil
 }
 

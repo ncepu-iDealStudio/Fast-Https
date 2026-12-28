@@ -150,10 +150,13 @@ func (il *ipLimiters) sweepLocked(now time.Time) {
 }
 
 func Bucket(ev *core.Event) bool {
+	if isPreHTTPTrustedPeer(ev) {
+		return true
+	}
 	stats.totalChecked.Add(1)
 
-	// 检查是否允许进行下一个事件（按客户端 IP 分桶）
-	if g_ips.allow(RemoteIP(ev)) {
+	// 检查是否允许进行下一个事件（按真实客户端 IP 分桶）
+	if g_ips.allow(ClientIP(ev)) {
 		return true
 	}
 	stats.rateLimitRejected.Add(1)

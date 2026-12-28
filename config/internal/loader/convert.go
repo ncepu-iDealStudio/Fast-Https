@@ -159,6 +159,7 @@ func convertCacheZones(zones []schema.CacheZone) []model.CacheZone {
 // trusted_proxies 在这里编译成网段，运行期不再解析字符串。
 func convertProxy(jp schema.Proxy) (model.Proxy, error) {
 	proxy := model.Proxy{
+		RealIPHeader:        strings.TrimSpace(jp.RealIPHeader),
 		ForwardedForMaxHops: jp.ForwardedFor.MaxHops,
 		PreserveHost:        jp.PreserveHost == nil || *jp.PreserveHost,
 		UpstreamTimeout:     jp.UpstreamTimeout,
@@ -172,6 +173,15 @@ func convertProxy(jp schema.Proxy) (model.Proxy, error) {
 		}
 		proxy.TrustedProxies = append(proxy.TrustedProxies, item)
 		proxy.TrustedPrefixes = append(proxy.TrustedPrefixes, prefix)
+	}
+	for i, raw := range jp.SetRealIPFrom {
+		item := strings.TrimSpace(raw)
+		prefix, err := parseTrustedProxy(item)
+		if err != nil {
+			return proxy, fmt.Errorf("proxy.set_real_ip_from[%d]: %w", i, err)
+		}
+		proxy.SetRealIPFrom = append(proxy.SetRealIPFrom, item)
+		proxy.RealIPPrefixes = append(proxy.RealIPPrefixes, prefix)
 	}
 	return proxy, nil
 }

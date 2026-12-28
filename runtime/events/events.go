@@ -54,10 +54,11 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 				return
 			}
 
-			// S-12b：keep-alive 复用连接上的第 2 个及后续请求必须复检黑名单与全局限流，
-			// 防止连接建立后被封禁的客户端或高频复用连接绕过连接级拦截。
-			// 首个请求（reqSeq == 0）已在建连时检查过，避免单请求双重扣减令牌。
-			if reqSeq > 0 && !fif.Fif.ConnFilter(ev) {
+			// S-12b：keep-alive 复用连接上的第 2 个及后续请求必须复检黑名单与全局限流；
+			// SAFE-006：若连接来自受信代理（建连阶段延迟了检查），首条请求在解析完 HTTP 头后也必须按真实 IP 检查。
+			trustedPeer := ev.Conn != nil && ev.Conn.RemoteAddr() != nil &&
+				config.Current().Proxy.IsRealIPTrusted(ev.Conn.RemoteAddr().String())
+			if (reqSeq > 0 || trustedPeer) && !fif.Fif.ConnFilter(ev) {
 				metrics.NoteRejected()
 				return
 			}

@@ -254,6 +254,8 @@ func (r *CacheRef) UnmarshalJSON(b []byte) error {
 // Proxy 是全局代理策略段：可信代理、X-Forwarded-For 链长上限与 Host 透传。
 type Proxy struct {
 	TrustedProxies    []string     `json:"trusted_proxies"`
+	RealIPHeader      string       `json:"real_ip_header,omitempty"`
+	SetRealIPFrom     []string     `json:"set_real_ip_from,omitempty"`
 	ForwardedFor      ForwardedFor `json:"forwarded_for"`
 	PreserveHost      *bool        `json:"preserve_host"`
 	UpstreamTimeout   int          `json:"upstream_timeout"`
