@@ -285,11 +285,11 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 	}
 }
 
-// ReadCache 读取一条缓存，命中时顺延过期时间（读即续期）。
+// ReadCache 按写入时确定的绝对过期时间读取一条缓存，读不续期。
 // 热层命中直接返回内存副本，未命中才读盘；索引与磁盘不一致或
 // 遇到旧格式条目时按未命中处理，并清理索引与热层。
 func (CC *CacheContainer) ReadCache(key string) (*CacheEntry, bool) {
-	node, ok := CC.Index.Touch(key)
+	node, ok := CC.Index.Get(key)
 	if !ok {
 		CC.hotRemove(key)
 		return nil, false
