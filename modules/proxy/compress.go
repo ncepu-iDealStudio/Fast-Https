@@ -65,6 +65,10 @@ func compressResponse(cfg *listener.ListenCfg, ev *core.Event) {
 	}
 	ev.RR.Res.Body = out
 	ev.RR.Res.SetHeader("Content-Encoding", encoding)
+	// RFC 9110 §8.8.3.3：改变表示编码后强 ETag 不再代表相同字节序列，必须转为弱 ETag。
+	if etag := strings.TrimSpace(ev.RR.Res.Headers["Etag"]); etag != "" && !strings.HasPrefix(etag, "W/") {
+		ev.RR.Res.SetHeader("Etag", "W/"+etag)
+	}
 	// 上游如果是 chunked，正文已被解码，压缩后必须用长度分帧。
 	ev.RR.Res.DelHeader("Transfer-Encoding")
 	ev.RR.Res.SetHeader("Content-Length", strconv.Itoa(len(out)))

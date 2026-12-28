@@ -174,7 +174,8 @@ func (c Chat) buildRequest(ctx context.Context, proto, base string, req Request)
 		}
 
 	case ProtocolGemini:
-		endpoint = base + "/models/" + url.PathEscape(c.Model) + ":generateContent"
+		modelName := strings.TrimPrefix(strings.TrimSpace(c.Model), "models/")
+		endpoint = base + "/models/" + url.PathEscape(modelName) + ":generateContent"
 		genCfg := map[string]any{"maxOutputTokens": 512}
 		if req.Purpose == "analysis" {
 			genCfg["temperature"] = 0
@@ -224,7 +225,9 @@ func extractContent(proto string, body []byte) (string, error) {
 		var parsed struct {
 			OutputText string `json:"output_text"`
 			Output     []struct {
+				Type    string `json:"type"`
 				Content []struct {
+					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"content"`
 			} `json:"output"`
@@ -237,7 +240,13 @@ func extractContent(proto string, body []byte) (string, error) {
 		}
 		var sb strings.Builder
 		for _, item := range parsed.Output {
+			if item.Type != "" && item.Type != "message" {
+				continue
+			}
 			for _, part := range item.Content {
+				if part.Type != "" && part.Type != "output_text" && part.Type != "text" {
+					continue
+				}
 				sb.WriteString(part.Text)
 			}
 		}
@@ -297,13 +306,21 @@ func stripJSONFence(s string) string {
 	if !strings.HasPrefix(trimmed, "```") {
 		return trimmed
 	}
-	if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
-		trimmed = trimmed[nl+1:]
+	rest := trimmed[3:]
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[nl+1:]
+	} else {
+		rest = strings.TrimLeft(rest, " \t")
+		if !strings.HasPrefix(rest, "{") && !strings.HasPrefix(rest, "[") {
+			if idx := strings.IndexAny(rest, " \t{["); idx >= 0 {
+				rest = rest[idx:]
+			}
+		}
 	}
-	if end := strings.LastIndex(trimmed, "```"); end >= 0 {
-		trimmed = trimmed[:end]
+	if end := strings.LastIndex(rest, "```"); end >= 0 {
+		rest = rest[:end]
 	}
-	return strings.TrimSpace(trimmed)
+	return strings.TrimSpace(rest)
 }
 
 // FromConfig 按多协议端点配置组装本地优先、外部备用的路由器。都没配置时返回 nil。

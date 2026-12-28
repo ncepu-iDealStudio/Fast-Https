@@ -33,12 +33,14 @@ type CacheHead CacheNode
 
 // CacheEntry 是一条缓存的完整内容，可直接还原成响应。
 type CacheEntry struct {
-	Head      CacheHead
-	FirstLine string            // 例如 HTTP/1.1 200 OK
-	Status    int               // 状态码，用于访问日志
-	Headers   map[string]string // 已剔除逐跳头
-	Data      []byte
-	Size      int
+	Head       CacheHead
+	FirstLine  string            // 例如 HTTP/1.1 200 OK
+	Status     int               // 状态码，用于访问日志
+	Headers    map[string]string // 已剔除逐跳头
+	Data       []byte
+	Size       int
+	VaryFields []string          // 规范化、排序去重后的 Vary 请求头名列表
+	VaryValues map[string]string // 写入时对应 Vary 请求头的值快照
 }
 
 // 热条目内存副本的容量上限：条数与字节双限制，超限按 LRU 淘汰。
@@ -285,11 +287,11 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 	}
 }
 
-// ReadCache 读取一条缓存，命中时顺延过期时间（读即续期）。
+// ReadCache 按写入时确定的绝对过期时间读取一条缓存，读不续期。
 // 热层命中直接返回内存副本，未命中才读盘；索引与磁盘不一致或
 // 遇到旧格式条目时按未命中处理，并清理索引与热层。
 func (CC *CacheContainer) ReadCache(key string) (*CacheEntry, bool) {
-	node, ok := CC.Index.Touch(key)
+	node, ok := CC.Index.Get(key)
 	if !ok {
 		CC.hotRemove(key)
 		return nil, false
@@ -362,14 +364,13 @@ func (CC *CacheContainer) hotPut(key string, entry *CacheEntry) {
 		he.entry = entry
 		CC.hotBytes += hotSize(he)
 		CC.hotOrder.MoveToFront(he.element)
-		return
+	} else {
+		he := &hotEntry{key: key, entry: entry}
+		he.element = CC.hotOrder.PushFront(he)
+		CC.hot[key] = he
+		CC.hotEntries++
+		CC.hotBytes += hotSize(he)
 	}
-
-	he := &hotEntry{key: key, entry: entry}
-	he.element = CC.hotOrder.PushFront(he)
-	CC.hot[key] = he
-	CC.hotEntries++
-	CC.hotBytes += hotSize(he)
 
 	for (CC.hotEntries > CC.hotCap || CC.hotBytes > CC.hotCapByte) && CC.hotOrder.Len() > 0 {
 		oldest := CC.hotOrder.Back()

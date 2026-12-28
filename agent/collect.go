@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -101,20 +102,68 @@ func buildContextChecked(ctx context.Context, opt CollectOptions) (contextDoc, e
 	} else {
 		doc.Runtime = snap
 	}
-	for _, args := range allowedCLI {
-		if err := ctx.Err(); err != nil {
-			return doc, err
-		}
-		key := strings.Join(args, " ")
-		body, err := runAllowed(ctx, opt.Run, opt.Binary, args)
-		if err != nil {
-			if ctx.Err() != nil {
-				return doc, ctx.Err()
+	// 生产路径（opt.Run == nil）使用有界并发执行只读子进程命令，显著缩短采集耗时；
+	// 注入自定义回调时按顺序执行，避免调用方/测试提供的非并发安全回调产生竞态。
+	if opt.Run != nil {
+		for _, args := range allowedCLI {
+			if err := ctx.Err(); err != nil {
+				return doc, err
 			}
-			doc.Warnings = append(doc.Warnings, key+": "+err.Error())
+			key := strings.Join(args, " ")
+			body, err := runAllowed(ctx, opt.Run, opt.Binary, args)
+			if err != nil {
+				if ctx.Err() != nil {
+					return doc, ctx.Err()
+				}
+				doc.Warnings = append(doc.Warnings, key+": "+err.Error())
+				continue
+			}
+			doc.Commands[key] = body
+		}
+		return doc, ctx.Err()
+	}
+
+	const maxCLIWorkers = 4
+	type cliRes struct {
+		key  string
+		body json.RawMessage
+		err  error
+	}
+	results := make([]cliRes, len(allowedCLI))
+	sem := make(chan struct{}, maxCLIWorkers)
+	var wg sync.WaitGroup
+	for i, args := range allowedCLI {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(idx int, a []string) {
+			defer wg.Done()
+			key := strings.Join(a, " ")
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = cliRes{key: key, err: ctx.Err()}
+				return
+			}
+			body, err := runAllowed(ctx, opt.Run, opt.Binary, a)
+			results[idx] = cliRes{key: key, body: body, err: err}
+		}(i, args)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return doc, err
+	}
+	for _, r := range results {
+		if r.key == "" {
 			continue
 		}
-		doc.Commands[key] = body
+		if r.err != nil {
+			doc.Warnings = append(doc.Warnings, r.key+": "+r.err.Error())
+			continue
+		}
+		doc.Commands[r.key] = r.body
 	}
 	return doc, ctx.Err()
 }

@@ -3,7 +3,6 @@ package listener
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"fast-https/config"
 	"fast-https/infra/logging"
@@ -195,11 +194,16 @@ func (l *Listener) Cfgs() []ListenCfg {
 // default_server：Host 不匹配任何 server_name 时用它，否则用 IP 或
 // 别名访问会整站 404。Cfg 按配置顺序追加，首项即第一个 server 块。
 func (l *Listener) DefaultHosts() []ListenCfg {
-	cfgs := l.Cfgs()
-	if len(cfgs) == 0 {
+	if s := l.cur.Load(); s != nil {
+		if len(s.Cfg) == 0 {
+			return nil
+		}
+		return s.HostMap[s.Cfg[0].ServerName]
+	}
+	if len(l.Cfg) == 0 {
 		return nil
 	}
-	return l.Hosts()[cfgs[0].ServerName]
+	return l.HostMap[l.Cfg[0].ServerName]
 }
 
 // BeginRequest 标记该端口上一条请求开始处理。
@@ -252,10 +256,9 @@ func FindOldPorts() []string {
 	// 这里与证书热替换等读取方并发，不能读半截切片。
 	for _, item := range SnapshotListeners() {
 		if !slices.Contains(Ports, item.Port) {
-			// always true
 			Ports = append(Ports, item.Port)
 		} else {
-			logging.ConsoleLog.Fatal().Msg("find current ports error")
+			logging.ConsoleLog.Error().Str("port", item.Port).Msg("duplicate active listener port detected; deduplicating")
 		}
 	}
 	return Ports
@@ -449,11 +452,8 @@ func ListenWithCfg() []*Listener {
 	processHostMap(&CurrLisinfos)
 
 	for _, each := range CurrLisinfos {
-		ctx, cancel := context.WithCancel(context.Background())
-		each.Ctx = ctx
-		each.Cancel = cancel
 		each.openListener()
-		each.publish()
+		each.replaceCtx()
 	}
 
 	setListeners(CurrLisinfos)
@@ -580,7 +580,6 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 	tlsConfig := &tls.Config{
 		GetCertificate: certs.get,
 		Time:           time.Now,
-		Rand:           rand.Reader,
 	}
 	if h2 {
 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}

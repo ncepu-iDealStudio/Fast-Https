@@ -126,12 +126,12 @@ func EvaluateAutoAdjustment(in AutoAdjustEvalInput) AutoAdjustDecision {
 	if in.AdminModifiedValue {
 		return block("admin_modified_value", true)
 	}
-	if in.UpstreamFaultOnly {
-		return block("upstream_fault_isolated", false)
-	}
 
 	switch in.Action {
 	case "apply_rate_limit":
+		if in.UpstreamFaultOnly {
+			return block("upstream_fault_isolated", false)
+		}
 		if !in.Config.AutoRateLimit {
 			return block("auto_rate_limit_unauthorized", false)
 		}
@@ -199,17 +199,17 @@ func (s *Store) runAdjustmentDrill(ctx context.Context, cfg Config, now time.Tim
 		return err
 	}
 	cfg.AutoAdjustmentDryRun = nil // EvaluateAutoAdjustment 默认仅演练
-	var id, status, started, proposed, current, owner, until string
+	var id, status, started, proposed, applied, current, owner, until string
 	var pid, duration int
 	var generation uint64
 	err = s.db.QueryRowContext(ctx, `SELECT adjustment_id,status,server_pid,server_started_at,config_generation,
- proposed_value_json,current_value_json,owner_token,observe_until,duration_seconds
+ proposed_value_json,COALESCE(applied_value_json,''),current_value_json,owner_token,observe_until,duration_seconds
  FROM agent_adjustment WHERE kind='global_rate_limit' AND target_scope='global_per_ip'
  AND mode='controllable' AND scope_mismatch=0 AND detected_site=''
  AND (status IN ('active','expired_pending_revoke') OR
  (status='suggested' AND julianday(expires_at)>julianday(?)))
- ORDER BY status='suggested',updated_at DESC LIMIT 1`, now.Format(time.RFC3339)).Scan(
-		&id, &status, &pid, &started, &generation, &proposed, &current, &owner, &until, &duration)
+ ORDER BY status='suggested',updated_at DESC LIMIT 1`, now.UTC().Format(time.RFC3339)).Scan(
+		&id, &status, &pid, &started, &generation, &proposed, &applied, &current, &owner, &until, &duration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -220,9 +220,16 @@ func (s *Store) runAdjustmentDrill(ctx context.Context, cfg Config, now time.Tim
 	if apply && !cfg.AutoRateLimit || !apply && !cfg.AutoRevokeRateLimit {
 		return nil
 	}
-	var before, after AdjustmentValue
+	var before, after, activeVal AdjustmentValue
 	if json.Unmarshal([]byte(current), &before) != nil || json.Unmarshal([]byte(proposed), &after) != nil {
 		return errors.New("invalid adjustment values")
+	}
+	activeVal = after
+	if strings.TrimSpace(applied) != "" {
+		var parsedApplied AdjustmentValue
+		if json.Unmarshal([]byte(applied), &parsedApplied) == nil && parsedApplied.Rate > 0 {
+			activeVal = parsedApplied
+		}
 	}
 	in := AutoAdjustEvalInput{Config: cfg, Now: now, DurationSeconds: duration, ProposedRate: after.Rate, ProposedBurst: after.Burst}
 	sample, _, err := loadObservation(cfg.MonitorDir)
@@ -244,11 +251,16 @@ func (s *Store) runAdjustmentDrill(ctx context.Context, cfg Config, now time.Tim
 	}
 	if apply {
 		in.Action = "apply_rate_limit"
+		cooldownWindow := time.Duration(cfg.AutoCooldownSecs) * time.Second
+		if cooldownWindow < time.Hour {
+			cooldownWindow = time.Hour
+		}
 		var last string
-		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(at),''),COUNT(*) FROM agent_audit
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(at),''),
+ COALESCE(SUM(CASE WHEN at>? THEN 1 ELSE 0 END),0) FROM agent_audit
  WHERE kind='auto_adjustment_decision' AND at>? AND json_extract(payload_json,'$.action')='apply_rate_limit'
  AND json_extract(payload_json,'$.decision')='dry_run_recorded' AND json_extract(payload_json,'$.adjustment_id')<>?`,
-			now.Add(-time.Hour).Format(time.RFC3339), id).Scan(&last, &in.RecentExecsInOneHour)
+			now.UTC().Add(-time.Hour).Format(time.RFC3339), now.UTC().Add(-cooldownWindow).Format(time.RFC3339), id).Scan(&last, &in.RecentExecsInOneHour)
 		if err != nil {
 			return err
 		}
@@ -271,9 +283,9 @@ func (s *Store) runAdjustmentDrill(ctx context.Context, cfg Config, now time.Tim
 		in.RuntimeReachable = true
 		in.EvidenceConflict = !fresh || live.PID != pid || live.StartedAt != started || live.ConfigGeneration != generation
 		if apply {
-			in.AdminModifiedValue = live.OverlayActive || live.Rate != before.Rate || live.Burst != before.Burst
+			in.AdminModifiedValue = live.OverlayActive != before.OverlayActive || live.Rate != before.Rate || live.Burst != before.Burst
 		} else {
-			in.AdminModifiedValue = !live.OverlayActive || owner == "" || live.Owner != owner || live.Rate != after.Rate || live.Burst != after.Burst
+			in.AdminModifiedValue = !live.OverlayActive || owner == "" || live.Owner != owner || live.Rate != activeVal.Rate || live.Burst != activeVal.Burst
 		}
 	}
 	return s.RecordAutoDecisionAudit(EvaluateAutoAdjustment(in), id, now)

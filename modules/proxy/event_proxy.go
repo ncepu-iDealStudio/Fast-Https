@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fast-https/config"
 	"fast-https/core"
@@ -80,9 +81,25 @@ func (m *ProxyError) Error() string {
 	return m.msg
 }
 
+const defaultDialTimeout = 5 * time.Second
+
+func upstreamDialTimeout() time.Duration {
+	if d := config.Current().Proxy.UpstreamTimeoutDuration(); d > 0 {
+		return d
+	}
+	return defaultDialTimeout
+}
+
 // dialUpstream 建立到上游的新连接并完成读写闭包装配。
 // addr 必须已带端口（normalizeUpstreamAddr 负责补默认端口）。
 func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, error) {
+	return dialUpstreamContext(context.Background(), addr, proxyType, sslCfg)
+}
+
+func dialUpstreamContext(ctx context.Context, addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	p := &Proxy{
 		ProxyAddr: addr,
 		ProxyType: proxyType,
@@ -90,8 +107,9 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 		poolKey:   upstreamPoolKey(addr, proxyType, sslCfg),
 	}
 
-	timeout := config.Current().Proxy.UpstreamTimeoutDuration()
-	conn, err := net.DialTimeout("tcp", p.ProxyAddr, timeout)
+	timeout := upstreamDialTimeout()
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", p.ProxyAddr)
 	p.Read = p.read
 	p.Write = p.write
 	p.Close = p.close
@@ -132,26 +150,54 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 	return p, nil
 }
 
-// normalizeUpstreamAddr 给不带端口的上游地址补默认端口，同时作为
-// 连接池的分组键。
+func (p *Proxy) bindIO() {
+	if p.ProxyType == config.PROXY_HTTPS && p.ProxyTlsConn != nil {
+		p.Read = p.readSSL
+		p.Write = p.writeSSL
+		p.Close = p.closeSSL
+		return
+	}
+	p.Read = p.read
+	p.Write = p.write
+	p.Close = p.close
+}
+
+// normalizeUpstreamAddr 给不带端口的上游地址补默认端口（兼容 IPv6 字面量如 "[::1]"），
+// 同时作为连接池的分组键。
 func normalizeUpstreamAddr(addr string, proxyType int) string {
-	if strings.Contains(addr, ":") {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
 		return addr
 	}
-	if proxyType == int(config.PROXY_HTTPS) {
-		return addr + ":443"
+	host, port, err := net.SplitHostPort(trimmed)
+	if err == nil && port != "" {
+		return trimmed
 	}
-	if proxyType == int(config.PROXY_HTTP) {
-		return addr + ":80"
+	if err != nil {
+		host = strings.TrimPrefix(strings.TrimSuffix(trimmed, "]"), "[")
 	}
-	logging.PrintErr("--proxy cant not set addr")
-	return addr
+	switch proxyType {
+	case int(config.PROXY_HTTPS):
+		return net.JoinHostPort(host, "443")
+	case int(config.PROXY_HTTP):
+		return net.JoinHostPort(host, "80")
+	default:
+		logging.PrintErr("--proxy cant not set addr")
+		return addr
+	}
+}
+
+func eventContext(ev *core.Event) context.Context {
+	if ev != nil && ev.LisInfo != nil && ev.LisInfo.Ctx != nil {
+		return ev.LisInfo.Ctx
+	}
+	return context.Background()
 }
 
 // connect to the server
 // init read write close handler
 func (p *Proxy) ProxyInit(ev *core.Event) error {
-	fresh, err := dialUpstream(normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType, p.ProxySSL)
+	fresh, err := dialUpstreamContext(eventContext(ev), normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType, p.ProxySSL)
 	if err != nil {
 		return err
 	}
@@ -159,7 +205,8 @@ func (p *Proxy) ProxyInit(ev *core.Event) error {
 	p.ProxyConn = fresh.ProxyConn
 	p.ProxyTlsConn = fresh.ProxyTlsConn
 	p.poolKey = fresh.poolKey
-	p.Read, p.Write, p.Close = fresh.Read, fresh.Write, fresh.Close
+	p.closed = false
+	p.bindIO()
 	p.ProxyNeedClose = false
 	p.ev = ev
 	return nil
@@ -194,7 +241,7 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 	addr := normalizeUpstreamAddr(cfg.ProxyAddr, int(cfg.Type))
 	poolKey := upstreamPoolKey(addr, int(cfg.Type), cfg.ProxySSL)
 	p, err := upstreamPool().get(poolKey, func() (*Proxy, error) {
-		fresh, derr := dialUpstream(addr, int(cfg.Type), cfg.ProxySSL)
+		fresh, derr := dialUpstreamContext(eventContext(ev), addr, int(cfg.Type), cfg.ProxySSL)
 		if derr != nil {
 			return nil, derr
 		}
@@ -447,6 +494,7 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 		fresh.ev = p.ev
 		fresh.ProxyNeedCache = p.ProxyNeedCache
 		*p = *fresh
+		p.bindIO()
 		return p.sendToUpstreamServer(req_data)
 	}
 
@@ -619,6 +667,11 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 			logProxyAccess(ev, status, len(ev.RR.Res.Body))
 			writeProxyResponse(ev)
 			return
+		}
+		if key, ok := pc.canCoalesce(ev); ok {
+			if fetchCoalesced(cfg, pc, ev, key) {
+				return
+			}
 		}
 	}
 	peers := rotatePeers(activePeers(cfg))

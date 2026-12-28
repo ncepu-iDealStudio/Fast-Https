@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref, computed, onUnmounted } from 'vue';
+import { ref, computed, onScopeDispose } from 'vue';
 import type { Lang } from '../types/i18n';
 import { readStoredLang, storeLang } from '../i18n/config';
 import { switchLang } from '../i18n';
@@ -67,7 +67,7 @@ export const useAppStore = defineStore('app', () => {
     if (mode.value === 'system') applyMode();
   }
   mql?.addEventListener('change', onSystemChange);
-  onUnmounted(() => mql?.removeEventListener('change', onSystemChange));
+  onScopeDispose(() => mql?.removeEventListener('change', onSystemChange));
 
   /** data-mode 鏄?CSS 鐨勫敮涓€寮€鍏筹紱system 鎶樼畻鎴愬疄闄呯殑浜垨鏆椼€?*/
   function applyMode(): void {

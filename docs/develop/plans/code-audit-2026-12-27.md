@@ -1,6 +1,6 @@
 # Fast-Https 全项目代码审计报告（Bug 与优化点）
 
-扫描日期：2026-12-27。状态：**已落地全部 Critical（C-1 ~ C-8）、绝大部分 High（含核心并发/协议/缓存/事务/Windows/Agent/Monitor/桌面/打包）与 P0/P1 关键性能优化（2026-12-28）**，剩余少量 Medium/Low 与长尾项按需推进。
+扫描日期：2026-12-27。状态：**已落地全部 Critical（C-1 ~ C-8）、绝大部分 High（含核心并发/协议/缓存/事务/Windows/Agent/Monitor/桌面/打包与 H-32 同步卸载）与 P0/P1 关键性能优化，并完成第三批 Medium/Low 缺陷集中收敛（2026-12-28）**，剩余少量长尾架构项按需推进。
 
 ## 1. 审计范围与自动化基线
 
@@ -112,7 +112,7 @@
 ### 配置事务、JSONC 与 Windows/Linux 平台缺陷
 20. **[已修复] JSONC Patcher 处理尾随逗号文件时破坏语法，未闭合 `/*` 留末字节**（[`infra/jsonc/jsonc.go:53-68`](../../../infra/jsonc/jsonc.go#L53-L68)、[`infra/jsonc/path.go:196-324`](../../../infra/jsonc/path.go#L196-L324)）：`StripComments` 把尾随逗号抹成空格，导致 `deleteMember`/`deleteElem` 删除带尾随逗号的唯一成员时残留 `{,\n}`/`[,\n]` 非法语法，`insertElem` 也产生双逗号；未闭合 `/*` 漏抹最后一个字节导致 `{"a":1 /* }` 被当成合法 JSON。
 21. **[已修复] 配置事务回滚复用已取消的 `ctx`、切换后遗漏补偿、文件权限被降级为 `0644`**（[`management/txn/txn.go:173-270`](../../../management/txn/txn.go#L173-L270)、[`management/txn/txn.go:330-370`](../../../management/txn/txn.go#L330-L370)、[`management/txn/files.go:38-146`](../../../management/txn/files.go#L38-L146)）：重载超时后 `compensate` 传入已取消 `ctx` 致回滚必败；`switchFiles` 后发生错误/取消未调用 `compensate` 且 `defer` 删掉了备份；`listJSONRel` 备份了非托管文件（如 `cert/acme/*.json`）且 `switchFiles` 硬编码 `0644` 破坏 `0600` 私密权限；固定 `.write-probe` 并发误报无权限；`Lock()` 失败令操作记录永久停在 `running`。
-22. **状态目录文件锁存在 TOCTOU 竞态与同进程并发绕过**（[`management/state/dir.go:131-183`](../../../management/state/dir.go#L131-L183)）：双进程同时接管死锁时会互相 `os.Remove` 删掉对方刚建好的活锁；同进程多协程命中 `held.PID == rec.PID` 直接返回空释放函数，完全失去互斥。
+22. **[部分修复：已加 `os.SameFile` 身份复检与写锁失败清理；同进程重入保留给事务内嵌套调用] 状态目录文件锁存在 TOCTOU 竞态与同进程并发绕过**（[`management/state/dir.go:131-183`](../../../management/state/dir.go#L131-L183)）：双进程同时接管死锁时会互相 `os.Remove` 删掉对方刚建好的活锁；同进程多协程命中 `held.PID == rec.PID` 直接返回空释放函数，完全失去互斥。
 23. **[已修复] Windows 非管理员启动因 `Global\` 事件命名空间失败，且 `ERROR_ACCESS_DENIED` 被误判为进程已死**（[`cmd/internal/servicecmd/watchdog_windows.go:25-101`](../../../cmd/internal/servicecmd/watchdog_windows.go#L25-L101)、[`cmd/internal/procctl/process_windows.go:15-28`](../../../cmd/internal/procctl/process_windows.go#L15-L28)、[`management/state/alive_windows.go:12-26`](../../../management/state/alive_windows.go#L12-L26)）：普通用户在交互会话创建 `Global\FastHttps.*` 报 `ERROR_ACCESS_DENIED` 直接中止启动；同时普通用户检测高权限服务进程时将 `ERROR_ACCESS_DENIED` 误判为死进程，进而**删除活跃服务的 `fast-https.pid` 或抢占状态锁**。
 
 ### Monitor 与 Agent 缺陷
@@ -128,7 +128,7 @@
     - `acme.challenge` 提供了服务端校验直接拒绝的 `dns-01` 且漏掉 `auto`；`proxy.preserve_host`、`acme.fallback_self_signed`、`security.headers.nosniff` 服务端默认 `true`，GUI 却展示为 `false`。
 30. **[已修复] Monitor 时间轴丢弃全部 Agent 审计事件，上游详情面板渲染 `upstreams: NaN`**（[`desktop/frontend/src/views/monitor/composables/useMonitorData.ts:40-54`](../../../desktop/frontend/src/views/monitor/composables/useMonitorData.ts#L40-L54)、[`desktop/frontend/src/views/monitor/composables/useMonitorData.ts:136-165`](../../../desktop/frontend/src/views/monitor/composables/useMonitorData.ts#L136-L165)、[`desktop/frontend/src/views/monitor/components/DetailPanel.vue:42-45`](../../../desktop/frontend/src/views/monitor/components/DetailPanel.vue#L42-L45)）：前端按 `created_at` 解析而 CLI 输出字段是 `at`；`DetailPanel` 对 `upstreams` 数组执行 `Number(v)` 渲染出 `NaN`。
 31. **[已修复] Windows 证书弹窗「打开目录」错开 `.crt` 文件、私钥路径恒显示 `—`，`ImportLocalCA` 吞掉 `certutil` 失败**（[`desktop/frontend/src/components/common/TrustDialog.vue:15-76`](../../../desktop/frontend/src/components/common/TrustDialog.vue#L15-L76)、[`desktop/internal/view/cert_trust.go:100-115`](../../../desktop/internal/view/cert_trust.go#L100-L115)）：应传 `guide.dirPath` 并用模板插值替代死 `#trustKeyPath`；`Start-Process` 需加 `-PassThru` 返回 `$p.ExitCode` 并隐藏控制台窗口。
-32. **Windows 安装/卸载竞态与 `-AutoInstall` 不可用**（[`build/installer/windows/fast-https.nsi:114-126`](../../../build/installer/windows/fast-https.nsi#L114-L126)、[`build/installer/windows/wizard.ps1:762-795`](../../../build/installer/windows/wizard.ps1#L762-L795)）：`.onInit` 异步启动后立刻 `Quit` 删除 `$PLUGINSDIR` 造成竞态；卸载未传 `_?=<dir>` 导致父进程秒退 0 误报成功；`-AutoInstall` 在 `function Run-Engine` 定义前调用直接报找不到命令。
+32. **[已修复] Windows 安装/卸载竞态与 `-AutoInstall` 不可用**（[`build/installer/windows/fast-https.nsi:114-126`](../../../build/installer/windows/fast-https.nsi#L114-L126)、[`build/installer/windows/wizard.ps1:762-795`](../../../build/installer/windows/wizard.ps1#L762-L795)）：`.onInit` 异步启动后立刻 `Quit` 删除 `$PLUGINSDIR` 造成竞态；卸载未传 `_?=<dir>` 导致父进程秒退 0 误报成功；`-AutoInstall` 在 `function Run-Engine` 定义前调用直接报找不到命令。
 33. **[已修复] Linux 打包脚本多处缺陷与 CRLF 违反 `AGENT.md` Rule 1**（[`build/packaging/linux/preremove.sh:31`](../../../build/packaging/linux/preremove.sh#L31)、[`build/packaging/repo/publish-repo.sh:134-136`](../../../build/packaging/repo/publish-repo.sh#L134-L136)、[`build/packaging/repo/apt/fast-https.list`](../../../build/packaging/repo/apt/fast-https.list)、[`build/packaging/repo/yum/fast-https.repo`](../../../build/packaging/repo/yum/fast-https.repo)）：
     - `preremove.sh:31` 的 `"$BIN "` 缺少通配符 `*`，无法匹配带参数进程。
     - 已实测验证 `fast-https.list`、`fast-https.repo`、`agent.json`、`monitor.json` 均为 **CRLF**，发布到 APT/YUM 源后会导致 `%0D` 404 或解析失败，且未被 `.gitattributes` 与 `tests/packaging/lf_test.go` 覆盖。
@@ -139,57 +139,57 @@
 ## 4. 中危缺陷（Medium）汇总
 
 ### 数据面与功能模块
-- **大小写敏感 `Host` 匹配**（[`runtime/filters/filters.go:75-86`](../../../runtime/filters/filters.go#L75-L86)）：`Host: Example.COM` 在 `host_check=enforce` 下误报 421，在 `off` 下错落默认站点。
-- **Slowloris 无总截止时间、O(N²) 增量头重解析与 H1 未提前校验 `Content-Length`**（[`runtime/events/events.go:250-369`](../../../runtime/events/events.go#L250-L369)）：每字节重置超时且每次从头 `ParseHeader`；无 `Expect: 100-continue` 时读完 `max_body_size` 才返 413。
+- **[已修复] 大小写敏感 `Host` 匹配**（[`runtime/filters/filters.go:75-86`](../../../runtime/filters/filters.go#L75-L86)）：`Host: Example.COM` 在 `host_check=enforce` 下误报 421，在 `off` 下错落默认站点。
+- **[已修复] Slowloris 无总截止时间、O(N²) 增量头重解析与 H1 未提前校验 `Content-Length`**（[`runtime/events/events.go:250-369`](../../../runtime/events/events.go#L250-L369)）：每字节重置超时且每次从头 `ParseHeader`；无 `Expect: 100-continue` 时读完 `max_body_size` 才返 413。
 - **Keep-Alive 复用标记 `ev.Reuse` 未清理**（[`runtime/events/events.go:40-70`](../../../runtime/events/events.go#L40-L70)、[`core/event.go:170-185`](../../../core/event.go#L170-L185)）：各拒绝路径调 `WriteResponseClose` 未复位 `ev.Reuse = false`，引发对已关套接字再次读取并刷警告日志。
 - **HTTP/2 早期拒绝流绕过 `ConnFilter`**（[`runtime/events/events_h2.go:132-178`](../../../runtime/events/events_h2.go#L132-L178)）：黑名单/限流检查位于 431/413/400/408 校验之后，已建连客户端可无限发畸形流绕过限流与封禁。
 - **站点出流量 `out_bytes_total` 统计失真**（[`runtime/events/events.go:118-120`](../../../runtime/events/events.go#L118-L120)）：H1 静态直出流始终记 0，`HEAD` 又多算未发送的 `Res.Body`。
-- **累计直方图快照可能非单调**（[`runtime/metrics/histogram.go:44-74`](../../../runtime/metrics/histogram.go#L44-L74)）：并发更新多桶时可能读出 `le=1ms > le=5ms`。
+- **[已修复] 累计直方图快照可能非单调**（[`runtime/metrics/histogram.go:44-74`](../../../runtime/metrics/histogram.go#L44-L74)）：并发更新多桶时可能读出 `le=1ms > le=5ms`。
 - **`NormalizePath` + `encodeRequestTarget` 破坏反代路径中的 `%23`/`%25`/`%2F`**（[`runtime/request/normalize.go:52-76`](../../../runtime/request/normalize.go#L52-L76)、[`runtime/request/parse.go:258-285`](../../../runtime/request/parse.go#L258-L285)）。
 - **`CertInit` 在 Windows 遇通配符 `*.example.com` 文件名非法导致启动失败、仅查 cert 不查 key、后台缓存过期协程不可停止**（[`init/autocert.go:56-90`](../../../init/autocert.go#L56-L90)、[`init/init.go:23-48`](../../../init/init.go#L23-L48)）。
-- **`listen` 字符串切分与校验不一致（`Split(" ")` vs `Fields`）及 `DefaultHosts()` 两次非原子读快照**（[`runtime/listener/listener.go:197-293`](../../../runtime/listener/listener.go#L197-L293)）。
-- **`Proxy.Read/Write/Close` 拷贝后闭包绑定旧实例导致 `isClosed()` 恒为 `false`**（[`modules/proxy/event_proxy.go:88-165`](../../../modules/proxy/event_proxy.go#L88-L165)、[`modules/proxy/event_proxy.go:405-415`](../../../modules/proxy/event_proxy.go#L405-L415)）。
+- **[部分修复：`DefaultHosts()` 改为单次原子读] `listen` 字符串切分与校验不一致（`Split(" ")` vs `Fields`）及 `DefaultHosts()` 两次非原子读快照**（[`runtime/listener/listener.go:197-293`](../../../runtime/listener/listener.go#L197-L293)）。
+- **[已修复] `Proxy.Read/Write/Close` 拷贝后闭包绑定旧实例导致 `isClosed()` 恒为 `false`**（[`modules/proxy/event_proxy.go:88-165`](../../../modules/proxy/event_proxy.go#L88-L165)、[`modules/proxy/event_proxy.go:405-415`](../../../modules/proxy/event_proxy.go#L405-L415)）。
 - **`ReadKeepAlive` 在 `(n>0, io.EOF)` 丢尾部字节、`parseChunked` 吞掉超时错失故障切换、`(0,nil)` 误判上游健康**（[`modules/proxy/proxy_read.go:170-335`](../../../modules/proxy/proxy_read.go#L170-L335)）。
 - **`proxy_set_header Connection` 破坏客户端 Keep-Alive、`proxy_cache` 屏蔽多节点故障转移、`$proxy_host` 多节点陈旧**（[`modules/proxy/event_proxy.go:593-676`](../../../modules/proxy/event_proxy.go#L593-L676)）。
-- **IPv6 无端口上游（`http://[::1]/`）拨号与 TLS SNI 失败；省略默认端口时监控指标与 drain 键分裂**（[`modules/proxy/event_proxy.go:136-148`](../../../modules/proxy/event_proxy.go#L136-L148)、[`modules/proxy/tls.go:29-37`](../../../modules/proxy/tls.go#L29-L37)、[`modules/proxy/metrics.go:103-116`](../../../modules/proxy/metrics.go#L103-L116)）。
-- **`modules/cache` 缓存竞态：`Touch` 复活过期条目、`hotPut` 更新路径突破 64MB 上限、`ExpireCache` 误删并发新写入条目、覆写失败清空有效配额**（[`modules/cache/cache_index.go:39-48`](../../../modules/cache/cache_index.go#L39-L48)、[`modules/cache/cache.go:126-386`](../../../modules/cache/cache.go#L126-L386)）。
-- **代理压缩未将强 `ETag` 转为弱 `W/"..."`**（[`modules/proxy/compress.go:19-74`](../../../modules/proxy/compress.go#L19-L74)）。
-- **`modules/static` Windows NTFS ADS (`::$DATA`) 与冒号设备名绕过、`symlinkBlocked` 在 `filepath.Rel` 报错时 fail-open、根盘符前缀双斜杠 bug**（[`modules/static/static.go:535-588`](../../../modules/static/static.go#L535-L588)、[`modules/static/symlink.go:19-46`](../../../modules/static/symlink.go#L19-L46)）。
-- **全局限流配 `limit > 0` 且 `burst == 0` 时拦截 100% 流量**（[`modules/safe/limit.go:45-58`](../../../modules/safe/limit.go#L45-L58)）。
-- **ACME 账户目录名在 Windows 上遇带端口 CA URL (`localhost:14000`) 建目录失败**（[`modules/certmanager/issuer.go:186-191`](../../../modules/certmanager/issuer.go#L186-L191)）。
-- **WAF 日志限流表满时整表清空，允许高基数 IP 绕过刷盘保护**（[`modules/appfirewall/stats.go:142-158`](../../../modules/appfirewall/stats.go#L142-L158)）。
+- **[部分修复：已修复 IPv6 无端口拨号与 TLS SNI 去方括号] IPv6 无端口上游（`http://[::1]/`）拨号与 TLS SNI 失败；省略默认端口时监控指标与 drain 键分裂**（[`modules/proxy/event_proxy.go:136-148`](../../../modules/proxy/event_proxy.go#L136-L148)、[`modules/proxy/tls.go:29-37`](../../../modules/proxy/tls.go#L29-L37)、[`modules/proxy/metrics.go:103-116`](../../../modules/proxy/metrics.go#L103-L116)）。
+- **[部分修复：已修复 `Touch` 过期复活与 `hotPut` 更新路径 LRU 驱逐] `modules/cache` 缓存竞态：`Touch` 复活过期条目、`hotPut` 更新路径突破 64MB 上限、`ExpireCache` 误删并发新写入条目、覆写失败清空有效配额**（[`modules/cache/cache_index.go:39-48`](../../../modules/cache/cache_index.go#L39-L48)、[`modules/cache/cache.go:126-386`](../../../modules/cache/cache.go#L126-L386)）。
+- **[已修复] 代理压缩未将强 `ETag` 转为弱 `W/"..."`**（[`modules/proxy/compress.go:19-74`](../../../modules/proxy/compress.go#L19-L74)）。
+- **[已修复] `modules/static` Windows NTFS ADS (`::$DATA`) 与冒号设备名绕过、`symlinkBlocked` 在 `filepath.Rel` 报错时 fail-open、根盘符前缀双斜杠 bug**（[`modules/static/static.go:535-588`](../../../modules/static/static.go#L535-L588)、[`modules/static/symlink.go:19-46`](../../../modules/static/symlink.go#L19-L46)）。
+- **[已修复] 全局限流配 `limit > 0` 且 `burst == 0` 时拦截 100% 流量**（[`modules/safe/limit.go:45-58`](../../../modules/safe/limit.go#L45-L58)）。
+- **[已修复] ACME 账户目录名在 Windows 上遇带端口 CA URL (`localhost:14000`) 建目录失败**（[`modules/certmanager/issuer.go:186-191`](../../../modules/certmanager/issuer.go#L186-L191)）。
+- **[已修复] WAF 日志限流表满时整表清空，允许高基数 IP 绕过刷盘保护**（[`modules/appfirewall/stats.go:142-158`](../../../modules/appfirewall/stats.go#L142-L158)）。
 - **`modules/site` 固定 `.tmp` 并发冲突、未 trim 站点名、未拒 Windows 保留设备名、多目录重复创建**（[`modules/site/site.go:32-178`](../../../modules/site/site.go#L32-L178)）。
 
 ### 配置、管理面、CLI 与 Agent/Monitor
-- **候选树路径校验绕过**：`containsDotDot` 先 `Clean` 再查 `..`；悬空符号链接绕过 `WithinRoot`（[`config/internal/paths/candidate.go:52-92`](../../../config/internal/paths/candidate.go#L52-L92)）。
-- **缺少 `fsync`、Token/PID 非原子写、`agent.json` 并发覆盖丢更新**（[`infra/files/atomic.go:15-46`](../../../infra/files/atomic.go#L15-L46)、[`cmd/renew_endpoint.go:118-128`](../../../cmd/renew_endpoint.go#L118-L128)、[`management/agentview/adjustments.go:230-258`](../../../management/agentview/adjustments.go#L230-L258)）。
-- **本机控制/续签/运行态 HTTP 端点缺读写/空闲超时、`renewDomain` 无按域名互斥、`control` 重试失败 `request_id` 重复执行**（[`cmd/renew_endpoint.go:73-237`](../../../cmd/renew_endpoint.go#L73-L237)、[`cmd/control_endpoint.go:216-225`](../../../cmd/control_endpoint.go#L216-L225)）。
-- **日志热切换竞态与 FD 泄漏、控制台输出绕过 `consoleOut` 且交错**（[`infra/logging/logger.go:170-242`](../../../infra/logging/logger.go#L170-L242)）。
-- **RPM 与 `--config` 路径不一致**：默认文档根硬编码 `./httpdoc/root`、`include` 相对基准不统一、`ensureConfdInclude` 覆盖自定义多 include 目录、`acmecmd` 忽略 `--config`、`agent.json` 依赖 CWD（[`management/siteops/siteops.go:196-322`](../../../management/siteops/siteops.go#L196-L322)、[`cmd/internal/acmecmd/acme.go:128-472`](../../../cmd/internal/acmecmd/acme.go#L128-L472)）。
-- **配置校验遗漏与时长静默误解析**：`timeutil.ParseTime` 无锚点正则把 `"10ms"` 静默解析成 **10 分钟（600s）**；单上游未校验 URL；未校验负数限流/缓存大小；`firstExistingFile` 接受目录；WAF 拆分两条 `"/"` 规则可绕过「禁止全排除」（[`infra/timeutil/timeutil.go:12-26`](../../../infra/timeutil/timeutil.go#L12-L26)、[`config/internal/validate/validate.go:460-769`](../../../config/internal/validate/validate.go#L460-L769)、[`config/internal/model/waf.go:125`](../../../config/internal/model/waf.go#L125)）。
-- **CLI 行为一致性缺陷**：多条写命令 `operation.Begin` 的 `Args` 缺变更字段导致 `--request-id` 冲突失效；部分 `--dry-run` 跳过完整配置树校验；`site update --tls=false` 无效；`service reload --dry-run` 误触幂等冲突；Windows `restartService` 超时后误判旧 PID 为重启成功；`WaitDaemonStarted` 10s 超时返回退出码 0；`agent adjustment approve/revoke` 抢占失败留下永久 `running` 操作记录。
-- **Agent 配置合并与演练逻辑缺陷**：`mergeConfig` 覆盖环境变量 `FASTHTTPS_AGENT_ALLOW_MANUAL_ADJUSTMENT=true`；`-desktop-session` 未禁用自动调节演练；`EvaluateAutoAdjustment` 遇无关上游故障阻止正常撤销/回滚、误用 `proposed_value_json` 替代 `applied_value_json` 且 1h SQL 窗口漏掉超长冷却；`certpoll` 在 `events.jsonl` 轮转后重复建单；`ReconcileAdjustmentsOnStartup` 不查 `RowsAffected()` 写假审计；`agent.db` 未清理 `FAILED`/`ESCALATED`/`WAITING_HUMAN` 的大 `context_json` 与 `agent_analysis`/`agent_report` 历史行；`openai.go` 在 `openai_responses` 拼接 `reasoning` 文本且 `stripJSONFence` 不支持单行围栏。
-- **Monitor 稳定性缺陷**：进程身份格式（`pid:ticks` vs `pid/started_at`）在瞬时失败时切换导致误重置过载/内存状态；`RunOnce` 在请求前取时间戳致 `Timeout ≈ Interval` 时误判 `FailInvalidSample`；`portRule` 全端口共用一个冷却键压制多端口同时宕机告警。
+- **[已修复] 候选树路径校验绕过**：`containsDotDot` 先 `Clean` 再查 `..`；悬空符号链接绕过 `WithinRoot`（[`config/internal/paths/candidate.go:52-92`](../../../config/internal/paths/candidate.go#L52-L92)）。
+- **[部分修复：已加 `WriteAtomic` `Sync()`/Windows 重试与 renew token 原子写] 缺少 `fsync`、Token/PID 非原子写、`agent.json` 并发覆盖丢更新**（[`infra/files/atomic.go:15-46`](../../../infra/files/atomic.go#L15-L46)、[`cmd/renew_endpoint.go:118-128`](../../../cmd/renew_endpoint.go#L118-L128)、[`management/agentview/adjustments.go:230-258`](../../../management/agentview/adjustments.go#L230-L258)）。
+- **[部分修复：已为 renew 与 runtime 端点补齐读写/空闲超时与头上限] 本机控制/续签/运行态 HTTP 端点缺读写/空闲超时、`renewDomain` 无按域名互斥、`control` 重试失败 `request_id` 重复执行**（[`cmd/renew_endpoint.go:73-237`](../../../cmd/renew_endpoint.go#L73-L237)、[`cmd/control_endpoint.go:216-225`](../../../cmd/control_endpoint.go#L216-L225)）。
+- **[部分修复：`Open`/`CloseLogFiles` 持锁并复位 Nop logger] 日志热切换竞态与 FD 泄漏、控制台输出绕过 `consoleOut` 且交错**（[`infra/logging/logger.go:170-242`](../../../infra/logging/logger.go#L170-L242)）。
+- **[部分修复：`siteops` 改用 `config.ROOT_CRT_DIR`] RPM 与 `--config` 路径不一致**：默认文档根硬编码 `./httpdoc/root`、`include` 相对基准不统一、`ensureConfdInclude` 覆盖自定义多 include 目录、`acmecmd` 忽略 `--config`、`agent.json` 依赖 CWD（[`management/siteops/siteops.go:196-322`](../../../management/siteops/siteops.go#L196-L322)、[`cmd/internal/acmecmd/acme.go:128-472`](../../../cmd/internal/acmecmd/acme.go#L128-L472)）。
+- **[已修复] 配置校验遗漏与时长静默误解析**：`timeutil.ParseTime` 无锚点正则把 `"10ms"` 静默解析成 **10 分钟（600s）**；单上游未校验 URL；未校验负数限流/缓存大小；`firstExistingFile` 接受目录；WAF 拆分两条 `"/"` 规则可绕过「禁止全排除」（[`infra/timeutil/timeutil.go:12-26`](../../../infra/timeutil/timeutil.go#L12-L26)、[`config/internal/validate/validate.go:460-769`](../../../config/internal/validate/validate.go#L460-L769)、[`config/internal/model/waf.go:125`](../../../config/internal/model/waf.go#L125)）。
+- **[部分修复：已修复 `site update --tls=false` 剥离 SSL 监听] CLI 行为一致性缺陷**：多条写命令 `operation.Begin` 的 `Args` 缺变更字段导致 `--request-id` 冲突失效；部分 `--dry-run` 跳过完整配置树校验；`site update --tls=false` 无效；`service reload --dry-run` 误触幂等冲突；Windows `restartService` 超时后误判旧 PID 为重启成功；`WaitDaemonStarted` 10s 超时返回退出码 0；`agent adjustment approve/revoke` 抢占失败留下永久 `running` 操作记录。
+- **[部分修复：已修复 `mergeConfig`、`-desktop-session`、自动调节演练/撤销与冷却窗口、`certpoll` SQLite 去重、`Reconcile` `RowsAffected`、`openai_responses` 与 `stripJSONFence`] Agent 配置合并与演练逻辑缺陷**：`mergeConfig` 覆盖环境变量 `FASTHTTPS_AGENT_ALLOW_MANUAL_ADJUSTMENT=true`；`-desktop-session` 未禁用自动调节演练；`EvaluateAutoAdjustment` 遇无关上游故障阻止正常撤销/回滚、误用 `proposed_value_json` 替代 `applied_value_json` 且 1h SQL 窗口漏掉超长冷却；`certpoll` 在 `events.jsonl` 轮转后重复建单；`ReconcileAdjustmentsOnStartup` 不查 `RowsAffected()` 写假审计；`agent.db` 未清理 `FAILED`/`ESCALATED`/`WAITING_HUMAN` 的大 `context_json` 与 `agent_analysis`/`agent_report` 历史行；`openai.go` 在 `openai_responses` 拼接 `reasoning` 文本且 `stripJSONFence` 不支持单行围栏。
+- **[部分修复：已修复 `RunOnce` 时间戳、`portRule` 按端口独立冷却与 `EventRecovered` Evidence 隔离] Monitor 稳定性缺陷**：进程身份格式（`pid:ticks` vs `pid/started_at`）在瞬时失败时切换导致误重置过载/内存状态；`RunOnce` 在请求前取时间戳致 `Timeout ≈ Interval` 时误判 `FailInvalidSample`；`portRule` 全端口共用一个冷却键压制多端口同时宕机告警。
 
 ### 桌面端、构建与工具
-- **桌面端 Go 层**：`cli.Run` 无执行超时；`worker.go` 启动与探针竞态 + Windows 路径大小写敏感导致托管进程误判 `external`；应用缺单实例保护且卸载残留 HKCU 自启动项；`view.cached` 缓存报错长达 15s 且写操作后不失效缓存；`cacheops.Delete` 忽略目录清理失败。
-- **桌面端前端**：`SiteDialog.vue` 泄漏上次 `symlinkPolicy`、多节点 `proxyPass` 协议拼接错误、忽略 `editable=false`、缺异步竞态序号；`CertTable.vue` 多域名拼接导致 `cert check` 失败且 `unknown` 显示为「有效」；`OpsTable.vue` 任意滚动即翻倍拉取；`stores/app.ts` 在 Pinia 中错用 `onUnmounted`；`audit`/`IncidentDetail` 缺 `details?.actor` 可选链；`NotificationSettings.vue` 保存的配置从未接入真实通知。
-- **版本同步与构建/工具**：`build/spec` 与 `desktop/build/windows/wails.exe.manifest` 漏在 `build/bump-version.ps1` 外导致版本号落后于主程序；`alpine.Dockerfile` 漏掉 `fast-https-agent`；`postinstall.sh` 升级时不重启服务而 `postremove.sh` 注释与 RPM `$1=0` 删数据行为矛盾；`.workflow/go-test.yml` 未跑 `-race`/`-tags=rpm`/桌面端测试；`docgen` 行内代码内 `**`/链接被二次替换、`manpage` 文件表过时、`loadlab` 缺 `wait_closed()`、`alertlab/smoke.py` 多线程非安全读 `StringIO`。
+- **[部分修复：已为 `cli.Run`/`RunBareJSON`/`RunJSONWithInput` 加超时、修复 `worker.go` 启动/探针竞态与 Windows 路径比较] 桌面端 Go 层**：`cli.Run` 无执行超时；`worker.go` 启动与探针竞态 + Windows 路径大小写敏感导致托管进程误判 `external`；应用缺单实例保护且卸载残留 HKCU 自启动项；`view.cached` 缓存报错长达 15s 且写操作后不失效缓存；`cacheops.Delete` 忽略目录清理失败。
+- **[部分修复：已修复 `SiteDialog`/`CertTable`/`OpsTable`/`stores/app`/`audit`/`IncidentDetail`] 桌面端前端**：`SiteDialog.vue` 泄漏上次 `symlinkPolicy`、多节点 `proxyPass` 协议拼接错误、忽略 `editable=false`、缺异步竞态序号；`CertTable.vue` 多域名拼接导致 `cert check` 失败且 `unknown` 显示为「有效」；`OpsTable.vue` 任意滚动即翻倍拉取；`stores/app.ts` 在 Pinia 中错用 `onUnmounted`；`audit`/`IncidentDetail` 缺 `details?.actor` 可选链；`NotificationSettings.vue` 保存的配置从未接入真实通知。
+- **[部分修复：已修复 `docgen` 行内代码/不安全链接、`loadlab` `wait_closed()` 与 `latest.json` 容错、`wizard.ps1` `-PathMode` 提前执行] 版本同步与构建/工具**：`build/spec` 与 `desktop/build/windows/wails.exe.manifest` 漏在 `build/bump-version.ps1` 外导致版本号落后于主程序；`alpine.Dockerfile` 漏掉 `fast-https-agent`；`postinstall.sh` 升级时不重启服务而 `postremove.sh` 注释与 RPM `$1=0` 删数据行为矛盾；`.workflow/go-test.yml` 未跑 `-race`/`-tags=rpm`/桌面端测试；`docgen` 行内代码内 `**`/链接被二次替换、`manpage` 文件表过时、`loadlab` 缺 `wait_closed()`、`alertlab/smoke.py` 多线程非安全读 `StringIO`。
 
 ---
 
 ## 5. 低危缺陷（Low）精选
 
-- [`runtime/response/date.go:20-29`](../../../runtime/response/date.go#L20-L29)：`CachedDate` 双原子非原子更新，跨秒边界可能提供滞后 1 秒的 `Date`。
+- **[已修复]** [`runtime/response/date.go:20-29`](../../../runtime/response/date.go#L20-L29)：`CachedDate` 双原子非原子更新，跨秒边界可能提供滞后 1 秒的 `Date`。
 - [`runtime/response/security.go:21`](../../../runtime/response/security.go#L21)：明文 HTTP 端口也输出 `Strict-Transport-Security`（违反 RFC 6797）。
 - [`runtime/events/events_h2.go:428`](../../../runtime/events/events_h2.go#L428)：HTTP/2 panic 恢复日志只打到 `Debug` 级别，默认配置不可见。
 - [`runtime/listener/linux_unix.go`](../../../runtime/listener/linux_unix.go)：`SO_REUSEPORT` 仅限 `linux && amd64`（漏 `arm64`）、忽略错误且允许同 UID 端口劫持。
-- [`modules/auth/auth.go:56-58`](../../../modules/auth/auth.go#L56-L58)：短路 `&&` 与长度相关的对比存在轻微计时侧信道；`modules/safe/*` 拒绝访问日志 `status=0, size=0`。
-- [`modules/static/static.go:315`](../../../modules/static/static.go#L315) / [`365`](../../../modules/static/static.go#L365)：32 位构建下 `int(payloadLen)` 2GiB 溢出；大文件流式传输不续期 `WriteDeadline` 会在 30s 中断慢速下载；未通告 `Accept-Ranges: bytes`。
+- **[部分修复：已改用 SHA-256 常量时间按位与对比]** [`modules/auth/auth.go:56-58`](../../../modules/auth/auth.go#L56-L58)：短路 `&&` 与长度相关的对比存在轻微计时侧信道；`modules/safe/*` 拒绝访问日志 `status=0, size=0`。
+- **[部分修复：已改用 `strconv.FormatInt` 并输出 `Accept-Ranges: bytes`]** [`modules/static/static.go:315`](../../../modules/static/static.go#L315) / [`365`](../../../modules/static/static.go#L365)：32 位构建下 `int(payloadLen)` 2GiB 溢出；大文件流式传输不续期 `WriteDeadline` 会在 30s 中断慢速下载；未通告 `Accept-Ranges: bytes`。
 - [`management/logquery/query.go:228`](../../../management/logquery/query.go#L228) / [`286`](../../../management/logquery/query.go#L286)：跨时区按字典序比对时间戳；`Truncated` 标志语义反转；`redact.go` 漏脱敏 URL userinfo 与截断私钥。
 - [`management/view/config_show.go:154-179`](../../../management/view/config_show.go#L154-L179)：`ConfigDrift` 拿配置 mtime 对比重载时不更新的 PID 文件 mtime，重载后永久提示脏配置。
 - [`management/operation/operation.go:258`](../../../management/operation/operation.go#L258)：只读 `List`/`Get` 获取独占写锁，事务期间阻塞查询。
-- [`desktop/internal/cli/friendly.go:150`](../../../desktop/internal/cli/friendly.go#L150)：`clip` 按字节切片破坏中文 UTF-8 字符；[`build/installer/windows/wizard.ps1:934`](../../../build/installer/windows/wizard.ps1#L934) 副屏居中混用物理像素与 DIP。
+- **[已修复]** [`desktop/internal/cli/friendly.go:150`](../../../desktop/internal/cli/friendly.go#L150)：`clip` 按字节切片破坏中文 UTF-8 字符；[`build/installer/windows/wizard.ps1:934`](../../../build/installer/windows/wizard.ps1#L934) 副屏居中混用物理像素与 DIP。
 
 ---
 
@@ -209,7 +209,7 @@
    - 现状：单次 Monitor 刷新叠加 `InspectAgent` 内部 7 次子进程（`monitor status` 跑两次、`agent metrics` 跑两次），`ManageAgent` 一次点击可达 ~21 次子进程，且 `view.cached` 缺 singleflight 去重、`AppLayout` 启动双刷。合并为单次聚合接口 + singleflight + 直读本地状态可大幅降低桌面端 CPU 与闪烁。
 
 ### P1：吞吐、I/O 与数据库优化
-6. **[部分已优化：已完成直方图互斥单桶、HeaderFold 直查、sync.Pool `*[]byte`、context.AfterFunc、H2 移除 ReqBuf、SNI 解锁后写日志] 核心请求热路径减负**：
+6. **[部分已优化：已完成直方图互斥单桶、HeaderFold 直查、`byteRow` 预分配切片、sync.Pool `*[]byte`、context.AfterFunc、H2 移除 ReqBuf、SNI 解锁后写日志] 核心请求热路径减负**：
    - [`runtime/metrics/histogram.go:44-55`](../../../runtime/metrics/histogram.go#L44-L55) & [`runtime/metrics/sites.go:179-185`](../../../runtime/metrics/sites.go#L179-L185)：改为单桶原子加 + 快照期求前缀和（每次请求从 24 次 `LOCK XADD` 降为 2 次，同时消除非单调快照）。
    - [`core/commands.go:9-48`](../../../core/commands.go#L9-L48)：惰性求值变量并单趟扫描替换，避免每个请求（含静态文件）都分配 map、排序并新建 `strings.NewReplacer`。
    - [`runtime/request/parse.go:79-102`](../../../runtime/request/parse.go#L79-L102) & [`runtime/request/chunked.go:18-25`](../../../runtime/request/chunked.go#L18-L25)：移除从未在生产中读取的 `Request.Query` 预解析；`HeaderFold` 先走 O(1) map 直查；`byteRow` 预分配切片消除 O(H²) 字符串拼接；`core/event.go:110` 池化 `*[]byte` 消除 `sync.Pool` 装箱分配。
@@ -218,7 +218,7 @@
 7. **[部分已优化：已移除 proxyNeedCache 双查缓存、WAF 复用 TrustedPrefixes] 反代与 WAF 路由热路径去锁/去系统调用**：
    - [`modules/proxy/peers.go:39-87`](../../../modules/proxy/peers.go#L39-L87) & [`modules/proxy/event_proxy.go:458-575`](../../../modules/proxy/event_proxy.go#L458-L575)：缓存 `drain` 状态到 `atomic.Pointer`（消除每请求 `os.Getenv`+`os.Stat`+全局锁）；`rotatePeers` 改用每路由 `atomic.Uint64`；删除 `proxyNeedCache` 中重复的第二次 `pc.Serve` 查询；主动探测按节点去重避免多端口双倍探活。
    - [`modules/appfirewall/waf.go:270-276`](../../../modules/appfirewall/waf.go#L270-L276) & [`modules/appfirewall/adapter.go:106-163`](../../../modules/appfirewall/adapter.go#L106-L163)：预计算每路由 WAF 引擎索引（消除每请求排序拼 key）并复用预解析的 `TrustedPrefixes`。
-8. **[部分已优化：已完成 logquery 提前终止、agent.db 高频索引与 MIN(id) 裁剪] SQLite、日志查询与管理面 I/O 优化**：
+8. **[部分已优化：已完成 logquery 提前终止、agent.db 高频索引与 MIN(id) 裁剪、`EvaluateEffectComparison` 单连接复用、`agent/collect.go` 有界并发采集、`certpoll.go` SQLite 去重与单次流式扫描] SQLite、日志查询与管理面 I/O 优化**：
    - [`agent/resource_history.go:346-478`](../../../agent/resource_history.go#L346-L478)：内存中缓存当前 1m/1h rollup 状态并降频过期 `DELETE`（从每样本最多 520 条 SQL 降至按需刷写）。
    - [`agent/store.go:318-356`](../../../agent/store.go#L318-L356)：为 `agent_audit(at)`、`agent_alert(event_ms)`、`agent_adjustment(...)` 补建索引，并用 `id < MIN(...)` 替代全表扫描的 `NOT IN`。
    - [`management/logquery/query.go:219-277`](../../../management/logquery/query.go#L219-L277)：`scanReverse` 支持命中 `--limit`/`--since` 后提前终止，避免每次查 10 条日志仍扫描 64MB 全文件并跑 4 条脱敏正则。

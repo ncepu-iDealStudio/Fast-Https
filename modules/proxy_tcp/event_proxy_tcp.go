@@ -2,6 +2,7 @@
 package proxy_tcp
 
 import (
+	"context"
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/logging"
@@ -11,10 +12,37 @@ import (
 	"time"
 )
 
+const defaultTCPDialTimeout = 5 * time.Second
+
+func tcpDialTimeout() time.Duration {
+	if d := config.Current().Proxy.UpstreamTimeoutDuration(); d > 0 {
+		return d
+	}
+	return defaultTCPDialTimeout
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
 // ProxyEventTcp 把原始 TCP 连接转发到配置的上游。
 func ProxyEventTcp(ev *core.Event, proxyaddr string) {
-
-	conn2, err := net.DialTimeout("tcp", proxyaddr, config.Current().Proxy.UpstreamTimeoutDuration())
+	ctx := context.Background()
+	if ev != nil && ev.LisInfo != nil && ev.LisInfo.Ctx != nil {
+		ctx = ev.LisInfo.Ctx
+	}
+	dialer := &net.Dialer{Timeout: tcpDialTimeout()}
+	conn2, err := dialer.DialContext(ctx, "tcp", proxyaddr)
 	if err != nil {
 		// 建连失败必须返回，否则下面 conn2 就是空指针解引用
 		logging.PrintErr("Can't connect to "+proxyaddr, err.Error())
@@ -62,7 +90,7 @@ func ProxyEventTcp(ev *core.Event, proxyaddr string) {
 			idle.Touch()
 
 			_ = conn2.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
-			_, err = conn2.Write(buffer[:n])
+			err = writeFull(conn2, buffer[:n])
 			if err != nil {
 				if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
 					ev.Close()
@@ -103,7 +131,7 @@ func ProxyEventTcp(ev *core.Event, proxyaddr string) {
 		idle.Touch()
 
 		_ = ev.Conn.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
-		_, err = ev.Conn.Write(buffer[:n])
+		err = writeFull(ev.Conn, buffer[:n])
 		if err != nil {
 
 			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {

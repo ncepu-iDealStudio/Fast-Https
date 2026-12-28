@@ -26,6 +26,38 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Update-MachinePath([string]$dir, [string]$mode) {
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    $cur = (Get-ItemProperty $key -Name Path -ErrorAction Stop).Path
+    $parts = $cur -split ';' | Where-Object { $_ -ne '' }
+    $has = $parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
+    if ($mode -eq 'add') {
+        if ($has) { return }
+        $new = ($parts + $dir.TrimEnd('\')) -join ';'
+    } else {
+        if (-not $has) { return }
+        $new = ($parts | Where-Object { $_.TrimEnd('\') -ine $dir.TrimEnd('\') }) -join ';'
+    }
+    Set-ItemProperty $key -Name Path -Value $new -Type ExpandString
+    Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition `
+        '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+    $result = [UIntPtr]::Zero
+    [Win32.NativeMethods]::SendMessageTimeout(0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null
+}
+
+# -PathMode 提前在加载 WPF/XAML 之前执行，确保 Server Core 等无 GUI 环境也能正常增删 PATH。
+if ($PathMode -and $Dir) {
+    try {
+        Update-MachinePath $Dir $PathMode
+        Write-Host ("path " + $PathMode + " ok: " + $Dir)
+        exit 0
+    } catch {
+        Write-Error ("path " + $PathMode + " failed: " + $_.Exception.Message)
+        exit 1
+    }
+}
+
 Add-Type -AssemblyName PresentationFramework, WindowsBase, PresentationCore, System.Windows.Forms
 
 # 诊断：参数绑定快照。只写诊断文件不进 stdout（向导以无窗口模式运行，
@@ -789,23 +821,22 @@ if ($AutoInstall) {
     exit $code
 }
 
-function Update-MachinePath([string]$dir, [string]$mode) {
-    $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-    $cur = (Get-ItemProperty $key -Name Path -ErrorAction Stop).Path
-    $parts = $cur -split ';' | Where-Object { $_ -ne '' }
-    $has = $parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
-    if ($mode -eq 'add') {
-        if ($has) { return }
-        $new = ($parts + $dir.TrimEnd('\')) -join ';'
-    } else {
-        if (-not $has) { return }
-        $new = ($parts | Where-Object { $_.TrimEnd('\') -ine $dir.TrimEnd('\') }) -join ';'
+function New-UninstallProcess([string]$unDir) {
+    # NSIS 卸载器默认会把自身复制到 %TEMP% 后立即以 0 退出，导致向导拿不到真实进度与退出码。
+    # 这里先把 uninstall.exe 复制到 %TEMP% 并传入 _?=<安装目录> 让它同步执行，既能删掉安装目录又能等待真实退出码。
+    $tmpExe = Join-Path $env:TEMP ('fast-https-uninst-' + [guid]::NewGuid().ToString('N') + '.exe')
+    Copy-Item -LiteralPath $Self -Destination $tmpExe -Force
+    $script:workTempExe = $tmpExe
+    $argList = @('/S', ('_?=' + $unDir))
+    try {
+        return Start-Process -FilePath $tmpExe -ArgumentList $argList -Verb RunAs -PassThru
+    } catch {
+        Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+        $script:workTempExe = ''
+        if ($_.Exception.InnerException -and $_.Exception.InnerException.ErrorCode -eq 1223) { return $null }
+        if ($_.Exception.ErrorCode -ne $null -and $_.Exception.ErrorCode -eq 1223) { return $null }
+        throw
     }
-    Set-ItemProperty $key -Name Path -Value $new -Type ExpandString
-    Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition `
-        '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
-    $result = [UIntPtr]::Zero
-    [Win32.NativeMethods]::SendMessageTimeout(0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null
 }
 
 function Set-FinishStyle([bool]$primary) {
@@ -864,6 +895,10 @@ function Begin-Work([System.Diagnostics.Process]$proc, [bool]$install, [string]$
                     }
                     $barWork.Value = 100; $txtPct.Text = '100%'
                     Update-StepDots 2 (-not $script:workInstall)
+                    if ($script:workTempExe) {
+                        Remove-Item -LiteralPath $script:workTempExe -Force -ErrorAction SilentlyContinue
+                        $script:workTempExe = ''
+                    }
                     Show-Result $code $script:workInstall $script:workDest
                 }
             }
@@ -963,8 +998,8 @@ function Set-CenterToCurrentMonitor {
         $scale = $dpi / 96.0
         $wpfW = $window.Width * $scale
         $wpfH = $window.Height * $scale
-        $window.Left = $mi.rcWork.Left + (($waW - $wpfW) / 2) / $scale
-        $window.Top = $mi.rcWork.Top + (($waH - $wpfH) / 2) / $scale
+        $window.Left = ($mi.rcWork.Left + ($waW - $wpfW) / 2) / $scale
+        $window.Top = ($mi.rcWork.Top + ($waH - $wpfH) / 2) / $scale
     } catch { }
 }
 
@@ -1024,7 +1059,7 @@ function Initialize-UninstallScreen {
         $unDir = if ($Dir) { $Dir } else { Split-Path -Parent $Self }
         $code = 1223
         try {
-            $proc = New-EngineProcess
+            $proc = New-UninstallProcess $unDir
         } catch {
             $proc = $null; $code = -1
         }
@@ -1136,17 +1171,6 @@ if ($SelfTest) {
     Initialize-UninstallScreen
     Write-Host "selftest ok: wizard UI + bindings loaded"
     exit 0
-}
-
-if ($PathMode -and $Dir) {
-    try {
-        Update-MachinePath $Dir $PathMode
-        Write-Host ("path " + $PathMode + " ok: " + $Dir)
-        exit 0
-    } catch {
-        Write-Error ("path " + $PathMode + " failed: " + $_.Exception.Message)
-        exit 1
-    }
 }
 
 $null = $window.ShowDialog()

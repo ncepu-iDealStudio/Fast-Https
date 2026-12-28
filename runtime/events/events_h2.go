@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/net/http2"
-
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/logging"
@@ -45,7 +43,7 @@ var (
 // H2HandleEvent 接管一条已完成 TCP 接入的 HTTP/2 连接。
 //
 // 协议栈（分帧、HPACK、流状态机、流量控制、CONTINUATION、PING/GOAWAY）
-// 全部由 golang.org/x/net/http2 负责；本函数只保留两件事：
+// 全部由标准库 net/http 内置 HTTP/2 负责；本函数只保留两件事：
 //  1. 用一个只吐一条连接的 net.Listener 把连接喂给 http.Server，
 //     这样 TLS 握手与 ALPN 协商由标准库完成，Shutdown 也能发出 GOAWAY；
 //  2. 把请求转交给既有的 core.Event / filters / 模块管线。
@@ -70,12 +68,23 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 	ln := newSingleConnListener(conn)
 	headerLimit := maxHeaderSize()
 	readTimeout := config.Current().Limit.ReadTimeoutDuration()
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: readTimeout,
-		MaxHeaderBytes:    headerLimit + h2HeaderStackSlack,
-		ErrorLog:          log.New(h2LogWriter{}, "", 0),
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		// 没有活动流时按 keep-alive 空闲超时关闭，与 h1 的读空闲保持一致。
+		IdleTimeout:    readTimeout,
+		MaxHeaderBytes: headerLimit + h2HeaderStackSlack,
+		Protocols:      protocols,
+		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams: h2MaxConcurrentStreams,
+			// 每次写没有任何进展超过 write_timeout 就断开，避免对端不收导致挂死。
+			WriteByteTimeout: config.Current().Limit.WriteTimeoutDuration(),
+		},
+		ErrorLog:    log.New(h2LogWriter{}, "", 0),
+		BaseContext: func(net.Listener) context.Context { return ctx },
 		ConnState: func(_ net.Conn, state http.ConnState) {
 			// 单连接监听器在连接结束后必须放行 Accept，
 			// 否则 Serve 会一直阻塞在 Accept 上导致协程泄漏。
@@ -84,13 +93,6 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 			}
 		},
 	}
-	http2.ConfigureServer(srv, &http2.Server{
-		MaxConcurrentStreams: h2MaxConcurrentStreams,
-		// 没有活动流时按 keep-alive 空闲超时关闭，与 h1 的读空闲保持一致。
-		IdleTimeout: readTimeout,
-		// 每次写没有任何进展超过 write_timeout 就断开，避免对端不收导致挂死。
-		WriteByteTimeout: config.Current().Limit.WriteTimeoutDuration(),
-	})
 
 	stopped := make(chan struct{})
 	shutdownDone := make(chan struct{})
@@ -99,7 +101,7 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			logging.ConsoleLog.Debug().Msg("H2 connection shutting down (reload/stop), starting graceful close")
-			sctx, cancel := context.WithTimeout(context.Background(), H2GracefulShutdownPeriod)
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), H2GracefulShutdownPeriod)
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 		case <-stopped:

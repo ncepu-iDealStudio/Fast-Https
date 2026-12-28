@@ -74,6 +74,33 @@ func ReadMetricHistory(dir string, since, until time.Time, limit int) (MetricHis
 }
 
 func ReadMetricHistoryQuery(dir string, q MetricHistoryQuery) (MetricHistory, error) {
+	db, err := openReadOnlyFile(dir, "metrics.db")
+	if os.IsNotExist(err) {
+		gran := strings.ToLower(strings.TrimSpace(q.Granularity))
+		if gran == "" {
+			gran = "raw"
+		}
+		site := strings.TrimSpace(q.Site)
+		if gran != "raw" && gran != "1m" && gran != "1h" {
+			return MetricHistory{Granularity: gran, Site: site, Samples: []HistorySample{}}, ErrFilter
+		}
+		until := q.Until
+		if until.IsZero() {
+			until = time.Now()
+		}
+		if q.Limit < 1 || q.Limit > 1000 || q.Since.After(until) || until.Year() > 2261 || until.Year() < 1970 || (!q.Since.IsZero() && q.Since.Year() < 1970) {
+			return MetricHistory{Granularity: gran, Site: site, Samples: []HistorySample{}}, ErrFilter
+		}
+		return MetricHistory{Granularity: gran, Site: site, Samples: []HistorySample{}}, nil
+	}
+	if err != nil {
+		return MetricHistory{Samples: []HistorySample{}}, err
+	}
+	defer db.Close()
+	return readMetricHistoryQueryDB(db, q)
+}
+
+func readMetricHistoryQueryDB(db *sql.DB, q MetricHistoryQuery) (MetricHistory, error) {
 	gran := strings.ToLower(strings.TrimSpace(q.Granularity))
 	if gran == "" {
 		gran = "raw"
@@ -113,14 +140,10 @@ func ReadMetricHistoryQuery(dir string, q MetricHistoryQuery) (MetricHistory, er
 	if earliest := now.Add(-maxAge); since.Before(earliest) {
 		since = earliest
 	}
-	db, err := openReadOnlyFile(dir, "metrics.db")
-	if os.IsNotExist(err) {
+	if db == nil {
 		return out, nil
 	}
-	if err != nil {
-		return out, err
-	}
-	defer db.Close()
+	var err error
 	var exists int
 	if err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&exists); err != nil || exists == 0 {
 		return out, err

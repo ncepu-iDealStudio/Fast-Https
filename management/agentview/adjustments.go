@@ -520,8 +520,15 @@ func EvaluateEffectComparison(dir string, adj AdjustmentItem, now time.Time) Adj
 		gran = "1m"
 	}
 
-	beforeHist, _ := ReadMetricHistoryQuery(dir, MetricHistoryQuery{Since: beforeSince, Until: beforeUntil, Limit: 1000, Granularity: gran})
-	afterHist, _ := ReadMetricHistoryQuery(dir, MetricHistoryQuery{Since: afterSince, Until: afterUntil, Limit: 1000, Granularity: gran})
+	// 复用同一个 metrics.db 只读连接，避免逐站点前后对照重复 open/close 上百次。
+	var metricsDB *sql.DB
+	if db, derr := openReadOnlyFile(dir, "metrics.db"); derr == nil {
+		metricsDB = db
+		defer metricsDB.Close()
+	}
+
+	beforeHist, _ := readMetricHistoryQueryDB(metricsDB, MetricHistoryQuery{Since: beforeSince, Until: beforeUntil, Limit: 1000, Granularity: gran})
+	afterHist, _ := readMetricHistoryQueryDB(metricsDB, MetricHistoryQuery{Since: afterSince, Until: afterUntil, Limit: 1000, Granularity: gran})
 
 	out.Before = summarizeEffectWindow(beforeHist.Samples, adj.InstanceID, beforeSince, beforeUntil)
 	out.After = summarizeEffectWindow(afterHist.Samples, adj.InstanceID, afterSince, afterUntil)
@@ -545,10 +552,10 @@ func EvaluateEffectComparison(dir string, adj AdjustmentItem, now time.Time) Adj
 	}
 
 	// 9E.7: 逐站点对照观察期内的延迟、完成量、错误率和拒绝量。
-	sites := collectComparisonSites(dir, adj.AffectedSites, beforeSince, afterUntil)
+	sites := collectComparisonSitesDB(metricsDB, adj.AffectedSites, beforeSince, afterUntil)
 	for _, sk := range sites {
-		sb, _ := ReadMetricHistoryQuery(dir, MetricHistoryQuery{Since: beforeSince, Until: beforeUntil, Limit: 1000, Granularity: gran, Site: sk})
-		sa, _ := ReadMetricHistoryQuery(dir, MetricHistoryQuery{Since: afterSince, Until: afterUntil, Limit: 1000, Granularity: gran, Site: sk})
+		sb, _ := readMetricHistoryQueryDB(metricsDB, MetricHistoryQuery{Since: beforeSince, Until: beforeUntil, Limit: 1000, Granularity: gran, Site: sk})
+		sa, _ := readMetricHistoryQueryDB(metricsDB, MetricHistoryQuery{Since: afterSince, Until: afterUntil, Limit: 1000, Granularity: gran, Site: sk})
 		bSum := summarizeEffectWindow(sb.Samples, adj.InstanceID, beforeSince, beforeUntil)
 		aSum := summarizeEffectWindow(sa.Samples, adj.InstanceID, afterSince, afterUntil)
 		sc := SiteEffectComparison{
@@ -743,7 +750,7 @@ func summarizeEffectWindow(samples []HistorySample, instanceID string, since, un
 	return sum
 }
 
-func collectComparisonSites(dir string, declared []string, since, until time.Time) []string {
+func collectComparisonSitesDB(db *sql.DB, declared []string, since, until time.Time) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, s := range declared {
@@ -753,9 +760,7 @@ func collectComparisonSites(dir string, declared []string, since, until time.Tim
 			out = append(out, s)
 		}
 	}
-	db, err := openReadOnlyFile(dir, "metrics.db")
-	if err == nil {
-		defer db.Close()
+	if db != nil {
 		rows, qerr := db.Query(`SELECT DISTINCT site_key FROM site_points WHERE at_ns >= ? AND at_ns <= ? ORDER BY site_key LIMIT 64`,
 			since.UnixNano(), until.UnixNano())
 		if qerr == nil {

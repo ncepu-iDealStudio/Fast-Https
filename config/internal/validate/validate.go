@@ -504,11 +504,11 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 				if strings.HasPrefix(pass, "https://") {
 					this = "https"
 				}
+				u, err := url.Parse(pass)
+				if err != nil || u.Hostname() == "" {
+					return fmt.Errorf("%s: location[%d].proxy_pass[%d] invalid upstream", where, i, j)
+				}
 				if len(loc.ProxyPass) > 1 {
-					u, err := url.Parse(pass)
-					if err != nil || u.Hostname() == "" {
-						return fmt.Errorf("%s: location[%d].proxy_pass[%d] invalid upstream", where, i, j)
-					}
 					if j > 0 && u.EscapedPath() != peerPath {
 						return fmt.Errorf("%s: location[%d].proxy_pass must use the same URI path for all peers", where, i)
 					}
@@ -765,7 +765,7 @@ func firstExistingFile(candidates []string) (string, bool) {
 			continue
 		}
 		seen[candidate] = true
-		if _, err := os.Stat(candidate); err == nil {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate, true
 		}
 	}

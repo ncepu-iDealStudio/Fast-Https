@@ -218,8 +218,8 @@ async function addNote(): Promise<void> {
         <ul v-if="detail.notes?.length" class="detail-list">
           <li v-for="n in detail.notes" :key="n.id">
             <span class="mono muted">{{ n.at }}</span>
-            <span class="fault-pill fault-pill--info">{{ String(n.details.actor || 'local') }}</span>
-            <span>{{ String(n.details.note || '') }}</span>
+            <span class="fault-pill fault-pill--info">{{ String(n.details?.actor || 'local') }}</span>
+            <span>{{ String(n.details?.note || '') }}</span>
           </li>
         </ul>
         <p v-else class="muted">{{ t('agent.fault.notesEmpty') }}</p>

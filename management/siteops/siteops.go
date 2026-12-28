@@ -349,7 +349,7 @@ func Add(dirs []string, in AddInput) (string, error) {
 	} else {
 		root := in.Root
 		if strings.TrimSpace(root) == "" {
-			root = "./httpdoc/root"
+			root = config.ROOT_CRT_DIR
 		}
 		abs, err := pathguard.CheckRoot(root, in.Banned)
 		if err != nil {
@@ -403,7 +403,12 @@ func Update(dirs []string, liveMain string, in UpdateInput) (string, error) {
 		if in.Listens != nil {
 			effListens = resolveListens(tls, *in.Listens)
 		} else if in.TLS != nil {
-			effListens = resolveListens(*in.TLS, cur.Listens)
+			if *in.TLS {
+				effListens = resolveListens(true, cur.Listens)
+			} else {
+				// 显式 --tls=false：移除 ssl/h2 端口或剥掉 ssl 标记，保留非 TLS 监听（全为 SSL 时落回 80）。
+				effListens = stripSSLListens(cur.Listens)
+			}
 		}
 		effName := cur.ServerName
 		if in.ServerName != nil {
@@ -943,6 +948,21 @@ func primaryLoc(in *config.SiteInput) *config.SiteLocation {
 	}
 	in.Locations = append(in.Locations, config.SiteLocation{URL: "/"})
 	return &in.Locations[len(in.Locations)-1]
+}
+
+// stripSSLListens 用于 site update --tls=false：过滤掉 443 ssl 等纯 TLS 端口，
+// 若站点原本全是 SSL 监听则退回默认 80。
+func stripSSLListens(listens []string) []string {
+	var plain []string
+	for _, item := range listens {
+		if !hasSSL([]string{item}) {
+			plain = append(plain, item)
+		}
+	}
+	if len(plain) > 0 {
+		return plain
+	}
+	return []string{"80"}
 }
 
 func resolveListens(tls bool, given []string) []string {

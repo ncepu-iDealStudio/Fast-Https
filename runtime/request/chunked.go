@@ -126,11 +126,11 @@ func ReadChunked(initial []byte, readMore func() ([]byte, error), max int) ([]by
 			}
 			return out.Bytes(), nil
 		}
-		if max > 0 && (n > uint64(max) || out.Len()+int(n) > max) {
-			return nil, ErrBodyTooLarge
-		}
 		if n > uint64(^uint(0)>>1)-2 {
 			return nil, ErrChunkedBody
+		}
+		if max > 0 && n > uint64(max-out.Len()) {
+			return nil, ErrBodyTooLarge
 		}
 		need := int(n) + 2
 		for len(buf) < need {

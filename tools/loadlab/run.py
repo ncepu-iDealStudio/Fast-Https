@@ -73,6 +73,10 @@ async def local_get(port, path):
             return status
         finally:
             writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
 
 
 async def backend(reader, writer):
@@ -88,6 +92,10 @@ async def backend(reader, writer):
         pass
     finally:
         writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
 
 
 async def load(site, phase, seconds, rate, start):
@@ -183,7 +191,11 @@ async def experiment(bundle, site, output):
             cpu = [cpu_seconds(p.pid) for p in (monitor, agent)]
             worker = asyncio.create_task(load(site, phase, seconds, rate, begin))
             while not worker.done():
-                sample = json.loads(latest.read_text())
+                try:
+                    sample = json.loads(latest.read_text())
+                except (FileNotFoundError, json.JSONDecodeError):
+                    await asyncio.sleep(.04)
+                    continue
                 at = datetime.datetime.fromisoformat(sample["sampled_at"]).timestamp()
                 if at >= origin and at != last:
                     if sample.get("server", {}).get("pid") != server.pid:

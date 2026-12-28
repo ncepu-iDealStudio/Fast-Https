@@ -75,6 +75,9 @@ func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
 	before := r.processSample()
 	obs := r.col.Collect(ctx, r.clk.Now())
 	if obs.Kind == CollectOK {
+		if after := r.clk.Now(); after.After(obs.At) {
+			obs.At = after
+		}
 		s := obs.Snapshot
 		at, err := time.Parse(time.RFC3339Nano, s.ObservedAt)
 		age := obs.At.Sub(at)
@@ -102,13 +105,15 @@ func (r *Runner) RunOnce(ctx context.Context) (Observation, []Event) {
 	}
 	latest.Evidence = r.evidence(obs, latest)
 	for i := range events {
-		if events[i].Type == EventRecovered {
-			latest.Evidence.IncidentID = events[i].IncidentID
-		}
 		switch events[i].Type {
 		case EventCollectError, EventUnreachable, EventRecovered, EventRestarted,
 			EventHighLoad, EventHighLoadRecovered, EventDiskLow, EventDiskLowRecovered, EventMemoryGrowth:
-			events[i].Evidence = latest.Evidence
+			evCopy := *latest.Evidence
+			if events[i].Type == EventRecovered {
+				evCopy.IncidentID = events[i].IncidentID
+				latest.Evidence.IncidentID = events[i].IncidentID
+			}
+			events[i].Evidence = &evCopy
 		}
 	}
 	if err := r.sink.writeJSON("latest.json", latest); err != nil {

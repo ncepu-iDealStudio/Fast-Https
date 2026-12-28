@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ func TestDesktopRuntimeAlwaysLocal(t *testing.T) {
 	if err := os.WriteFile(Binary(dir), []byte("placeholder"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd, err := command(dir, []string{"runtime", "status"})
+	cmd, err := command(context.Background(), dir, []string{"runtime", "status"})
 	if err != nil {
 		t.Fatal(err)
 	}
