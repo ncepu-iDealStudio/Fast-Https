@@ -131,8 +131,8 @@
 
 ## 3. 反向代理（modules/proxy、websocket、proxy_tcp）
 
-- [ ] **PRX-001** [P0][可靠性] 拨号上游无超时 — `modules/proxy/event_proxy.go:86`、`modules/proxy_tcp/event_proxy_tcp.go:14` — `net.Dial` 受 OS TCP 超时约束（可达数分钟），上游黑洞时请求协程大量堆积；`nginx-core-gap.md` 已认定为缺陷 — 改为 `net.Dialer{Timeout: ...}.DialContext`，默认 5s，可按 location 配置。
-- [ ] **PRX-002** [P1][缺陷] 上游地址用“是否含冒号”判断端口 — `modules/proxy/event_proxy.go:129` — IPv6 字面量被误判 — 用 `net.SplitHostPort` / `net.JoinHostPort`。
+- [x] **PRX-001** [P0][可靠性] 拨号上游无超时 — `modules/proxy/event_proxy.go:86`、`modules/proxy_tcp/event_proxy_tcp.go:14` — `net.Dial` 受 OS TCP 超时约束（可达数分钟），上游黑洞时请求协程大量堆积；`nginx-core-gap.md` 已认定为缺陷 — 改为 `net.Dialer{Timeout: ...}.DialContext`，默认 5s，可按 location 配置。
+- [x] **PRX-002** [P1][缺陷] 上游地址用“是否含冒号”判断端口 — `modules/proxy/event_proxy.go:129` — IPv6 字面量被误判 — 用 `net.SplitHostPort` / `net.JoinHostPort`。
 - [ ] **PRX-003** [P2][可靠性] 代理连接 `SetDeadline` 错误未检查 — `modules/proxy/event_proxy.go:99` — 无超时保护的连接继续读写 — 检查并关闭。
 - [ ] **PRX-004** [P2][缺陷] 复用连接失败重拨后的池键正确性无测试 — `modules/proxy/event_proxy.go:343` — 归还到错误的池分组会串上游 — 增加断言与回归测试。
 - [ ] **PRX-005** [P2][可靠性] 代理路径大量 Close/Write 错误被忽略 — `modules/proxy/event_proxy.go:202,220,223,234,370,374,393,416,438,462,484,498,502`（G104） — 资源与错误状态不可观测 — 逐一处理或显式 `_ =` 并注释原因。
@@ -146,7 +146,7 @@
 
 ### 3.1 WebSocket / TCP 代理
 
-- [ ] **PRX-020** [P1][缺陷] WebSocket 双向转发忽略短写 — `modules/websocket/websocket.go:67,107` — 短写时帧数据丢失 — 用 `io.Copy` 或完整写循环。
+- [x] **PRX-020** [P1][缺陷] WebSocket 双向转发忽略短写 — `modules/websocket/websocket.go:67,107` — 短写时帧数据丢失 — 用 `io.Copy` 或完整写循环。
 - [ ] **PRX-021** [P2][可靠性] 只在 EOF 时半关闭，其他错误直接关闭且另一方向可能仍阻塞 — `modules/websocket/websocket.go:47` — 协程与 FD 泄漏风险 — 用 errgroup/ctx 协调两方向退出。
 - [ ] **PRX-022** [P2][性能] 转发缓冲仅 1 KiB — `modules/websocket/websocket.go:39` — 系统调用多 — 32 KiB 池化缓冲。
 - [ ] **PRX-023** [P2][可靠性] WebSocket 错误被忽略 — `modules/websocket/websocket.go:43,85`（G104）。

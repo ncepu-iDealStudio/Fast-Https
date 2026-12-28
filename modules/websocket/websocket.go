@@ -12,6 +12,21 @@ import (
 	"time"
 )
 
+// writeFull 循环写完整个切片，避免底层连接短写导致 WebSocket 帧数据丢失。
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
 // like a tcp proxy
 // todo: improve buffer
 func WebSocketHandler(ev *core.Event) {
@@ -72,7 +87,7 @@ func WebSocketHandler(ev *core.Event) {
 			idle.Touch()
 
 			_ = upstreamConn.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
-			_, err = upstreamConn.Write(buffer[:n])
+			err = writeFull(upstreamConn, buffer[:n])
 			if err != nil {
 				if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
 					ev.Close()
@@ -113,7 +128,7 @@ func WebSocketHandler(ev *core.Event) {
 		idle.Touch()
 
 		_ = ev.Conn.SetWriteDeadline(time.Now().Add(config.Current().Limit.WriteTimeoutDuration()))
-		_, err = ev.Conn.Write(buffer[:n])
+		err = writeFull(ev.Conn, buffer[:n])
 		if err != nil {
 
 			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
