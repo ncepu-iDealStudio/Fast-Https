@@ -42,6 +42,7 @@ export interface MonitorEvent {
 
 interface OperationItem {
   id?: string;
+  operation_id?: string;
   command?: string;
   status?: string;
   created_at?: string;
@@ -50,10 +51,14 @@ interface OperationItem {
 
 interface AuditItem {
   id?: number;
+  at?: string;
   created_at?: string;
+  task_id?: string;
+  event_id?: string;
   kind?: string;
   action?: string;
   resource?: string;
+  details?: Record<string, unknown>;
 }
 
 function mapSeverity(s?: string): 'info' | 'warn' | 'err' {
@@ -143,7 +148,7 @@ export function useMonitorData() {
         const ts = stamp ? Date.parse(stamp) : NaN;
         if (!Number.isFinite(ts) || !item.command) continue;
         markers.push({
-          id: `op-${item.id || ts}`,
+          id: `op-${item.operation_id || item.id || ts}`,
           time: ts,
           source: 'operation',
           kind: item.command,
@@ -155,16 +160,19 @@ export function useMonitorData() {
       }
       const auditItems = (auditRes?.data as { records?: AuditItem[] } | undefined)?.records ?? [];
       for (const item of auditItems) {
-        const ts = item.created_at ? Date.parse(item.created_at) : NaN;
+        const rawTime = item.at || item.created_at;
+        const ts = rawTime ? Date.parse(rawTime) : NaN;
         if (!Number.isFinite(ts) || !item.kind) continue;
+        const detailAction = typeof item.details?.action === 'string' ? item.details.action : item.action;
+        const detailTarget = item.task_id || item.resource || '';
         markers.push({
           id: `agent-${item.id ?? ts}`,
           time: ts,
           source: 'agent',
           kind: item.kind,
           severity: item.kind === 'escalation' || item.kind === 'hang_restart' ? 'warn' : 'info',
-          label: item.action ? `${item.kind}:${item.action}` : item.kind,
-          detail: item.resource ? `${item.kind} · ${item.resource}` : item.kind,
+          label: detailAction ? `${item.kind}:${detailAction}` : item.kind,
+          detail: detailTarget ? `${item.kind} · ${detailTarget}` : item.kind,
           pane: 'agent',
         });
       }

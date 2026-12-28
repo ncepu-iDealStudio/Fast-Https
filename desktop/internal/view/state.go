@@ -13,6 +13,7 @@ import (
 	"fast-https-desktop/internal/cli"
 	"fast-https-desktop/internal/model"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,24 +68,44 @@ func ServerBinary(dir string) string {
 type cacheEntry struct {
 	at   time.Time
 	data any
+}
+
+type inflightCall struct {
+	done chan struct{}
+	data any
 	err  error
 }
 
 var (
-	cacheMu  sync.Mutex
-	cmdCache = map[string]cacheEntry{}
+	cacheMu       sync.Mutex
+	cmdCache      = map[string]cacheEntry{}
+	cacheInflight = map[string]*inflightCall{}
 )
 
 func cached(key string, ttl time.Duration, fn func() (any, error)) (any, error) {
 	cacheMu.Lock()
 	if e, ok := cmdCache[key]; ok && time.Since(e.at) < ttl {
 		cacheMu.Unlock()
-		return e.data, e.err
+		return e.data, nil
 	}
+	if call, ok := cacheInflight[key]; ok {
+		cacheMu.Unlock()
+		<-call.done
+		return call.data, call.err
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	cacheInflight[key] = call
 	cacheMu.Unlock()
+
 	data, err := fn()
+
 	cacheMu.Lock()
-	cmdCache[key] = cacheEntry{at: time.Now(), data: data, err: err}
+	call.data, call.err = data, err
+	if err == nil {
+		cmdCache[key] = cacheEntry{at: time.Now(), data: data}
+	}
+	delete(cacheInflight, key)
+	close(call.done)
 	cacheMu.Unlock()
 	return data, err
 }
@@ -770,20 +791,59 @@ func WriteNote() string {
 	return "。配置事务已校验并自动重载，无需手动刷新。"
 }
 
-// OpenPath 用系统默认方式打开文件或目录。
+// OpenPath 安全打开本地目录、只读文档文件或 http/https 站点 URL。
+// 拒绝 UNC 网络路径、非 http(s) 协议处理器以及可执行文件，守住前端边界。
 func OpenPath(path string) (string, error) {
+	target := strings.TrimSpace(path)
+	if target == "" || strings.ContainsAny(target, "\r\n\x00") {
+		return "", fmt.Errorf("无效的打开目标")
+	}
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		u, err := url.Parse(target)
+		if err != nil || u.Host == "" {
+			return "", fmt.Errorf("无效的站点链接：%s", target)
+		}
+		return openSafeTarget(target, false)
+	}
+	if strings.HasPrefix(target, `\\`) || strings.HasPrefix(target, "//") {
+		return "", fmt.Errorf("拒绝打开网络路径：%s", target)
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("无效路径 %s：%w", target, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("路径不存在 %s：%w", abs, err)
+	}
+	if !info.IsDir() {
+		switch strings.ToLower(filepath.Ext(abs)) {
+		case ".html", ".htm", ".crt", ".pem", ".json", ".log", ".txt", ".md":
+		default:
+			return "", fmt.Errorf("拒绝直接执行该类型文件：%s", filepath.Base(abs))
+		}
+	}
+	return openSafeTarget(abs, info.IsDir())
+}
+
+func openSafeTarget(target string, isDir bool) (string, error) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
+		if isDir {
+			cmd = exec.Command("explorer.exe", target)
+		} else {
+			cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		}
 	case "darwin":
-		cmd = exec.Command("open", path)
+		cmd = exec.Command("open", target)
 	default:
-		cmd = exec.Command("xdg-open", path)
+		cmd = exec.Command("xdg-open", target)
 	}
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("打开 %s 失败：%w", path, err)
+		return "", fmt.Errorf("打开 %s 失败：%w", target, err)
 	}
 	go func() { _ = cmd.Wait() }()
-	return "已打开 " + path, nil
+	return "已打开 " + target, nil
 }

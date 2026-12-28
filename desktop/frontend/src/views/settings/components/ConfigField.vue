@@ -13,7 +13,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   change: [v: string];
-  browse: [];
+  browse: [rowIdx?: number];
 }>();
 const { t } = useI18n();
 
@@ -146,7 +146,7 @@ function delRow(i: number): void {
         <div v-for="(row, i) in rows" :key="i" class="path-row">
           <input type="text" :value="row" spellcheck="false" :placeholder="placeholder"
                  @input="setRow(i, ($event.target as HTMLInputElement).value)" />
-          <button class="icon-btn" :title="t('settings.browse')" :aria-label="t('settings.browse')" @click="emit('browse')"><FolderOpen :size="13" /></button>
+          <button class="icon-btn" :title="t('settings.browse')" :aria-label="t('settings.browse')" @click="emit('browse', i)"><FolderOpen :size="13" /></button>
           <button class="icon-btn" :title="t('common.delete')" :aria-label="t('common.delete')" @click="delRow(i)"><X :size="13" /></button>
         </div>
         <button class="icon-btn" :title="t('settings.pathAdd')" :aria-label="t('settings.pathAdd')" @click="addRow"><Plus :size="13" /></button>

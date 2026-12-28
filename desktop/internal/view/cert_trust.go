@@ -101,11 +101,10 @@ func ImportLocalCA(dir string) (string, error) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		// Start-Process -Verb RunAs 触发 UAC；路径外层包双引号以支持带空格的安装目录，
-		// 内部单引号按 PowerShell 规则翻倍。
+		// Start-Process -Verb RunAs 触发 UAC；-PassThru 透传 certutil 真实退出码，避免导入失败被吞掉。
 		psQuote := strings.ReplaceAll(p, "'", "''")
-		ps := fmt.Sprintf(`Start-Process -FilePath certutil -ArgumentList '-addstore','-f','ROOT','"%s"' -Verb RunAs -Wait`, psQuote)
-		cmd = exec.Command("powershell", "-NoProfile", "-Command", ps)
+		ps := fmt.Sprintf(`$p = Start-Process -FilePath certutil -ArgumentList '-addstore','-f','ROOT','"%s"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode`, psQuote)
+		cmd = exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
 	case "linux":
 		script := fmt.Sprintf(`cp --no-dereference %s /usr/local/share/ca-certificates/fast-https-local-ca.crt && update-ca-certificates`, shellQuote(p))
 		cmd = exec.Command("pkexec", "sh", "-c", script)

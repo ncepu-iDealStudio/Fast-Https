@@ -213,7 +213,8 @@ func InspectAgent(dir string) AgentPanel {
 		s.Agent, s.Problem = "external", "external"
 		return s
 	}
-	if otherMonitor(dir, s.MonitorDir, mo.PID) {
+	monStatus, monStatusErr := queryMonitorStatus(dir, s.MonitorDir)
+	if monStatusErr == nil && monStatus.PID != mo.PID && processPresent(monStatus.PID) {
 		s.Monitor, s.Problem = "external", "external"
 		return s
 	}
@@ -222,7 +223,7 @@ func InspectAgent(dir string) AgentPanel {
 	}
 	if mo.PID > 0 {
 		s.EffectiveMS = mo.IntervalMS
-		if ok, at := monitorReady(dir, mo); ok {
+		if ok, at := monitorReadyFrom(monStatus, monStatusErr, mo); ok {
 			s.LastCollect = at
 		}
 	}
@@ -258,19 +259,28 @@ func MonitorOutput(dir string) string {
 	return ""
 }
 
-func otherMonitor(dir, output string, owned int) bool {
-	m, _, err := cli.RunJSONWithMonitorDir[struct{ PID int }](dir, output, "monitor", "status")
-	return err == nil && m.PID != owned && processPresent(m.PID)
+type monitorStatusSnapshot struct {
+	PID     int
+	Healthy bool
+	At      string `json:"last_collect_at"`
+}
+
+func queryMonitorStatus(dir, output string) (monitorStatusSnapshot, error) {
+	m, _, err := cli.RunJSONWithMonitorDir[monitorStatusSnapshot](dir, output, "monitor", "status")
+	return m, err
+}
+
+func monitorReadyFrom(m monitorStatusSnapshot, err error, owner workerOwner) (bool, string) {
+	if err != nil {
+		return false, ""
+	}
+	at, e := time.Parse(time.RFC3339Nano, m.At)
+	return e == nil && m.PID == owner.PID && m.Healthy && !at.Before(owner.Started.Truncate(time.Second)) && recent(at, time.Now(), time.Duration(owner.IntervalMS)*time.Millisecond), m.At
 }
 
 func monitorReady(dir string, owner workerOwner) (bool, string) {
-	m, _, err := cli.RunJSONWithMonitorDir[struct {
-		PID     int
-		Healthy bool
-		At      string `json:"last_collect_at"`
-	}](dir, owner.Output, "monitor", "status")
-	at, e := time.Parse(time.RFC3339Nano, m.At)
-	return err == nil && e == nil && m.PID == owner.PID && m.Healthy && !at.Before(owner.Started.Truncate(time.Second)) && recent(at, time.Now(), time.Duration(owner.IntervalMS)*time.Millisecond), m.At
+	m, err := queryMonitorStatus(dir, owner.Output)
+	return monitorReadyFrom(m, err, owner)
 }
 
 func ManageAgent(dir, action string, seconds int, auto bool, revision string) (AgentPanel, error) {
@@ -362,7 +372,7 @@ func ensureMonitor(dir string, m monitorOptions) error {
 		return fmt.Errorf("paths")
 	}
 	_, owner := workerState(dir, "monitor")
-	if otherMonitor(dir, absolute(dir, m.Dir), owner.PID) {
+	if st, err := queryMonitorStatus(dir, absolute(dir, m.Dir)); err == nil && st.PID != owner.PID && processPresent(st.PID) {
 		return fmt.Errorf("external")
 	}
 	if err := startWorker(dir, "monitor", absolute(dir, m.Dir), m.IntervalMS); err != nil {

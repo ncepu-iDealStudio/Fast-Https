@@ -87,7 +87,16 @@ export interface LogPage {
 }
 
 export interface CertTrustGuide {
-  [key: string]: string;
+  platform?: string;
+  platformLabel?: string;
+  risk?: string;
+  certPath?: string;
+  keyPath?: string;
+  dirPath?: string;
+  exists?: boolean;
+  steps?: string[];
+  command?: string;
+  [key: string]: unknown;
 }
 
 /** DesktopService 契约（与 REFACTOR-BASELINE.md 的 Service 清单一致）。 */
