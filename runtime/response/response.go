@@ -3,6 +3,7 @@ package response
 
 import (
 	"fmt"
+	"io"
 	"net/textproto"
 	"sort"
 	"strconv"
@@ -42,6 +43,11 @@ type Response struct {
 	Headers    map[string]string
 	SetCookies []string
 	Body       []byte
+	// BodyReader 用于 HTTP/2 等不能直接写底层 socket 的流式大响应（如静态大文件）。
+	// 非空时由写出层流式拷贝并负责关闭，避免整文件读入内存（STA-005）。
+	BodyReader io.ReadCloser
+	// BodyLength > 0 时限制从 BodyReader 读取的最大字节数（用于 Range 响应）。
+	BodyLength int64
 }
 
 func ResponseInit() *Response {
