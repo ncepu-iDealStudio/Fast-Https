@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -62,6 +63,10 @@ func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnD
 		return 0, st.auditCertFailure("cert list JSON is not ok", now)
 	}
 	st.lastCertErr, st.lastCertErrAt = "", time.Time{}
+	// 延迟最多扫描一次 events.jsonl，并优先按 SQLite agent_event 去重，
+	// 既避免每张快到期证书重复整文件读入 10 MiB，也在日志轮转后仍能识别已报告证书。
+	var monitorCertEvents []reportedCertEvent
+	monitorLoaded := false
 	added := 0
 	for _, item := range envelope.Data.Certificates {
 		if item.DaysLeft == nil {
@@ -74,7 +79,14 @@ func (st *Store) pollCerts(ctx context.Context, monitorDir, binary string, warnD
 			continue
 		}
 		name := certName(item)
-		if certAlreadyReported(monitorDir, item) {
+		if st.certAlreadyInStore(item) {
+			continue
+		}
+		if !monitorLoaded {
+			monitorCertEvents = loadReportedCertEvents(monitorDir)
+			monitorLoaded = true
+		}
+		if matchReportedCert(monitorCertEvents, item) {
 			continue
 		}
 		id := certEventID(name, item.NotAfter)
@@ -125,33 +137,101 @@ func certEventID(name, notAfter string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func certAlreadyReported(monitorDir string, item certItem) bool {
-	path := filepath.Join(monitorDir, eventsFile)
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+type reportedCertEvent struct {
+	name     string
+	notAfter string
+}
+
+func (st *Store) certAlreadyInStore(item certItem) bool {
+	if st == nil || st.db == nil {
 		return false
 	}
-	raw, err := os.ReadFile(path)
+	name := certName(item)
+	id := certEventID(name, item.NotAfter)
+	var exists int
+	if err := st.db.QueryRow(`SELECT 1 FROM agent_event WHERE event_id = ? LIMIT 1`, id).Scan(&exists); err == nil {
+		return true
+	}
+	// 同时检查 Monitor 侧已经写入 agent_event 的同类证书过期事件（即便 events.jsonl 已轮转）。
+	base := ""
+	if item.File != "" {
+		base = filepath.Base(item.File)
+	}
+	rows, err := st.db.Query(`SELECT summary FROM agent_event WHERE monitor_type = 'certificate_expiring' ORDER BY rowid DESC LIMIT 256`)
 	if err != nil {
 		return false
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		ev, err := parseLine(line)
-		if err != nil || ev.Type != "certificate_expiring" {
+	defer rows.Close()
+	for rows.Next() {
+		var summary string
+		if rows.Scan(&summary) != nil {
 			continue
 		}
-		name, ok := strings.CutPrefix(ev.Message, "certificate expiring: ")
+		evName, ok := extractCertNameFromMessage(summary)
 		if !ok {
 			continue
 		}
-		name, _, ok = strings.Cut(name, " days_left=")
-		if !ok || name == "" || (name != certName(item) && (item.File == "" || name != filepath.Base(item.File))) {
-			continue
-		}
-		if ev.NotAfter == "" || ev.NotAfter == item.NotAfter {
+		if evName == name || (base != "" && evName == base) {
 			return true
 		}
-		a, e1 := time.Parse(time.RFC3339, ev.NotAfter)
+	}
+	return false
+}
+
+func extractCertNameFromMessage(msg string) (string, bool) {
+	name, ok := strings.CutPrefix(msg, "certificate expiring: ")
+	if !ok {
+		return "", false
+	}
+	name, _, ok = strings.Cut(name, " days_left=")
+	if !ok || name == "" {
+		return "", false
+	}
+	return name, true
+}
+
+func loadReportedCertEvents(monitorDir string) []reportedCertEvent {
+	path := filepath.Join(monitorDir, eventsFile)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var out []reportedCertEvent
+	for sc.Scan() {
+		ev, err := parseLine(sc.Text())
+		if err != nil || ev.Type != "certificate_expiring" {
+			continue
+		}
+		name, ok := extractCertNameFromMessage(ev.Message)
+		if !ok {
+			continue
+		}
+		out = append(out, reportedCertEvent{name: name, notAfter: ev.NotAfter})
+	}
+	return out
+}
+
+func matchReportedCert(reported []reportedCertEvent, item certItem) bool {
+	wantName := certName(item)
+	wantBase := ""
+	if item.File != "" {
+		wantBase = filepath.Base(item.File)
+	}
+	for _, ev := range reported {
+		if ev.name != wantName && (wantBase == "" || ev.name != wantBase) {
+			continue
+		}
+		if ev.notAfter == "" || ev.notAfter == item.NotAfter {
+			return true
+		}
+		a, e1 := time.Parse(time.RFC3339, ev.notAfter)
 		b, e2 := time.Parse(time.RFC3339, item.NotAfter)
 		if e1 == nil && e2 == nil && a.Equal(b) {
 			return true

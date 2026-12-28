@@ -22,6 +22,9 @@ func desktopInfo(c Config) desktopProfile {
 func restrictDesktop(c *Config) {
 	c.desktopSession = true
 	c.AutoRestartHang = false
+	c.AutoRateLimit = false
+	c.AutoRevokeRateLimit = false
+	c.AllowManualAdjustment = false
 	c.ModelAnalysis = false
 	c.ModelDisabled = true
 	c.ModelURL, c.ModelExternalURL, c.ModelKey, c.ModelExternalKey = "", "", "", ""

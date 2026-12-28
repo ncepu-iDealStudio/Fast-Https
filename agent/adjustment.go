@@ -732,14 +732,19 @@ ORDER BY created_at`)
 		if updateConfigGen && live != nil {
 			newGen = live.ConfigGeneration
 		}
-		if _, err := tx.Exec(`
+		res, err := tx.Exec(`
 UPDATE agent_adjustment
 SET status = ?, config_generation = ?, updated_at = ?, review_reason = CASE WHEN ? <> '' THEN ? ELSE review_reason END,
     revoked_at = CASE WHEN ? <> '' THEN ? ELSE revoked_at END
 WHERE adjustment_id = ? AND status = ?`,
-			nextStatus, newGen, at, reason, reason, revokedAt, revokedAt, r.id, r.status); err != nil {
+			nextStatus, newGen, at, reason, reason, revokedAt, revokedAt, r.id, r.status)
+		if err != nil {
 			_ = tx.Rollback()
 			return results, err
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil || n == 0 {
+			_ = tx.Rollback()
+			continue
 		}
 		if err := appendAudit(tx, at, r.taskID, "adjustment_reconcile", map[string]any{
 			"adjustment_id": r.id,

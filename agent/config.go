@@ -144,7 +144,9 @@ func applyEnv(cfg *Config) {
 
 func mergeConfig(cfg *Config, file Config) {
 	cfg.AutoRestartHang = file.AutoRestartHang
-	cfg.AllowManualAdjustment = file.AllowManualAdjustment
+	if file.AllowManualAdjustment {
+		cfg.AllowManualAdjustment = true
+	}
 	if strings.TrimSpace(file.PermissionPreset) != "" {
 		cfg.PermissionPreset = strings.TrimSpace(file.PermissionPreset)
 	}
@@ -273,7 +275,12 @@ func (cfg Config) automationConfig() (Config, error) {
 		cfg.AutoRestartHang, cfg.HealthPort = fresh.AutoRestartHang, fresh.HealthPort
 	}
 	cfg.EmergencyPaused = fresh.EmergencyPaused
-	cfg.AutoRateLimit, cfg.AutoRevokeRateLimit = fresh.AutoRateLimit, fresh.AutoRevokeRateLimit
+	if !cfg.desktopSession {
+		cfg.AutoRateLimit, cfg.AutoRevokeRateLimit = fresh.AutoRateLimit, fresh.AutoRevokeRateLimit
+	} else {
+		cfg.AutoRateLimit, cfg.AutoRevokeRateLimit = false, false
+		cfg.AllowManualAdjustment = false
+	}
 	cfg.AutoRateMin, cfg.AutoRateMax = fresh.AutoRateMin, fresh.AutoRateMax
 	cfg.AutoMaxDurationSecs, cfg.AutoCooldownSecs, cfg.AutoMaxExecPerHour = fresh.AutoMaxDurationSecs, fresh.AutoCooldownSecs, fresh.AutoMaxExecPerHour
 	return cfg, nil
