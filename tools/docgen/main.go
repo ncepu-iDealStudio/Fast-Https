@@ -202,9 +202,27 @@ func Render(md []byte, version string) string {
 
 func renderInline(s string) string {
 	out := html.EscapeString(s)
-	out = reCodeSpan.ReplaceAllString(out, "<code>$1</code>")
+	// 先把行内代码片段抽成占位符，避免后续粗体/链接正则污染代码里的 ** 或 [text](url)。
+	var codes []string
+	out = reCodeSpan.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reCodeSpan.FindStringSubmatch(m)
+		idx := len(codes)
+		codes = append(codes, "<code>"+sub[1]+"</code>")
+		return fmt.Sprintf("\x00CODE%d\x00", idx)
+	})
 	out = reBold.ReplaceAllString(out, "<strong>$1</strong>")
-	out = reLink.ReplaceAllString(out, `<a href="$2">$1</a>`)
+	out = reLink.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reLink.FindStringSubmatch(m)
+		text, href := sub[1], strings.TrimSpace(sub[2])
+		lower := strings.ToLower(href)
+		if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "data:") {
+			return text
+		}
+		return `<a href="` + href + `">` + text + `</a>`
+	})
+	for i, code := range codes {
+		out = strings.ReplaceAll(out, fmt.Sprintf("\x00CODE%d\x00", i), code)
+	}
 	return out
 }
 
