@@ -195,11 +195,16 @@ func (l *Listener) Cfgs() []ListenCfg {
 // default_server：Host 不匹配任何 server_name 时用它，否则用 IP 或
 // 别名访问会整站 404。Cfg 按配置顺序追加，首项即第一个 server 块。
 func (l *Listener) DefaultHosts() []ListenCfg {
-	cfgs := l.Cfgs()
-	if len(cfgs) == 0 {
+	if s := l.cur.Load(); s != nil {
+		if len(s.Cfg) == 0 {
+			return nil
+		}
+		return s.HostMap[s.Cfg[0].ServerName]
+	}
+	if len(l.Cfg) == 0 {
 		return nil
 	}
-	return l.Hosts()[cfgs[0].ServerName]
+	return l.HostMap[l.Cfg[0].ServerName]
 }
 
 // BeginRequest 标记该端口上一条请求开始处理。

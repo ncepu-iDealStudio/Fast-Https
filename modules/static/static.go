@@ -311,7 +311,8 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		writeHeader(&rr, 200, "OK")
 	}
 	rr.Res.SetHeader("Content-Type", contentType)
-	rr.Res.SetHeader("Content-Length", strconv.Itoa(int(payloadLen)))
+	rr.Res.SetHeader("Content-Length", strconv.FormatInt(payloadLen, 10))
+	rr.Res.SetHeader("Accept-Ranges", "bytes")
 	rr.Res.SetHeader("Last-Modified", lastModified)
 	if !stream {
 		rr.Res.SetHeader("Content-Encoding", encoding)
@@ -554,19 +555,26 @@ func staticPathInRoot(root, rooted string) (string, bool) {
 		// 才能做前缀校验。
 		full = filepath.Clean(normalized)
 	}
-	if full != rootAbs && !strings.HasPrefix(full, rootAbs+string(filepath.Separator)) {
+	prefix := rootAbs
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if full != rootAbs && !strings.HasPrefix(full, prefix) {
 		return "", false
 	}
 	return full, true
 }
 
 // normalizeWindowsPath 按 Windows 打开文件时的语义逐段裁剪尾点与尾空格，
-// 并拒绝保留设备名。ok=false 表示该路径命中保留设备名或裁剪后为空。
+// 拒绝保留设备名与卷标之后的冒号（防止 NTFS ADS `::$DATA` 或 `CON:foo` 绕过）。
 func normalizeWindowsPath(full string) (string, bool) {
 	parts := strings.Split(full, string(filepath.Separator))
 	for i, part := range parts {
 		if part == "" || part == "." || part == ".." {
 			continue
+		}
+		if i > 0 && strings.ContainsRune(part, ':') {
+			return "", false
 		}
 		trimmed := strings.TrimRight(part, ". ")
 		if trimmed == "" {
@@ -581,10 +589,10 @@ func normalizeWindowsPath(full string) (string, bool) {
 }
 
 // reservedDeviceName 报告该路径段是否命中 Windows 保留设备名。
-// Windows 只看第一个点之前的部分，因此 CON.txt 同样保留。
+// Windows 只看第一个点或冒号之前的部分，因此 CON.txt / CON:foo 同样保留。
 func reservedDeviceName(segment string) bool {
 	name := segment
-	if i := strings.IndexByte(name, '.'); i >= 0 {
+	if i := strings.IndexAny(name, ".:"); i >= 0 {
 		name = name[:i]
 	}
 	name = strings.ToUpper(name)

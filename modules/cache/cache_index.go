@@ -43,7 +43,11 @@ func (idx *CacheIndex) Touch(key string) (*CacheNode, bool) {
 	if !found {
 		return nil, false
 	}
-	node.Expire = int(time.Now().Unix()) + node.Valid
+	now := int(time.Now().Unix())
+	if now > node.Expire {
+		return nil, false
+	}
+	node.Expire = now + node.Valid
 	return node, true
 }
 

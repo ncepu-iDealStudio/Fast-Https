@@ -31,9 +31,9 @@ func upstreamServerName(addr string, sslCfg config.ProxySSL) string {
 		return sni
 	}
 	if host, _, err := net.SplitHostPort(addr); err == nil {
-		return host
+		return strings.Trim(host, "[]")
 	}
-	return addr
+	return strings.Trim(addr, "[]")
 }
 
 // upstreamPoolKey 生成连接池分桶键。

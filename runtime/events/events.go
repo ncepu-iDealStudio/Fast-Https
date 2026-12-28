@@ -239,6 +239,8 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	}
 
 	// 头可能分多次到达：读完整或判非法为止。
+	// 整体头部读取截止时间：防止 Slowloris 每次 1 字节无限刷新 ReadTimeout。
+	headerDeadline := time.Now().Add(config.Current().Limit.ReadTimeoutDuration())
 	for {
 		parse := rr.Req.ParseHeader(byte_row)
 		if parse == request.RequestOk {
@@ -265,7 +267,7 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 			rejectHeaderTooLarge(ev)
 			return 0
 		}
-		ev.Conn.SetReadDeadline(time.Now().Add(config.Current().Limit.ReadTimeoutDuration()))
+		ev.Conn.SetReadDeadline(headerDeadline)
 		n, err := ev.Conn.Read(rr.ReqBuf)
 		if err != nil || n == 0 {
 			metrics.NoteAborted()
@@ -280,6 +282,16 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 
 	// parse host
 	rr.Req.ParseHost(ev.LisInfo)
+
+	// 声明的 Content-Length 已超限时直接 413，不等读完整个 body（与 HTTP/2 行为一致）。
+	if clStr := rr.Req.GetContentLength(); clStr != "" {
+		if limit := maxBodySize(); limit > 0 {
+			if cl, err := strconv.Atoi(strings.TrimSpace(clStr)); err == nil && cl > limit {
+				rejectTooLargeBody(ev)
+				return 0
+			}
+		}
+	}
 
 	// Expect: 100-continue：客户端在收到 100 之前不会发正文，必须在读 body
 	// 前先回中间响应。声明的 Content-Length 已超限时直接 413、不发 100，

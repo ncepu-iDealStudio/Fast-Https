@@ -362,14 +362,13 @@ func (CC *CacheContainer) hotPut(key string, entry *CacheEntry) {
 		he.entry = entry
 		CC.hotBytes += hotSize(he)
 		CC.hotOrder.MoveToFront(he.element)
-		return
+	} else {
+		he := &hotEntry{key: key, entry: entry}
+		he.element = CC.hotOrder.PushFront(he)
+		CC.hot[key] = he
+		CC.hotEntries++
+		CC.hotBytes += hotSize(he)
 	}
-
-	he := &hotEntry{key: key, entry: entry}
-	he.element = CC.hotOrder.PushFront(he)
-	CC.hot[key] = he
-	CC.hotEntries++
-	CC.hotBytes += hotSize(he)
 
 	for (CC.hotEntries > CC.hotCap || CC.hotBytes > CC.hotCapByte) && CC.hotOrder.Len() > 0 {
 		oldest := CC.hotOrder.Back()

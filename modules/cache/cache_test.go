@@ -47,14 +47,21 @@ func TestReadRefreshesExpire(t *testing.T) {
 	if !ok {
 		t.Fatal("index entry missing")
 	}
-	node.Expire = 1
+	near := int(time.Now().Unix()) + 1
+	node.Expire = near
 
 	if _, ok := GCacheContainer.ReadCache(key); !ok {
 		t.Fatal("expected a cache hit")
 	}
-	refreshed, _ := GCacheContainer.Index.Touch(key)
-	if refreshed.Expire <= 1 {
-		t.Errorf("Expire = %d, want it refreshed past 1", refreshed.Expire)
+	refreshed, ok := GCacheContainer.Index.Touch(key)
+	if !ok || refreshed.Expire <= near {
+		t.Errorf("Expire = %d, want it refreshed past %d", refreshed.Expire, near)
+	}
+
+	// 已过期条目不得因读取而复活续期。
+	refreshed.Expire = 1
+	if _, ok := GCacheContainer.ReadCache(key); ok {
+		t.Fatal("expired entry must not resurrect on read")
 	}
 }
 

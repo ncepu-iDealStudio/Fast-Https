@@ -248,18 +248,27 @@ func (r *Request) byteRow(target string) []byte {
 	if proto == "HTTP/2" || proto == "HTTP/3" {
 		proto = "HTTP/1.1"
 	}
-	rowStr := r.Method + " " +
-		encodeRequestTarget(target) + " " +
-		proto + "\r\n"
+	encodedTarget := encodeRequestTarget(target)
+	est := len(r.Method) + 1 + len(encodedTarget) + 1 + len(proto) + 4 + r.Body.Len()
 	for k, v := range r.Headers {
-		rowStr = rowStr + k + ": " + v + "\r\n"
+		est += len(k) + len(v) + 4
 	}
-	rowStr = rowStr + "\r\n"
-
-	rowByte := []byte(rowStr)
-	rowByte = append(rowByte, r.Body.Bytes()...)
-
-	return rowByte
+	buf := make([]byte, 0, est)
+	buf = append(buf, r.Method...)
+	buf = append(buf, ' ')
+	buf = append(buf, encodedTarget...)
+	buf = append(buf, ' ')
+	buf = append(buf, proto...)
+	buf = append(buf, '\r', '\n')
+	for k, v := range r.Headers {
+		buf = append(buf, k...)
+		buf = append(buf, ':', ' ')
+		buf = append(buf, v...)
+		buf = append(buf, '\r', '\n')
+	}
+	buf = append(buf, '\r', '\n')
+	buf = append(buf, r.Body.Bytes()...)
+	return buf
 }
 
 // encodeRequestTarget 对重建 HTTP/1.1 请求行时不能裸写的字节（空格、控制字符、非 ASCII）

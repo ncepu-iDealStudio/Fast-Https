@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"fast-https/core"
@@ -52,10 +53,14 @@ func parseBasicAuth(basic string) (string, string, bool) {
 	return string(decoded[:i]), string(decoded[i+1:]), true
 }
 
-// credentialsMatch 用常数时间比较，避免用户名/密码的时序侧信道。
+// credentialsMatch 对用户名和密码先哈希定长再按位与常数时间比较，
+// 消除长度差异和短路 && 带来的计时侧信道。
 func credentialsMatch(cfg *listener.ListenCfg, username, pswd string) bool {
-	return subtle.ConstantTimeCompare([]byte(username), []byte(cfg.Auth.User)) == 1 &&
-		subtle.ConstantTimeCompare([]byte(pswd), []byte(cfg.Auth.Pswd)) == 1
+	u1 := sha256.Sum256([]byte(username))
+	u2 := sha256.Sum256([]byte(cfg.Auth.User))
+	p1 := sha256.Sum256([]byte(pswd))
+	p2 := sha256.Sum256([]byte(cfg.Auth.Pswd))
+	return (subtle.ConstantTimeCompare(u1[:], u2[:]) & subtle.ConstantTimeCompare(p1[:], p2[:])) == 1
 }
 
 func unauthorized(cfg *listener.ListenCfg, ev *core.Event) {

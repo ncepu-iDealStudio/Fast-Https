@@ -6,7 +6,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fast-https/config"
@@ -17,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -182,10 +185,14 @@ func parseAccountKey(data []byte) (crypto.Signer, error) {
 	return signer, nil
 }
 
-// accountDirName 把目录 URL 转成稳定的目录名，便于人工排查缓存。
+// accountDirName 把目录 URL 转成跨平台安全的稳定目录名（Windows 禁止目录名含 ':'），
+// 并附带完整 URL 短哈希防止同主机不同目录路径冲突。
 func accountDirName(directory string) string {
+	sum := sha256.Sum256([]byte(directory))
+	suffix := hex.EncodeToString(sum[:4])
 	if u, err := url.Parse(directory); err == nil && u.Host != "" {
-		return u.Host
+		safeHost := strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(u.Host)
+		return safeHost + "-" + suffix
 	}
-	return "ca"
+	return "ca-" + suffix
 }

@@ -145,14 +145,14 @@ func (l *safeLogRateLimiter) allow(key string) (emit bool, prevSuppressed int) {
 	defer l.mu.Unlock()
 
 	if len(l.buckets) >= logLimiterMaxKeys {
-		// 淘汰过期槽位；若仍满则清空保护内存上限。
+		// 淘汰过期槽位；若淘汰后仍满，对新键 fail-closed 抑制日志，避免清表被高基数 IP 绕过限流。
 		for k, b := range l.buckets {
 			if now-b.sec >= 2 {
 				delete(l.buckets, k)
 			}
 		}
-		if len(l.buckets) >= logLimiterMaxKeys {
-			l.buckets = make(map[string]*logBucket)
+		if _, exists := l.buckets[key]; !exists && len(l.buckets) >= logLimiterMaxKeys {
+			return false, 0
 		}
 	}
 

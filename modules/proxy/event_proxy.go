@@ -132,17 +132,30 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 	return p, nil
 }
 
-// normalizeUpstreamAddr 给不带端口的上游地址补默认端口，同时作为
-// 连接池的分组键。
+func (p *Proxy) bindIO() {
+	if p.ProxyType == config.PROXY_HTTPS && p.ProxyTlsConn != nil {
+		p.Read = p.readSSL
+		p.Write = p.writeSSL
+		p.Close = p.closeSSL
+		return
+	}
+	p.Read = p.read
+	p.Write = p.write
+	p.Close = p.close
+}
+
+// normalizeUpstreamAddr 给不带端口的上游地址补默认端口（兼容 IPv6 字面量如 "[::1]"），
+// 同时作为连接池的分组键。
 func normalizeUpstreamAddr(addr string, proxyType int) string {
-	if strings.Contains(addr, ":") {
+	if _, _, err := net.SplitHostPort(addr); err == nil {
 		return addr
 	}
+	host := strings.Trim(addr, "[]")
 	if proxyType == int(config.PROXY_HTTPS) {
-		return addr + ":443"
+		return net.JoinHostPort(host, "443")
 	}
 	if proxyType == int(config.PROXY_HTTP) {
-		return addr + ":80"
+		return net.JoinHostPort(host, "80")
 	}
 	logging.PrintErr("--proxy cant not set addr")
 	return addr
@@ -159,7 +172,8 @@ func (p *Proxy) ProxyInit(ev *core.Event) error {
 	p.ProxyConn = fresh.ProxyConn
 	p.ProxyTlsConn = fresh.ProxyTlsConn
 	p.poolKey = fresh.poolKey
-	p.Read, p.Write, p.Close = fresh.Read, fresh.Write, fresh.Close
+	p.closed = false
+	p.bindIO()
 	p.ProxyNeedClose = false
 	p.ev = ev
 	return nil
@@ -447,6 +461,7 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 		fresh.ev = p.ev
 		fresh.ProxyNeedCache = p.ProxyNeedCache
 		*p = *fresh
+		p.bindIO()
 		return p.sendToUpstreamServer(req_data)
 	}
 

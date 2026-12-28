@@ -331,7 +331,7 @@ func TestBodyTimeoutAndTooLarge(t *testing.T) {
 		server, client := net.Pipe()
 		t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
 		go func() {
-			_, _ = client.Write([]byte("POST /ok HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100\r\n\r\n"))
+			_, _ = client.Write([]byte("POST /ok HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\n"))
 		}()
 		ev := core.NewEvent(&listener.Listener{}, server)
 		ev.EventWrite = EventWrite
@@ -352,18 +352,17 @@ func TestBodyTimeoutAndTooLarge(t *testing.T) {
 		ev.EventWrite = EventWrite
 		// 超限会先回 413 再关连接；net.Pipe 是同步的，没人读就会把
 		// handler 卡在写上，所以这里必须有消费者
+		respCh := make(chan string, 1)
 		go func() {
 			_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
-			_, _ = io.Copy(io.Discard, client)
+			raw, _ := io.ReadAll(client)
+			respCh <- string(raw)
 		}()
 		done := make(chan int, 1)
 		go func() { done <- parseRequest(ev, filters.NewFilter()) }()
 		time.Sleep(20 * time.Millisecond)
+		// 声明的 Content-Length 已超限，收到请求头后应立刻回 413，不等客户端发正文。
 		if _, err := client.Write([]byte("POST /ok HTTP/1.1\r\nHost: example.com\r\nContent-Length: 100\r\n\r\n")); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(20 * time.Millisecond)
-		if _, err := client.Write([]byte("0123456789abcdefxxxx")); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -373,6 +372,9 @@ func TestBodyTimeoutAndTooLarge(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("parseRequest timed out")
+		}
+		if resp := <-respCh; !strings.Contains(resp, "413") {
+			t.Fatalf("expected 413 response, got %q", resp)
 		}
 		if metrics.AbortedTotal() != 1 || metrics.ParseErrorsTotal() != 0 || metrics.RequestsTotal() != 0 {
 			t.Fatalf("aborted=%d parse_errors=%d requests=%d",
