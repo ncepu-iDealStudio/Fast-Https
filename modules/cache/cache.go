@@ -33,12 +33,14 @@ type CacheHead CacheNode
 
 // CacheEntry 是一条缓存的完整内容，可直接还原成响应。
 type CacheEntry struct {
-	Head      CacheHead
-	FirstLine string            // 例如 HTTP/1.1 200 OK
-	Status    int               // 状态码，用于访问日志
-	Headers   map[string]string // 已剔除逐跳头
-	Data      []byte
-	Size      int
+	Head       CacheHead
+	FirstLine  string            // 例如 HTTP/1.1 200 OK
+	Status     int               // 状态码，用于访问日志
+	Headers    map[string]string // 已剔除逐跳头
+	Data       []byte
+	Size       int
+	VaryFields []string          // 规范化、排序去重后的 Vary 请求头名列表
+	VaryValues map[string]string // 写入时对应 Vary 请求头的值快照
 }
 
 // 热条目内存副本的容量上限：条数与字节双限制，超限按 LRU 淘汰。
