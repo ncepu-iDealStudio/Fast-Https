@@ -13,16 +13,19 @@ import (
 	"strings"
 )
 
-const eventsFile = "events.jsonl"
+const (
+	eventsFile        = "events.jsonl"
+	maxEventLineBytes = 2 << 20 // 2 MiB，防止无换行畸形文件触发 ReadBytes OOM
+)
 
 // readNewLines 从 offset 读取完整行。
 // prefix 优先是文件身份（Unix 的 dev:inode，Windows 的卷和文件索引）。
 // 身份变了就从 0 读，哪怕新文件比旧偏移更长。读不到身份时才退回比较文件开头。
-// 文件变短时同样从 0 读。返回新偏移、新的身份或开头标记，以及每一行文本。
+// 文件变短（原地截断）时仅从当前文件 0 读，不回扫历史轮转归档。返回新偏移、新的身份或开头标记，以及每一行文本。
 func readNewLines(monitorDir string, offset int64, prefix string) (int64, string, []string, error) {
 	path := filepath.Join(monitorDir, eventsFile)
-	next, identity, lines, rotated, err := readFileLines(path, offset, prefix)
-	if err != nil || !rotated || prefix == "" {
+	next, identity, lines, replaced, err := readFileLines(path, offset, prefix)
+	if err != nil || !replaced || prefix == "" {
 		return next, identity, lines, err
 	}
 	// 停机时可能已经轮转多次。先补读原文件末尾及后续归档，再提交当前文件游标。
@@ -71,6 +74,11 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 		return offset, prefix, nil, false, err
 	}
 	defer f.Close()
+	// 使用已打开句柄的 f.Stat() 获取大小，消除 Lstat->Open 之间的轮转 TOCTOU。
+	finfo, err := f.Stat()
+	if err != nil {
+		return offset, prefix, nil, false, err
+	}
 	id, hasID := fileIdentity(f)
 	replaced := false
 	if hasID {
@@ -81,8 +89,7 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 	} else {
 		replaced = hashReplaced
 	}
-	rotated := replaced || info.Size() < offset
-	if rotated {
+	if replaced || finfo.Size() < offset {
 		offset = 0
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
@@ -91,8 +98,8 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 	r := bufio.NewReader(f)
 	var lines []string
 	for {
-		line, err := r.ReadBytes('\n')
-		if len(line) > 0 && line[len(line)-1] == '\n' {
+		line, complete, err := readBoundedLine(r, maxEventLineBytes)
+		if complete {
 			offset += int64(len(line))
 			text := string(line[:len(line)-1])
 			if len(text) > 0 && text[len(text)-1] == '\r' {
@@ -112,11 +119,41 @@ func readFileLines(path string, offset int64, prefix string) (int64, string, []s
 					}
 				}
 			}
-			return offset, prefix, lines, rotated, nil
+			return offset, prefix, lines, replaced, nil
 		}
 		if err != nil {
-			return offset, prefix, lines, rotated, err
+			return offset, prefix, lines, replaced, err
 		}
+	}
+}
+
+// readBoundedLine 最多读取 maxBytes 字节以查找 '\n'；超长行丢弃并跳过至行尾，防止 OOM。
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf []byte
+	exceeded := false
+	for {
+		frag, err := r.ReadSlice('\n')
+		if !exceeded {
+			if len(buf)+len(frag) > maxBytes {
+				exceeded = true
+				buf = nil
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			if err == io.EOF {
+				return buf, false, io.EOF
+			}
+			return nil, false, err
+		}
+		if exceeded {
+			return []byte("\n"), true, nil
+		}
+		return buf, len(buf) > 0 && buf[len(buf)-1] == '\n', nil
 	}
 }
 

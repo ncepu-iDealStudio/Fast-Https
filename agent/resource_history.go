@@ -293,6 +293,13 @@ func (st *Store) startHistoryWithSpace(dir string, space func(string) (uint64, b
 			}
 			if err == nil {
 				err = budget.write(db, record, time.Now())
+				if err != nil && sqliteFull(err) {
+					// 触及页数上限时先独立提交紧急裁剪释放页面，再重试写入，避免永久陷入 SQLITE_FULL 死循环。
+					if trimErr := trimHistoryEmergency(db); trimErr == nil {
+						budget = historyBudget{}
+						err = budget.write(db, record, time.Now())
+					}
+				}
 				if err != nil && !sqliteBusy(err) {
 					_ = db.Close()
 					db = nil
@@ -314,7 +321,8 @@ func openHistory(dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`PRAGMA busy_timeout=200; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA page_size=4096; PRAGMA max_page_count=8192;
+	// 32768 * 4 KiB = 128 MiB，匹配 6 张历史表满额上限，避免多站点场景下频繁触发 SQLITE_FULL。
+	_, err = db.Exec(`PRAGMA busy_timeout=200; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA page_size=4096; PRAGMA max_page_count=32768;
  CREATE TABLE IF NOT EXISTS points(at_ns INTEGER PRIMARY KEY,sample TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rollups_1m(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));
  CREATE TABLE IF NOT EXISTS rollups_1h(bucket_ns INTEGER NOT NULL,instance TEXT NOT NULL,sample TEXT NOT NULL,PRIMARY KEY(bucket_ns,instance));
@@ -329,7 +337,52 @@ func openHistory(dir string) (*sql.DB, error) {
 }
 
 // 只有一个历史写入者。启动和写满剩余名额时才重新计数，过期删除只会提前触发复查。
-type historyBudget struct{ remaining int }
+type historyBudget struct {
+	remaining     int
+	siteRemaining int
+}
+
+func sqliteFull(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database or disk is full") || strings.Contains(msg, "sqlite_full")
+}
+
+// trimHistoryEmergency 在触发 SQLITE_FULL 时执行独立裁剪事务释放旧数据页，打破死循环。
+func trimHistoryEmergency(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("DELETE FROM site_points WHERE rowid IN (SELECT rowid FROM site_points ORDER BY at_ns LIMIT 2048)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM site_rollups_1m WHERE rowid IN (SELECT rowid FROM site_rollups_1m ORDER BY bucket_ns LIMIT 1024)"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM points WHERE at_ns IN (SELECT at_ns FROM points ORDER BY at_ns LIMIT 512)"); err != nil {
+		return err
+	}
+	if err = trimRollupTable(tx, "rollups_1m", rollup1mRows); err != nil {
+		return err
+	}
+	if err = trimRollupTable(tx, "rollups_1h", rollup1hRows); err != nil {
+		return err
+	}
+	if err = trimSiteTable(tx, "site_points", "at_ns", siteRawRows); err != nil {
+		return err
+	}
+	if err = trimSiteTable(tx, "site_rollups_1m", "bucket_ns", siteRollup1m); err != nil {
+		return err
+	}
+	if err = trimSiteTable(tx, "site_rollups_1h", "bucket_ns", siteRollup1h); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Time) error {
 	raw, err := json.Marshal(record.point)
@@ -359,6 +412,53 @@ func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Ti
 	}
 	if _, err = tx.Exec("DELETE FROM site_rollups_1h WHERE bucket_ns < ?", now.Add(-rollup1hAge).UnixNano()); err != nil {
 		return err
+	}
+	// 先裁剪腾出空间再插入，避免满表状态下先 INSERT 触发 SQLITE_FULL 回滚所有删除。
+	remaining := budget.remaining - 1
+	if remaining < 0 {
+		var n int
+		if err = tx.QueryRow("SELECT count(*) FROM points").Scan(&n); err != nil {
+			return err
+		}
+		// 预留 1 行给本次即将写入的记录，确保插入后仍不超过 historyRows。
+		remaining = historyRows - n - 1
+		if remaining < 0 {
+			const batch = 128
+			if _, err = tx.Exec("DELETE FROM points WHERE at_ns IN (SELECT at_ns FROM points ORDER BY at_ns LIMIT ?)", batch-remaining); err != nil {
+				return err
+			}
+			remaining = batch
+		}
+		if err = trimRollupTable(tx, "rollups_1m", rollup1mRows); err != nil {
+			return err
+		}
+		if err = trimRollupTable(tx, "rollups_1h", rollup1hRows); err != nil {
+			return err
+		}
+	}
+	siteRemaining := budget.siteRemaining - len(record.sites)
+	if len(record.sites) > 0 && siteRemaining < 0 {
+		keep := siteRawRows - len(record.sites)
+		if keep < 0 {
+			keep = 0
+		}
+		if err = trimSiteTable(tx, "site_points", "at_ns", keep); err != nil {
+			return err
+		}
+		if err = trimSiteTable(tx, "site_rollups_1m", "bucket_ns", siteRollup1m); err != nil {
+			return err
+		}
+		if err = trimSiteTable(tx, "site_rollups_1h", "bucket_ns", siteRollup1h); err != nil {
+			return err
+		}
+		var sn int
+		if err = tx.QueryRow("SELECT count(*) FROM site_points").Scan(&sn); err != nil {
+			return err
+		}
+		siteRemaining = siteRawRows - sn - len(record.sites)
+		if siteRemaining < 0 {
+			siteRemaining = 0
+		}
 	}
 	inserted := false
 	if record.at >= cutoff && record.at <= now.UnixNano() {
@@ -393,38 +493,9 @@ func (budget *historyBudget) write(db *sql.DB, record historyRecord, now time.Ti
 			}
 		}
 	}
-	remaining := budget.remaining - 1
-	if remaining < 0 {
-		var n int
-		if err = tx.QueryRow("SELECT count(*) FROM points").Scan(&n); err != nil {
-			return err
-		}
-		remaining = historyRows - n
-		if remaining < 0 {
-			const batch = 128
-			if _, err = tx.Exec("DELETE FROM points WHERE at_ns IN (SELECT at_ns FROM points ORDER BY at_ns LIMIT ?)", batch-remaining); err != nil {
-				return err
-			}
-			remaining = batch
-		}
-		if err = trimRollupTable(tx, "rollups_1m", rollup1mRows); err != nil {
-			return err
-		}
-		if err = trimRollupTable(tx, "rollups_1h", rollup1hRows); err != nil {
-			return err
-		}
-		if err = trimSiteTable(tx, "site_points", "at_ns", siteRawRows); err != nil {
-			return err
-		}
-		if err = trimSiteTable(tx, "site_rollups_1m", "bucket_ns", siteRollup1m); err != nil {
-			return err
-		}
-		if err = trimSiteTable(tx, "site_rollups_1h", "bucket_ns", siteRollup1h); err != nil {
-			return err
-		}
-	}
 	if err = tx.Commit(); err == nil {
 		budget.remaining = remaining
+		budget.siteRemaining = siteRemaining
 	}
 	return err
 }

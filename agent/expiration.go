@@ -1,6 +1,8 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -37,8 +39,16 @@ func (s *Store) expireApprovals(now time.Time) error {
 	}
 	for _, id := range ids {
 		var task string
-		if err := tx.QueryRow(`UPDATE agent_task SET status='WAITING_HUMAN',updated_at=?
- WHERE task_id=(SELECT task_id FROM agent_plan WHERE plan_id=?) AND status='WAITING_APPROVAL' RETURNING task_id`, at, id).Scan(&task); err != nil {
+		err := tx.QueryRow(`UPDATE agent_task SET status='WAITING_HUMAN',updated_at=?
+ WHERE task_id=(SELECT task_id FROM agent_plan WHERE plan_id=?) AND status='WAITING_APPROVAL' RETURNING task_id`, at, id).Scan(&task)
+		if errors.Is(err, sql.ErrNoRows) {
+			// 对应任务已离开 WAITING_APPROVAL 或缺失时仍应完成该审批的过期标记，避免整事务回滚卡死后续全部诊断。
+			if err := appendAudit(tx, at, "", "expiration", map[string]any{"plan_id": id, "actor": "agent", "approval": "expired", "reason": "deadline_elapsed_orphan_task"}); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("expire approval %s: %w", id, err)
 		}
 		if err := appendAudit(tx, at, task, "expiration", map[string]any{"plan_id": id, "actor": "agent", "approval": "expired", "status": "WAITING_HUMAN", "reason": "deadline_elapsed"}); err != nil {

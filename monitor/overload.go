@@ -342,16 +342,17 @@ func (t *overloadTracker) Observe(obs Observation, l Latest, eng *Engine) (*Over
 	}
 
 	if !t.overloadActive && t.pressureStreak >= t.confirmWindows {
-		t.overloadActive = true
-		t.recoverStreak = 0
-		t.overloadID = eventID(Event{
+		candID := eventID(Event{
 			Type:    EventHighLoad,
 			Rule:    EventHighLoad,
 			Message: eng.endpoint + " " + obs.At.UTC().Format(time.RFC3339Nano),
 			Summary: summaryOf(obs.Snapshot),
 		})
 		msg := formatOverloadMessage(st, t.confirmWindows, t.interval)
-		if ev, ok := eng.fireWithIncident(obs, EventHighLoad, "warning", msg, summaryOf(obs.Snapshot), t.overloadID, true); ok {
+		if ev, ok := eng.fireWithIncident(obs, EventHighLoad, "warning", msg, summaryOf(obs.Snapshot), candID, true); ok {
+			t.overloadActive = true
+			t.recoverStreak = 0
+			t.overloadID = candID
 			events = append(events, ev)
 		}
 	} else if t.overloadActive && t.recoverStreak >= overloadRecoverWins {
@@ -474,9 +475,7 @@ func (t *overloadTracker) observeDisk(obs Observation, l Latest, eng *Engine, st
 	}
 
 	if !t.diskLowActive && t.diskLowStreak >= diskConfirmStreak {
-		t.diskLowActive = true
-		t.diskRecStreak = 0
-		t.diskID = eventID(Event{
+		candID := eventID(Event{
 			Type:    EventDiskLow,
 			Rule:    EventDiskLow,
 			Message: eng.endpoint + " " + worst.Role + " " + obs.At.UTC().Format(time.RFC3339Nano),
@@ -488,7 +487,13 @@ func (t *overloadTracker) observeDisk(obs Observation, l Latest, eng *Engine, st
 		st.DiskDropBPS = dropBPS
 		msg := fmt.Sprintf("disk %s low space: %.1f%% used, %.1f MiB available",
 			worst.Role, worst.UsedRatio*100, float64(worst.Available)/(1<<20))
-		return eng.fireWithIncident(obs, EventDiskLow, "warning", msg, nil, t.diskID, true)
+		ev, ok := eng.fireWithIncident(obs, EventDiskLow, "warning", msg, nil, candID, true)
+		if ok {
+			t.diskLowActive = true
+			t.diskRecStreak = 0
+			t.diskID = candID
+		}
+		return ev, ok
 	}
 	if t.diskLowActive && t.diskRecStreak >= overloadRecoverWins {
 		oldID := t.diskID

@@ -833,18 +833,31 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 			} `json:"sites"`
 			Upstream *struct {
 				Upstreams []struct {
-					Health string `json:"health"`
+					Health  string `json:"health"`
+					Drained bool   `json:"drained"`
 				} `json:"upstreams"`
 			} `json:"upstream"`
 		} `json:"runtime"`
-		Overload *OverloadEvidence `json:"overload"`
+		Overload           *OverloadEvidence `json:"overload"`
+		MonitorObservation *struct {
+			Overload *OverloadEvidence `json:"overload"`
+			Process  struct {
+				MemoryBytes *uint64 `json:"memory_bytes"`
+			} `json:"process"`
+		} `json:"monitor_observation"`
 	}
 	_ = json.Unmarshal([]byte(task.context), &doc)
 	var obsEv struct {
 		Overload *OverloadEvidence `json:"overload"`
+		Process  struct {
+			MemoryBytes *uint64 `json:"memory_bytes"`
+		} `json:"process"`
 	}
 	_ = json.Unmarshal([]byte(task.observation), &obsEv)
 	ov := doc.Overload
+	if ov == nil && doc.MonitorObservation != nil {
+		ov = doc.MonitorObservation.Overload
+	}
 	if ov == nil {
 		ov = obsEv.Overload
 	}
@@ -861,6 +874,13 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 		ApprovalTTL:      ttl,
 		MemoryGrowth:     d.Classification == "memory_growth",
 		DiskLow:          d.Classification == "disk_low",
+	}
+	if doc.MonitorObservation != nil && doc.MonitorObservation.Process.MemoryBytes != nil && *doc.MonitorObservation.Process.MemoryBytes > 0 {
+		v := *doc.MonitorObservation.Process.MemoryBytes
+		in.ProcessRSSBytes = &v
+	} else if obsEv.Process.MemoryBytes != nil && *obsEv.Process.MemoryBytes > 0 {
+		v := *obsEv.Process.MemoryBytes
+		in.ProcessRSSBytes = &v
 	}
 	if started, err := time.Parse(time.RFC3339Nano, in.ServerStartedAt); in.ServerPID > 0 && err == nil {
 		in.InstanceID = fmt.Sprintf("%d@%s", in.ServerPID, started.UTC().Format(time.RFC3339Nano))
@@ -886,6 +906,9 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 	}
 	if doc.Runtime.Upstream != nil {
 		for _, u := range doc.Runtime.Upstream.Upstreams {
+			if u.Drained {
+				continue
+			}
 			if u.Health == "unhealthy" {
 				in.UpstreamUnhealthy = true
 				break
@@ -894,8 +917,15 @@ func (s *Store) generateAdjustmentsForTask(task openTask, d Diagnosis, now time.
 	}
 	if ov != nil {
 		in.WindowSeconds = ov.WindowSeconds
-		if in.WindowSeconds >= minSustainedSecs {
+		if ov.PressureStreak >= minBadWindows {
+			in.ConsecutiveBad = ov.PressureStreak
+		} else if in.WindowSeconds >= minSustainedSecs {
 			in.ConsecutiveBad = minBadWindows
+		}
+		// Monitor 确认高负载（default 5s*3=15s）后即发出 EventHighLoad，若确认窗口已达连续 3 轮，
+		// 将持续窗折算到不低于最小确认门槛，避免默认 5s 周期下永远无法产出限流/连接数建议。
+		if d.Classification == "overload_sustained" && in.ConsecutiveBad >= minBadWindows && in.WindowSeconds > 0 && in.WindowSeconds < minSustainedSecs {
+			in.WindowSeconds = minSustainedSecs
 		}
 		if ov.QPS != nil {
 			in.QPS = *ov.QPS

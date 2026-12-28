@@ -135,7 +135,13 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	return nil
+	// 幂等补建高频查询/清理索引，避免大表全表扫描。
+	_, err := s.db.Exec(`
+CREATE INDEX IF NOT EXISTS idx_agent_audit_at ON agent_audit(at);
+CREATE INDEX IF NOT EXISTS idx_agent_alert_event_ms ON agent_alert(event_ms);
+CREATE INDEX IF NOT EXISTS idx_agent_alert_incident_phase ON agent_alert(incident, phase);
+CREATE INDEX IF NOT EXISTS idx_agent_adjustment_lookup ON agent_adjustment(kind, target_scope, detected_site, instance_id, status);`)
+	return err
 }
 
 func (s *Store) migrateV7() error {
@@ -345,7 +351,7 @@ func (s *Store) pruneOldRecords(now time.Time) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE agent_task SET context_json = ''
- WHERE status IN ('COMPLETED', 'CANCELLED', 'IGNORED') AND updated_at < ? AND context_json <> ''`, cutoffISO); err != nil {
+ WHERE status IN ('COMPLETED', 'CANCELLED', 'IGNORED', 'FAILED') AND updated_at < ? AND context_json <> ''`, cutoffISO); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_alert
@@ -361,7 +367,7 @@ func (s *Store) pruneOldRecords(now time.Time) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_audit
- WHERE at < ? AND id NOT IN (SELECT id FROM agent_audit ORDER BY id DESC LIMIT ?)`, cutoffISO, agentMinAuditRows); err != nil {
+ WHERE at < ? AND id < COALESCE((SELECT MIN(id) FROM (SELECT id FROM agent_audit ORDER BY id DESC LIMIT ?)), 0)`, cutoffISO, agentMinAuditRows); err != nil {
 		return err
 	}
 	return tx.Commit()

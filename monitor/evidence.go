@@ -56,6 +56,29 @@ type Evidence struct {
 	Overload   *OverloadStatus `json:"overload,omitempty"`
 }
 
+func signalRates(r *Rates) *Rates {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.Latency != nil {
+		lat := *r.Latency
+		lat.Bounds = nil
+		lat.BucketCounts = nil
+		cp.Latency = &lat
+	}
+	return &cp
+}
+
+func signalUpstream(u *UpstreamSummary) *UpstreamSummary {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	cp.ActiveProbes = nil
+	return &cp
+}
+
 func (r *Runner) evidence(obs Observation, l Latest) *Evidence {
 	s := Signal{
 		At:         obs.At,
@@ -65,8 +88,8 @@ func (r *Runner) evidence(obs Observation, l Latest) *Evidence {
 		Probe:      obs.Probe,
 		Memory:     obs.Process.MemoryBytes,
 		CPUCores:   l.Process.CPUCores,
-		Rates:      l.Rates,
-		Upstream:   l.Upstream,
+		Rates:      signalRates(l.Rates),
+		Upstream:   signalUpstream(l.Upstream),
 	}
 	if l.System != nil {
 		s.HostCPU = l.System.CPURatio
