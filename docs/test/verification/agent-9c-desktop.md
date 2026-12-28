@@ -27,7 +27,11 @@
 - **人工备注与脱敏**：`TestAgentManualNoteAndAlertsView` 确认缺少 `--yes` 拒绝写入，写入后读取 `agent task get` 自动脱敏 `token=` 等敏感字段，且原始诊断证据保持不变。
 - **审批与结案守卫**：沿用 `cmd/agent_approve.go` 原有事务与复核约束，存在活动审批（`pending`/`executing`/`review`）时禁止人工结案，过期计划禁止执行。
 
-## 验证边界
+## 2026-12-28 真实进程故障注入与双进程并发摘除实机复核
 
-- 当前 Windows 环境 `CGO_ENABLED=0`，未运行 `go test -race ./...`。
-- 尚未在原生 Wails 窗口执行双窗口并发批准、真实飞书 Webhook 投递与后端乙失效的完整贯穿演练。
+使用真实 `fast-https.exe` + `fast-https-monitor.exe` + `fast-https-agent.exe` 与独立后端甲（19101，200）、后端乙（19102，注入 503）完成实机复演并通过 `go test -race`（GCC 16.2.0）：
+
+- **单次手测与无备用拦截**：`upstream probe` 实测甲返回 `ok=true (HTTP 200)`、乙返回 `ok=false (HTTP 503)`；管理后台仅配后端乙时执行 `upstream drain 127.0.0.1:19102 --yes` 被强制拒绝（`refusing to drain the last upstream`），摘除名单零写入。
+- **补齐备用与双进程并发摘除**：为管理后台补齐健康备用节点甲后，两个独立子进程使用不同 `--request-id` 同时并发执行 `upstream drain 127.0.0.1:19102 --yes`，实测退出码为 **`[0, 10]`**（仅一个成功，第二个命中并发锁冲突），随后 `undrain` 成功恢复。
+- **任务与备注留档**：Agent 捕获故障任务（`agent_tasks_observed=1`），`agent note <task-id> --yes` 写入人工备注成功。
+- **剩余人工项**：真实飞书 Webhook 外网投递与原生 Wails 双窗口手动点击验收。

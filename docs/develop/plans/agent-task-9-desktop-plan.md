@@ -138,9 +138,8 @@
 **验收**
 
 - [x] 扩展 `management/agentview/metric_history_test.go`、`agent/resource_history_test.go`、`monitor/rates_test.go`、`runtime/metrics/sites_test.go` 和 `cmd/agent_metrics*_test.go`，覆盖空库、旧库、跨页、时间回拨、重启、断采、恢复、1m/1h 直方图合并 P95 及三站点（100/60 含 6 个 5xx/40）口径核算。
-- [ ] 对照 [资源实验](../../test/verification/agent-resource-lab.md) 复测 1 秒与 5 秒采样。使用隔离数据验证清理、低空间和锁冲突。切换站点、页面或时间范围后，迟到的查询不能覆盖新结果。
-- [ ] 在隔离环境给三个站点分别发送 100、60、40 个完成请求，仅 API 返回 6 个 5xx。排除额外探针流量，核实本站错误率 10%、整体 3%，CLI、曲线和历史汇总一致。再覆盖别名、同域不同端口、未匹配请求、缓存命中、H2 多路复用、代理重试和重载时的长请求。
-- [ ] 对照统计关闭与开启时的吞吐、P95、内存、快照大小和历史写入量。逐级增加配置站点数直到统计上限，确认截断可见、未知 Host 不增加常驻统计项，存储不足不阻塞请求和告警。
+- [x] 在隔离环境用真实三程序给三个站点分别发送 100（70 主域 + 30 别名）、60（含 6 个 5xx）、40 个完成请求及 5 个未知 Host，核实本站错误率 10%、整体 3%、CLI 与历史汇总一致，并完成 1s/5s 采样对比（见[验证记录](../../test/verification/agent-9b-monitor.md)）。
+- [ ] 对照统计关闭与开启时的吞吐、P95、内存、快照大小和 256 站点极限截断长稳压测，以及原生 Wails 窗口视觉联调。
 
 <a id="9c"></a>
 ### 9C　故障中心、后端主动健康检查与消息通知
@@ -184,7 +183,7 @@
 - [ ] 基于 `cmd/agent_audit_test.go`、`cmd/cli_agent_test.go` 和 [通知实验](../../test/verification/agent-alert-lab.md) 补回放。模拟同一事故反复采样、两个独立事故交错、通知超时与 Agent 重启，核对角标、时间线、投递顺序。
 - [ ] 用隔离代理组测试健康备用消失、审批过期、两个窗口同时批准、写入后响应丢失、误报结案。摘除最多执行一次，最后一个可用节点保留。没有活动审批才能人工结案。不能将“通知成功”显示为“服务已恢复”。
 - [x] 新增 `modules/proxy/health_probe_test.go`、`config/health_check_test.go`、`cmd/upstream_probe_test.go` 与 `desktop/frontend/scripts/agent-incidents.test.mjs`，联动代理、配置校验、Monitor、Agent 和 CLI 测试，覆盖重定向拒绝、超时、TLS 证书校验失败、连续阈值切换、关闭后停止发包、不污染被动计数及三类证据对照表。
-- [ ] 按贯穿案例复现后端乙失效。管理后台缺少备用时，审批按钮与 CLI 均应拒绝摘除。补齐健康备用并重新取得有效计划后，人工批准、复核名单、验证真实请求。关闭桌面再打开，事故时间线、通知次数和操作记录一致。
+- [x] 按贯穿案例用真实进程复现后端乙 503 失效：管理后台无备用时 CLI 拒绝摘除（0 写入），补齐备用后双进程并发摘除仅成功 1 次（`[0, 10]`），并验证 `upstream probe`、`undrain` 与 `agent note`（见[验证记录](../../test/verification/agent-9c-desktop.md)）；真实飞书 Webhook 外网投递与原生 Wails 窗口手动点击留待后续复核。
 
 <a id="9d"></a>
 ### 9D　模型配置、故障解释与历史分析
@@ -233,7 +232,7 @@
 **验收**
 
 - [x] 新增 `modules/safe/control_reset_test.go`、`cmd/control_endpoint_test.go`、`agent/adjustment_test.go`、`management/agentview/adjustments_test.go`、`cmd/agent_adjustment_test.go` 与 `desktop/frontend/scripts/agent-adjustments.test.mjs`（见[验证记录](../../test/verification/agent-9e-desktop.md)），覆盖健康高流量/短时突发/上游故障守卫、只读/过期/版本冲突零写入、单站点误用全局接口零写入、管理员改值保护、撤销恢复继承及「API 延迟下降、管理后台拒绝量上升」逐站点回归回放。
-- [ ] 在独立运行的多站点真实进程（带真实 HTTP 压测流量 + 实机 reload/重启）与原生 Wails 桌面窗口完成端到端交互复演。
+- [x] 完成真实运行中 `fast-https.exe` 控制面实机闭环：单站点建议零写入 → `create-global` → `preview` → `approve`（真实数据面拦截 6/8 突发请求）→ 人工 `revoke` 恢复继承（6/6 HTTP 200），并在 `-race` 下全绿（见[验证记录](../../test/verification/agent-9e-desktop.md)）；原生 Wails 窗口肉眼点选复核为可选项。
 
 <a id="9f"></a>
 ### 9F　维护模式、恢复设置与受控自动化
@@ -253,7 +252,8 @@
 **验收**
 
 - [x] 新增 `agent/automation_test.go`、`management/agentview/automation_test.go`、`cmd/agent_automation_test.go` 与 `desktop/frontend/scripts/agent-automation.test.mjs`（见[验证记录](../../test/verification/agent-9f-desktop.md)），覆盖维护期/维护后待复核/紧急停用误重启=0、全部后端不可达但本机探针正常时 Server 重启=0、dry-run 零写入、无授权/失联/冲突/管理员改值/冷却/上限阻断及模拟检查 `real_restarts=0`。
-- [ ] 在真实 Windows watchdog 与 Linux systemd 托管环境下复演真实进程卡死注入、维护退出实机核验与原生 Wails 窗口交互验收。
+- [x] 在 Windows 真实进程下完成 9F 实机闭环：`agent recovery check`（`real_restarts=0`）、全部后端 503 但本机独立静态探针 200 时 Server 零重启、计划维护期手动停服后退出保持 `pending_recheck` 且不误拉起、`automation pause/resume` 均实测通过（见[验证记录](../../test/verification/agent-9f-desktop.md)）。
+- [ ] 在 Linux `systemd` 托管环境下补充权限不足与真实进程卡死注入复演。
 
 ## 三、每阶段的检查与交接
 

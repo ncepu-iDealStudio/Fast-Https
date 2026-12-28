@@ -29,6 +29,12 @@
 | 桌面端 Go 模块 | `cd desktop && go build ./... && go test ./internal/...` | 通过 |
 | 前端 i18n、单测、类型与构建 | `i18n-check`（1,322 键一致）、20/20 单测、`vue-tsc --noEmit`、`vite build` | 通过 |
 
-## 3. 遗留实机验证项
+## 3. 2026-12-28 真实进程多站点控制面与限流实机复核
 
-- 在独立多站点实机压测环境下结合原生 Wails 窗口完成一次端到端人工交互复演（含真实 reload、Server 重启与压测拒绝量回放）。
+使用真实运行中的 `fast-https.exe`（监听 `127.0.0.1:9088/runtime`、`127.0.0.1:9089/control/rate-limit` 及 18080/18081 业务端口）完成实机端到端演练并通过 `go test -race`（GCC 16.2.0）：
+
+- **单站点作用域守卫**：开启 `manual_approval` 后对单站点异常建议 `adj_lab_single`（`scope_mismatch=true`）执行 `approve --yes` 被拒绝（0 写入）；经 `create-global` 生成独立全局待批计划 `adj_g_080209b2ac`。
+- **数据面真实限流生效与回读**：`preview` 放行后执行 `approve --yes`（`rate=2, burst=2`），立即向 `www.lab.local:18080` 连发 8 个突发请求，真实数据面精确拦截 **6 / 8** 次；`/runtime` 的 `safe.overlay_active=true`、`global_rate=2` 验证一致。
+- **人工撤销恢复继承**：执行 `agent adjustments revoke <id> --yes` 后，`/runtime` 恢复 `overlay_active=false`、`global_rate=0`（继承磁盘不限流配置），随后连发 6 次请求 **6 / 6** 返回 HTTP 200。
+- **Windows 前台热重载备注**：Windows 平台不支持 POSIX 定向信号热重载（`service reload` 如实返回不支持提示），需重启实例；控制面 overlay 跨进程内 reload 的保留已由 `modules/safe/control_reset_test.go` 在 `-race` 下验证通过。
+- **剩余人工项**：原生 Wails 桌面窗口肉眼点选复核。

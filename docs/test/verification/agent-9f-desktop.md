@@ -23,6 +23,11 @@
 | 桌面端 Go 模块 | `cd desktop && go build ./... && go test ./internal/...` | 通过 |
 | 前端 i18n、单测、类型与构建 | `i18n-check`（1,437 键一致）、22/22 单测、`vue-tsc --noEmit`、`vite build` | 通过 |
 
-## 3. 遗留实机验证项
+## 3. 2026-12-28 真实进程 Windows 恢复清单、隔离通道与维护退出实机复核
 
-- 在真实 Windows watchdog 与 Linux systemd 托管环境下复演真实进程卡死注入、维护退出实机核验与原生 Wails 窗口端到端交互。
+使用真实编译出的 `fast-https.exe` + `fast-https-monitor.exe` + `fast-https-agent.exe` 完成实机联调并通过 `go test -race`（GCC 16.2.0）：
+
+- **只读恢复检查清单（零重启）**：针对独立静态健康端口 `18089`（`/fast-https-health.txt` 返回 `200 fast-https-ok`）运行 `agent recovery check --json`，实测 `real_restarts=0`，`independent_static_health`、`local_runtime_endpoint`、`supervisor_and_identity`、`config_validation` 均通过。
+- **四通道隔离验证**：同时将后端甲（19101）与后端乙（19102）全部切为 503 故障，连续请求 `/api/outage` 期间本机静态健康页保持 `200 fast-https-ok`，运行中 `fast-https.exe` PID 全程未变（**0 次误重启**）。
+- **计划维护与手动停服保护**：执行 `agent maintenance start --yes` 后手动停止 `fast-https.exe`，再执行 `agent maintenance end --yes`；退出复核检测到服务未运行，自动转入 `pending_recheck=true` 且保持 `automation_paused=true`，**绝未自动拉起已手动停服的实例**；`agent automation pause/resume --yes` 验证通过。
+- **剩余跨平台项**：Linux `systemd` 权限不足与真实进程卡死注入复演（需 Linux 主机或 WSL2/systemd 环境）。

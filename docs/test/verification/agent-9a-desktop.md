@@ -43,3 +43,13 @@ Remove-Item Env:FASTHTTPS_9A_BIN
 - 窗口自动化没有提供可操作的系统托盘。仍需核对托盘隐藏、从托盘恢复、原生菜单取消与确认，以及离线和受限账号场景。只读文件用例没有覆盖所有 Windows ACL。
 - 本机缺少 GCC，开启 CGO 后仍无法运行 Go 竞态检测。普通测试通过不等于竞态检测通过。
 - 桌面通知设置入口尚未交付。9A 中模型、通知和卡死恢复保持关闭，已有外部托管配置由原托管程序负责。
+
+---
+
+## 2026-12-28 真实四件套打包与无模型解压态实机复核
+
+在 Windows（Go + WinLibs GCC 16.2.0 + Node v26.15.1 + NSIS v3.11 + Wails v3.1.0）下完成真实编译打包与无模型隔离首启实测：
+
+- **四件套与安装包产物编译**：`fast-https.exe`（34.96 MB）、`fast-https-monitor.exe`（10.08 MB）、`fast-https-agent.exe`（16.95 MB）、`fast-https-desktop.exe`（`-tags production`，16.00 MB）及 LZMA 压缩安装包 `fast-https-setup.exe`（37.78 MB，48.1%）全部通过 `makensis v3.11` 实机编译（同时修复 `tests/packaging/desktop_nsi_test.go` 缺失 `config/fast-https.json` 夹具）。
+- **无模型便携解压态首启耗时**：隔离目录无模型、无飞书、默认只读启动 `Server + Monitor + Agent`，`GET /runtime` 就绪耗时 **272 ms**，首条有效样本（`agent_status=online`、`collection=ok`）耗时 **1,386 ms（1.39 秒）**，远低于 60 秒体验目标；全程外发请求数为 **0**。
+- **仍需管理员 UAC / 桌面手动项**：双击运行 `fast-https-setup.exe` 写入 `Program Files` / `HKLM` 注册表的全新安装与覆盖升级，以及原生系统托盘右键退出与恢复窗口交互。

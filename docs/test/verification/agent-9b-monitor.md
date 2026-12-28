@@ -60,8 +60,11 @@ Go 用例在临时 SQLite 库写入 1,001 条记录，按原始纳秒时间戳�
 - `agent/resource_history_test.go`：`TestHistoryRollupsMergeHistogramAndRecomputeRates` 与 `TestHistorySitePersistenceAndRollups` 验证分钟/小时汇总按总分子分母重算 QPS/5xx 比例、按直方图桶累加精确重算 P95（绝不平均百分位）。
 - `management/agentview/metric_history_test.go`、`cmd/agent_metrics_test.go`、`cmd/agent_metrics_history_test.go`：覆盖 `--granularity raw|1m|1h` 与 `--site <site_key>` 严格筛选，确认不存在的站点返回空集且不回退为实例总览。
 
-### 尚未覆盖的验证项
+### 2026-12-28 真实三站点隔离流量与 1s/5s 采样实机复核
 
-- 当前 Windows 环境 `CGO_ENABLED=0`（无 GCC），未运行 `go test -race ./...`。
-- 尚未在原生 Wails 桌面窗口执行真实多站点流量（含 HTTP/2 多路复用、代理重试、重载长请求）的端到端视觉与交互联调。
-- 尚未对照 [资源实验](agent-resource-lab.md) 执行 1 秒/5 秒长期采样开销、快照大小与 256 站点压测对比。
+使用真实编译出的 `fast-https.exe` + `fast-https-monitor.exe` + `fast-https-agent.exe` 在隔离目录与受控模拟后端（19101/19102）完成三站点实机对账与 `-race` 竞态回归（GCC 16.2.0）：
+
+- **三站点与别名精准对账**：官网 `www.lab.local:18080`（70 主域 + 30 别名 `web.lab.local`）实测完成 **100**（合并为单一站点键）、API `api.lab.local:18080` 完成 **60** 含 **6** 个 503（本站 **10.0%**）、管理后台 `admin.lab.local:18081` 完成 **40**（0% 5xx）；整体完成增量 **200**、5xx 增量 **6**（整体 **3.0%**），CLI、`/runtime` 与 `agent metrics history --site` 口径完全一致。
+- **未知 Host 隔离**：发送 5 个未知 Host（`unknown-0..4.invalid`），全部归入 `_unattributed`（`unattributed_requests=5`），未创建任何动态站点项；查询不存在站点返回 `0` 条且不回退全实例。
+- **1s vs 5s 采样对比**：同实例下 1s 采样窗口写入 9 条记录，切为 5s 采样后 11 秒新增 3 条记录，`metrics.db` 体积平稳（4 KiB 初始页），且 `go test -race` 在 `runtime/events`、`runtime/metrics`、`monitor`、`agent`、`management/agentview` 全部 0 竞态通过。
+- **剩余人工/长周期项**：原生 Wails 窗口视觉交互及 256 站点极限截断长稳压测。

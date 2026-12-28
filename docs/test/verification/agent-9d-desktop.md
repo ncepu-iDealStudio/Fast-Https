@@ -26,7 +26,11 @@
 - **外发脱敏与幂等复用**：`--preview` 不建库、不发包，输出载荷使用 `site_1` 临时代号且不含真实域名与事故 ID；相同参数二次执行 `agent reports create --use-model` 直接复用 `report_id`（`reused=true`），模型调用次数保持 1 次。
 - **纯规则优先与分歧提示**：`TestEvaluateTrendScenariosAndDivergence` 覆盖健康高吞吐、持续过载、健康页正常但 API 5xx、共享后端故障、整机繁忙但站点健康、维护与覆盖缺口；模型输出与规则相反时输出分歧警告而不覆盖规则，含写操作建议直接判为 `invalid`。
 
-## 验证边界
+## 2026-12-28 真实进程限流（429）/ 断网 / 防泄露实机复核
 
-- 当前 Windows 环境 `CGO_ENABLED=0`，未运行 `go test -race ./...`。
-- 尚未连接真实外部商业模型 API 进行限流/超时演练，也未在原生 Wails 窗口完成人工视觉联调。
+使用真实 `fast-https.exe` 搭配可控本机 HTTP 模拟模型服务端点（`127.0.0.1:19105`）完成以下实机演练并通过 `go test -race`：
+
+- **脱敏预览与外发防泄露**：`agent reports create --site api.lab.local:18080 --preview` 发出模型请求数为 **0**，预览与真实外发请求体均使用 `site_1` 临时代号且 **0 处泄露真实域名**。
+- **HTTP 429 限流与断网降级**：端点返回 `429` 或直接断开 TCP 连接时，`agent model test` 均如实返回 `ok=false`，`agent reports create --use-model` 降级记录 `model_result.status="error"` 并完整保留本地规则结论。
+- **非法写命令拦截与硬关闭**：模型返回含 `upstream drain` 文本时被判为 `invalid`；开启 `model_disabled=true` 后再次提交 `--use-model` 发出请求数为 **0**（`status="disabled"`）。
+- **剩余外部项**：接入真实商业外部大模型 API Key 或本机 Ollama 留存脱敏报告样例。
