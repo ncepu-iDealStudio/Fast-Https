@@ -283,3 +283,10 @@ HTTP/1.1（`events.go`）与 HTTP/2（`events_h2.go`）均通过统一的 `Event
 ```
 
 交错复验没有重现先前的明显吞吐下降，三档 QPS 范围重叠；不可据这五轮判断提速或覆盖生产场景。RSS 是整个测试进程峰值，包括回环客户端，并非独立 server RSS；单次分配来自微基准。交付附 [端到端](./Fast-Https-端到端-逐轮测量.csv)、[微基准](./Fast-Https-微基准-逐轮测量.csv) 和 [进程资源](./Fast-Https-进程资源-逐轮测量.csv) 三种逐轮数据；验证记录含命令和退出状态。
+
+### 22.7 2026-12-29 同步最新 develop 后的最终验收记录
+
+- **合并同步**：在 `feat/maxichen-phase2-waf-evidence` 合并最新 `origin/develop`（`02c11e3`），解决 `go.mod` / `go.sum` 依赖冲突：保留 `go 1.27.5` 并对齐上游已更新的 `golang.org/x/net v0.65.0`、`golang.org/x/sync v0.25.0`、`golang.org/x/sys v0.51.0`、`golang.org/x/crypto v0.61.0`、`golang.org/x/text v0.45.0`；`modules/appfirewall/adapter.go` 完整保留上游可信代理前缀加固与本分支 UTF-8 路径截断。
+- **构建与静态检查**：`go build ./...`、`go vet ./...`、`go vet -tags=rpm ./...`、`GOOS=windows GOARCH=amd64 go build ./...`、`GOOS=linux GOARCH=amd64 go build -tags=rpm ./...` 全部通过。
+- **定向竞态、Fuzz 与桌面端**：`modules/appfirewall`、`tools/wafhealth`、`modules/safe`、`config/...`、`runtime/...`、`tests/packaging`、`tests/arch`、`tools/manpage`、`tools/docgen` 在 `-race -count=1` 下全部 PASS；`FuzzWAFLogPathInvariants`（3s，77,286 次执行）零违规；`desktop/internal/...` 全部 7 包 PASS，`desktop/frontend` `npm run i18n:check` 通过（1447 键对齐）。
+- **全量单测与全量 `-race` 及基线对照**：全量 `go test ./...` 与 `go test -race ./...` 均零 `DATA RACE`，`modules/proxy`、`runtime/server` 等先前波动包全部稳定 PASS；仅 3 个无关包失败（`cmd/internal/cachecmd`、`cmd/internal/sitecmd` 报 `port 80 is in use`；`modules/static` 的 `TestStaticWeakETagAndConditionalPrecedence` 失败），在独立 detached worktree 检出 `origin/develop`（`02c11e3`）执行同命令 **100% 同等复现**，确认为上游既有问题而非本分支引入。PR #21 已转为 Ready for review。
