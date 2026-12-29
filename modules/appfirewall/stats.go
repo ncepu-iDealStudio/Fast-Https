@@ -14,6 +14,8 @@ import (
 
 // StatsSnapshot 是 WAF 模块的可观测性快照，挂入 /runtime 的 "waf" 分段。
 type StatsSnapshot struct {
+	LogQuota        uint64            `json:"log_quota_suppressed_total"`
+	LogCapacity     uint64            `json:"log_capacity_suppressed_total"`
 	Enabled         bool              `json:"enabled"`
 	Mode            string            `json:"mode"`
 	BlockThreshold  int               `json:"block_threshold,omitempty"`
@@ -75,6 +77,8 @@ func Snapshot() (StatsSnapshot, bool) {
 	}
 
 	snap := StatsSnapshot{
+		LogQuota:       logLimiter.quota.Load(),
+		LogCapacity:    logLimiter.capacity.Load(),
 		Enabled:        false,
 		Mode:           "disabled",
 		InspectedTotal: wafStats.inspected.Load(),
@@ -130,11 +134,12 @@ type logBucket struct {
 }
 
 type safeLogRateLimiter struct {
-	mu           sync.Mutex
-	buckets      map[string]*logBucket
-	clock        func() time.Time
-	lastSweepSec int64
-	hasSwept     bool
+	quota, capacity atomic.Uint64
+	mu              sync.Mutex
+	buckets         map[string]*logBucket
+	clock           func() time.Time
+	lastSweepSec    int64
+	hasSwept        bool
 }
 
 var logLimiter = &safeLogRateLimiter{
@@ -163,6 +168,7 @@ func (l *safeLogRateLimiter) allow(key string) (emit bool, prevSuppressed int) {
 	if !ok {
 		// 满表只抑制新键的日志，不清空已有键的限频状态。
 		if len(l.buckets) >= logLimiterMaxKeys {
+			l.capacity.Add(1)
 			return false, 0
 		}
 		l.buckets[key] = &logBucket{sec: now, count: 1}
@@ -180,6 +186,7 @@ func (l *safeLogRateLimiter) allow(key string) (emit bool, prevSuppressed int) {
 		return true, 0
 	}
 	b.suppressed++
+	l.quota.Add(1)
 	return false, 0
 }
 
@@ -187,5 +194,7 @@ func (l *safeLogRateLimiter) reset() {
 	l.mu.Lock()
 	l.buckets = make(map[string]*logBucket)
 	l.hasSwept = false
+	l.capacity.Store(0)
+	l.quota.Store(0)
 	l.mu.Unlock()
 }

@@ -15,6 +15,8 @@ const maxSnapshotBytes = 1 << 20
 type snapshot struct {
 	Schema string `json:"schema_version"`
 	WAF    *struct {
+		Quota     *uint64 `json:"log_quota_suppressed_total"`
+		Capacity  *uint64 `json:"log_capacity_suppressed_total"`
 		Enabled   *bool   `json:"enabled"`
 		Mode      string  `json:"mode"`
 		Inspected *uint64 `json:"inspected_total"`
@@ -32,6 +34,8 @@ type report struct {
 	Blocked   *uint64  `json:"blocked_total,omitempty"`
 	Monitored *uint64  `json:"monitored_total,omitempty"`
 	Excluded  *uint64  `json:"exclusions_count,omitempty"`
+	Quota     *uint64  `json:"log_quota_suppressed_total,omitempty"`
+	Capacity  *uint64  `json:"log_capacity_suppressed_total,omitempty"`
 	Notes     []string `json:"notes"`
 }
 
@@ -66,6 +70,8 @@ func generate(in io.Reader, out io.Writer) error {
 			result.Notes = append(result.Notes, "waf_state_inconsistent")
 		}
 		result.Inspected, result.Blocked, result.Monitored, result.Excluded = w.Inspected, w.Blocked, w.Monitored, w.Excluded
+		result.Quota = w.Quota
+		result.Capacity = w.Capacity
 		if w.Inspected == nil {
 			result.Notes = append(result.Notes, "inspection_counter_missing")
 		} else if *w.Inspected == 0 {
@@ -81,8 +87,15 @@ func generate(in io.Reader, out io.Writer) error {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--request-id" {
+		if err := findEvent(os.Stdin, os.Stdout, os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "wafhealth:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: wafhealth < runtime.json")
+		fmt.Fprintln(os.Stderr, "usage: wafhealth < runtime.json OR wafhealth --request-id ID < safe.log")
 		os.Exit(2)
 	}
 	if err := generate(os.Stdin, os.Stdout); err != nil {
