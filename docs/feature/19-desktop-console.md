@@ -8,18 +8,20 @@
 
 **桌面端是 CLI 的图形前端**：所有状态读取与管理动作都转交同目录的 `fast-https <cmd> --json`，由主程序的配置事务负责校验、临时备份、reload 与失败还原，桌面端与命令行看到的永远是同一套语义。点击站点页刷出站点列表，本质就是执行 `site list`；每个界面动作都有对应的 CLI 命令。
 
-窗口没有系统标题栏，顶部通栏负责拖拽和窗口按钮；左下角「本机管理」菜单放外观设置、设置页入口、隐藏到托盘与帮助文档。点「关闭」会弹窗，可选择「隐藏到后台」「退出并停服」或取消。确认服务可以独立运行后，弹窗还会提供「仅退出管理界面」。底部状态栏右端有一个星标入口，用系统默认浏览器打开项目 GitHub 仓库；帮助弹窗底部也放了同一个入口，两处都只做跳转，不在 WebView 内嵌网页。
+窗口没有系统标题栏，顶部通栏负责拖拽和窗口按钮；左下角「本机管理」菜单放外观设置、设置页入口、隐藏到托盘与帮助文档。点「关闭」会弹窗询问「隐藏到后台 / 直接退出 / 取消」，弹窗里另有「同时停止 fast-https 服务与 Monitor」勾选项（默认不勾）；确认服务可以独立运行后，弹窗还会提供「仅退出管理界面」。底部状态栏右端有一个星标入口，用系统默认浏览器打开项目 GitHub 仓库；帮助弹窗底部也放了同一个入口，两处都只做跳转，不在 WebView 内嵌网页。
 
 | 工作区 | 内容 |
 | --- | --- |
-| 运行概况 | 服务状态、监听端口数、站点数、证书数四项指标（`service status` + `site list` + `cert list`）；配置状态与告警条（`config show` 的 config_dirty_hint）；常用操作跳转；「最近事件」双 tab：操作记录（`operation list`，点击看 `operation get` 详情）与本机动态；「健康检查」弹窗（`diagnose`） |
-| 状态矩阵 | 运行态条（`service status` 四态 + pid、端口、站点数）、站点矩阵（`site list`）、访问日志栏（`logs access`）；「运行快照」卡片（`runtime status` / `runtime stats`）与「Monitor」卡片（`monitor status` / `monitor events`） |
+| 监控中心 | 服务卡（`service status` 四态 + pid、端口、站点数，启停与重载按钮）；四张指标卡（连接 / 请求 / 错误，`runtime status` + `runtime stats`）；组件健康（日志、Monitor、站点、缓存区、证书）；「运行数据明细」与「最近事件」双栏（`monitor status` / `monitor events`、`operation list`）；「健康检查」弹窗（`diagnose`） |
 | 站点 | `site list` 的站点按监听逐端口展开，每行给出可点击的完整访问地址；添加/详情弹窗对应 `site add` / `site show` / `site update`，启停与删除对应 `site enable/disable` / `site delete`，全部走配置事务 |
+| 缓存区 | `cache list` 展示主配置里的具名缓存区与有效期规则；新增/编辑走 `cache add` / `cache update`，删除走 `cache delete`，勾选「同时删除磁盘目录」才追加 `--purge`（仍被站点引用时 CLI 拒绝） |
 | 证书 | `cert list` 显示主题、签发者、到期时间与剩余天数；行内「检查」对应 `cert check`（存在性/有效期/域名覆盖/密钥配对）；「ACME 设置」展示 `acme show`；「信任本地 CA…」给出导入系统信任库的引导 |
 | 日志 | `logs query` 按白名单字段筛选（级别、状态码、Host、方法、路径前缀、原因、拒绝原因、时间），倒序滚动分页（`--until` 游标），支持 access / error / system / safe 四路；级别、状态码、方法、原因与拒绝原因是固定枚举下拉（选完立即查询，选项按当前语言显示，表格数据保持原始值），级别列按等级着色（info 绿 / warn 橙 / error 红 / debug 灰）；表格展示 R-10 的 `reject_reason` 与命中规则 |
-| 设置 | 主配置表单的字段值来自 `config show`（脱敏）；保存写候选配置树后转交 `config apply` 事务（校验、临时备份、切换、reload、失败还原）；「校验配置」对应 `config validate`；「操作记录」页对应 `operation list` / `config versions`（当前 active）/ `config diff` / `config rollback`；只读展示 `config path` 的运行时路径 |
+| 操作记录 | `config versions`（当前 active）/ `config diff` / `config rollback`：配置版本对比与回滚，附本次变更明细 |
+| 审计 | `operation list` / `operation get`：全部管理操作（含回滚、失败与重载）的只读审计，可按状态筛选并查看详情与 diff |
+| 设置 | 主配置表单的字段值来自 `config show`（脱敏）；保存写候选配置树后转交 `config apply` 事务（校验、临时备份、切换、reload、失败还原）；「校验配置」对应 `config validate`；只读展示 `config path` 的运行时路径 |
 
-「启动／停止服务」（大按钮）与「重载配置」（`service reload` 受控重载）收在概览页「运行概况」卡片右上；底部状态栏固定在窗口下沿，只放运行状态、pid、监听探测结果、刷新时间与两个图标按钮（启停、重载）。状态每 2 秒刷新一次（`service status` + `site list`，证书与配置提示有短 TTL 缓存）。版本号只在侧边栏显示一次。站点／证书／日志页不重复页面标题，说明文字直接铺在卡片里；窗口不显示页面大标题，内容直接从顶部铺满。
+「启动／停止服务」（大按钮）与「重载配置」（`service reload` 受控重载）收在监控中心服务卡右上；底部状态栏固定在窗口下沿，只放运行状态、pid、监听探测结果、刷新时间与两个图标按钮（启停、重载）。状态每 2 秒刷新一次（`service status` + `site list`，证书与配置提示有短 TTL 缓存）。版本号只在侧边栏显示一次。站点／证书／日志页不重复页面标题，说明文字直接铺在卡片里；窗口不显示页面大标题，内容直接从顶部铺满。
 
 ## 使用
 
@@ -30,12 +32,13 @@
 - **路径选择**：站点根目录右侧的「浏览…」调系统原生选择框；选中路径在 `config` 目录内会转成 `./xxx` 相对写法，否则保留绝对路径。
 - **详情编辑**：行尾 `⋯` 打开详情（`site show`），可编辑字段即 `site update` 的白名单（server_name / listen / root / proxy_pass）；证书、首页与原始 JSON 只读展示。
 - **写操作即生效**：添加/修改/删除/启停站点、保存主配置都走配置事务（校验、临时备份、切换、reload、失败自动还原），提交后**无需手动点「重载配置」**，结果里带操作 ID 与配置版本号（`operation list` 可查）。Windows 上热重载可能没打进运行中的服务，文案如实提示「若未生效点『重载配置』（会自动重启服务）」。
-- **关闭**：弹窗里的「隐藏到后台」把窗口收进托盘，托盘图标可恢复；核实进程归属和采样状态后，「仅退出管理界面」会保留 Server、Monitor 和 Agent。选择「退出并停服」，或在托盘右键菜单选择「退出并停止本实例」并确认后，桌面端会依次停止本实例的 Agent、Monitor 和 Server。无法确认归属或停止失败时会保留管理界面并提示原因。
+- **关闭**：弹窗里的「隐藏到后台」把窗口收进托盘，托盘图标可恢复；核实进程归属和采样状态后，「仅退出管理界面」会保留 Server、Monitor 和 Agent。
+- **退出与停服**：弹窗里的「直接退出」与托盘「退出管理端」同义，只结束桌面端进程、**不停止服务与 Monitor**，站点保持可访问；勾选「同时停止 fast-https 服务与 Monitor」（默认不勾）后才会先停服务再退出，停止失败时保留弹窗并给出原因，不强行退出。选择「退出并停服」，或在托盘右键「退出并停止本实例」并确认后，桌面端依次停止本实例的 Agent、Monitor 和 Server。单独停站点用状态栏停止按钮或托盘「停止服务」。
 - **外观与语言**：亮色／暗色、五档中性色、界面语言（简体中文 / English，可扩展），偏好存在本机 `localStorage`；「帮助文档」在应用内弹窗展示（中英双语、命令输出实测），弹窗底部才用浏览器打开完整命令手册 `docs/usage.html`。
 
 ## 实现方案（desktop/）
 
-- **独立 module**：`fast-https-desktop` 不 import 主项目的 `config` 包，主项目 `go.mod` 不受影响。Wails v3 把 Go 方法暴露为 `DesktopService` bindings，前端是 Vanilla JS + Vite，产物编译期 embed 进单文件可执行程序。
+- **独立 module**：`fast-https-desktop` 不 import 主项目的 `config` 包，主项目 `go.mod` 不受影响。Wails v3 把 Go 方法暴露为 `DesktopService` bindings，前端是 Vue 3 + TypeScript + Pinia + Reka UI（`frontend/src`），产物编译期 embed 进单文件可执行程序。
 - **CLI 转交层**（`internal/cli`）：`Binary / Run / RunJSON[T] / RunBareJSON[T]` 统一执行主程序、补 `--json`、分离 stdout 与 stderr、解析 `{ok,data,warnings,error}` 封套。命令的 data 形状由主程序定义（契约索引见 [docs/cli/cli-json-shapes.md](../cli/cli-json-shapes.md)），桌面端用 map 取值消费，不复制一份命令结构体；界面视图模型（`internal/model`）只做展示归一化（如合并 listen 拆行）。
 - **操作 → 命令对照**：
 
@@ -46,7 +49,7 @@
   | 添加 / 编辑 / 删除 / 启停站点 | `site add` / `site update` / `site delete` / `site enable` / `site disable` |
   | 设置页表单读取 / 保存 | `config show` / `config apply`（候选树 + 事务） |
   | 设置页校验 / 版本 / 对比 / 回滚 | `config validate` / `config versions` / `config diff` / `config rollback` |
-  | 运行概况 / 状态栏 | `service status` |
+  | 监控中心 / 状态栏 | `service status` |
   | 启动 / 停止 / 重载 / 查询状态 | `start` / `stop` / `service reload` / `status` |
   | 运行快照卡片 | `runtime status` / `runtime stats` |
   | 健康检查弹窗 | `diagnose` |
@@ -56,16 +59,16 @@
   | 最近操作时间线 | `operation list` / `operation get` |
 
 - **候选配置树**（`internal/configops`）：保存表单时把主配置（改过字段）与 `conf.d` 站点文件副本搭成候选树（复刻主程序 `siteops.CloneLiveTree`），再 `config apply --candidate --yes`；桌面端只准备候选，不直接改线上配置。
-- **多语言**（`src/i18n.js` + `src/locales/`）：界面文案全部走 `t('key')`（静态 HTML 挂 `data-i18n`，动态渲染调 `t()`），中英字典各 437 key 一一对应，`npm run i18n:check` 自查一致性与覆盖率；加一种语言只加一个字典文件 + 注册表一行，缺 key 回落中文。切换语言**原地重渲染**（静态文案重刷 + 各模块用缓存数据重绘），不整窗重载、不闪屏。
+- **多语言**（`src/i18n/`）：界面文案全部走 `t('key')`，字典为 `locales/zh-CN.ts` / `en-US.ts`，两份 key 一一对应，`npm run i18n:check` 校验一致性与代码引用覆盖；加一种语言 = 一份字典 + `LANGS` 注册表与 `Lang` 类型各加一行，缺 key 回落中文。切换语言**原地重渲染**（响应式刷新 + `SetLanguage` 让 Go 侧错误翻译跟随），不整窗重载、不闪屏。
 - **内嵌帮助**（`src/components/common/HelpDialog.vue`）提供中英文操作说明，包含 Windows [后台服务崩溃恢复](18-cli-service.md#windows-后台服务崩溃恢复)、主动停服和重载限制。
-- **前端点击测试台**（`frontend/devtest/`）：bindings 换成 mock 后用 Playwright（无头 Edge）遍历所有页面、弹窗与关键交互，逐屏截图并收集控制台错误，中英界面各跑一遍（`node run.mjs [en]`）。
-- **窗口与托盘**（`main.go`、`tray.go`、`service.go`）：`Frameless: true`，`WindowClosing` hook 默认取消关闭并隐藏；`appQuitting` 标记在确认本实例已经停止或具备独立运行条件后置位，允许窗口真正退出。
+- **前端静态守卫与测试现状**：`npm run typecheck`（vue-tsc 零错误）、`npm run i18n:check`、`npm run build` 是当前可跑的全部前端门禁；`frontend/devtest/` 的 mock 点击测试台随 vanilla 前端一起删除，Vue 版待补 Vitest 组件测试与 Playwright 关键路径用例（见 `frontend/devtest/README.md`）。
+- **窗口与托盘**（`main.go`、`tray.go`、`service.go`）：`Frameless: true`，`WindowClosing` hook 默认取消关闭并隐藏；`appQuitting` 标记在确认本实例已经停止或具备独立运行条件后置位，允许窗口真正退出；退出时是否停服由 `QuitApp(stopServices)` 参数决定，默认不停。
 - **交付形态**：Windows NSIS 安装包带对应架构的 `fast-https-desktop.exe`，桌面与开始菜单快捷方式指向它（`fast-https.exe` 是无控制台窗口的命令行服务端，双击不会出现界面）；安装向导为**完全自绘的现代界面**（PowerShell+WPF：圆角卡片、品牌图、胶囊按钮、自定义进度与完成页，中英双语），NSIS 仅作静默安装引擎，卸载经自绘确认页后静默清理（程序/配置/站点/证书/日志/状态/缓存全删，不留残留）。Linux 的 `deb` / `rpm` / `apk` 是「主程序包 + 桌面端」的完整包，离线只装一个包即可启动服务，与独立主程序包声明 `Conflicts` / `Replaces` 避免同一路径被两个包各装一份。
 
 ## 测试
 
-- `desktop/`：CLI 封套解析（`internal/cli`）、弹窗字段与 `site add/update` 参数翻译（`internal/siteops`）、表单字段解析与候选树搭建（`internal/configops`）、`site list` / `cert list` / `logs query` 数据映射（`internal/view`）、纯文本命令判定（`commands_test.go`）（`go test ./...`、`go vet ./...`）。
-- 窗口交互、表单渲染与主题用 `frontend/devtest/` 的点击测试台遍历截图（中英双语界面）；Wails GUI 本身需要在桌面实机点一次。
+- `desktop/`：CLI 封套解析（`internal/cli`）、弹窗字段与 `site add/update` 参数翻译（`internal/siteops`）、表单字段解析与候选树搭建（`internal/configops`）、`site list` / `cert list` / `logs query` 数据映射（`internal/view`）、纯文本命令判定与退出语义（`commands_test.go`、`quit_test.go`）（`go test ./...`、`go vet ./...`）。
+- 前端目前只有 `typecheck` / `i18n:check` / `build` 三道静态守卫，组件与端到端测试待建；窗口交互、表单渲染、主题与 Wails GUI 本身需要在桌面实机点一次。
 
 ## 已知限制
 

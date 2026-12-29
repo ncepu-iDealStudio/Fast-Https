@@ -600,9 +600,11 @@ export const enUS: Record<string, string> = {
 
   // ---- Close window dialog ----
   'dialog.close.title': 'Choose how to close the console',
-  'dialog.close.body': 'Hide to tray: the console keeps running in the system tray; click the tray icon to restore the window.<br/>Quit: exits the console and stops the <span class="mono">fast-https</span> service.',
+  'dialog.close.body': 'Hide to tray: the console keeps running in the system tray; click the tray icon to restore the window.<br/>Quit: exits the console; tick the option below to stop the service too, otherwise sites stay reachable.',
   'dialog.close.quit': 'Quit',
   'dialog.close.hide': 'Hide to tray',
+  'dialog.close.stopServices': 'Also stop the fast-https service and Monitor',
+  'dialog.close.stopHint': 'Leave unticked to exit the console only; sites stay reachable. If stopping fails, the reason stays in this dialog instead of forcing a quit.',
   'dialog.close.quitFailed': 'Quit failed: {msg}',
 
   // ---- Generic confirm dialog ----
@@ -834,7 +836,7 @@ export const enUS: Record<string, string> = {
   // ---- Settings: runtime paths ----
   'settings.pathsTitle': 'Runtime paths',
   'settings.pathsNote': 'Provided by the main program',
-  'settings.pathsHint': 'Change appearance and theme in the Local Console menu. Hide to tray keeps services running. Quit and stop stops this instance.',
+  'settings.pathsHint': 'Change appearance and theme in the "Local Console" menu at the bottom left. Closing the window hides to the tray; "Exit console" ends the program only, while "Quit and stop this instance" stops the service and Monitor.',
   'paths.config': 'Main config',
   'paths.cert': 'Cert folder',
   'paths.log': 'Log folder',

@@ -64,10 +64,16 @@ func (s *DesktopService) HideWindow() {
 	}
 }
 
-// QuitApp 先复核本实例停止结果，失败时保留管理界面。
-func (s *DesktopService) QuitApp() error {
-	if _, err := view.StopServerWithMonitor(s.baseDir); err != nil {
-		return err
+// QuitApp 退出管理端。stopServices 由关闭弹窗里的勾选框决定：默认 false
+// 只结束管理端，服务与 Monitor 继续运行，站点保持可访问（服务可能由 CLI、
+// systemd 或 Windows 服务管理器托管，不该由管理端的退出替它们做决定）。
+// 勾选后先停服务与 Monitor 再退出；停止失败时返回错误且不退出，让用户
+// 看到是哪个组件没停掉，可以取消勾选后重试或手动处理。
+func (s *DesktopService) QuitApp(stopServices bool) error {
+	if stopServices {
+		if _, err := view.StopServerWithMonitor(s.baseDir); err != nil {
+			return fmt.Errorf("停止服务失败：%v", err)
+		}
 	}
 	exitWindow()
 	return nil
