@@ -241,14 +241,14 @@ func TestExpectContinueChunkedBody(t *testing.T) {
 	}
 }
 
-// TestExpectListAcceptsContinue 覆盖 RFC 7231 §5.1.1 的列表形式：
-// 只要列表里出现 100-continue 就应按该期望处理。
+// TestExpectListAcceptsContinue 覆盖 RFC 9110 §10.1.1 的列表形式：
+// 列表全部为受支持的 100-continue 时应返回 100 Continue（含未知项由 RT-020 返回 417）。
 func TestExpectListAcceptsContinue(t *testing.T) {
 	ev, client := newParseEvent(t)
 	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
 
 	headers := "POST /ok HTTP/1.1\r\nHost: example.com\r\n" +
-		"Content-Length: 2\r\nExpect: 100-continue, x-foo\r\n\r\n"
+		"Content-Length: 2\r\nExpect: 100-continue, 100-continue\r\n\r\n"
 	done := make(chan int, 1)
 	go func() { done <- parseRequest(ev, filters.NewFilter()) }()
 	if _, err := client.Write([]byte(headers)); err != nil {

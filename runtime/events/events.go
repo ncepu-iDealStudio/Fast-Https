@@ -448,14 +448,15 @@ func handleExpectation(ev *core.Event) bool {
 		return true
 	}
 
-	continueOK := false
+	// RFC 9110 §10.1.1：Expect 中的每一项都必须受支持，包含任意未知 expectation 时必须返回 417（RT-020）。
+	allSupported := true
 	for _, v := range values {
-		if strings.EqualFold(v, "100-continue") {
-			continueOK = true
+		if !strings.EqualFold(v, "100-continue") {
+			allSupported = false
 			break
 		}
 	}
-	if !continueOK {
+	if !allSupported {
 		ev.RR.Res = response.DefaultExpectationFailed()
 		ev.WriteResponseClose(nil)
 		metrics.NoteParseError()
