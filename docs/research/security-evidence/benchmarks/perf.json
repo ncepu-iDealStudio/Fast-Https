@@ -1,0 +1,54 @@
+[
+  {
+    "scenario": "waf_disabled",
+    "concurrency": 16,
+    "total_reqs": 6400,
+    "elapsed_ms": 141,
+    "qps": 45092.53311898598,
+    "avg_us": 325.8878125,
+    "p50_us": 130,
+    "p95_us": 1123,
+    "p99_us": 1958,
+    "errors": 0,
+    "heap_alloc_kb": 5534
+  },
+  {
+    "scenario": "waf_monitor_13",
+    "concurrency": 16,
+    "total_reqs": 6400,
+    "elapsed_ms": 159,
+    "qps": 40010.10054988382,
+    "avg_us": 382.12015625,
+    "p50_us": 162,
+    "p95_us": 1471,
+    "p99_us": 2707,
+    "errors": 0,
+    "heap_alloc_kb": 14530
+  },
+  {
+    "scenario": "waf_enforce_6",
+    "concurrency": 16,
+    "total_reqs": 6400,
+    "elapsed_ms": 283,
+    "qps": 22604.490848324644,
+    "avg_us": 680.71515625,
+    "p50_us": 196,
+    "p95_us": 2635,
+    "p99_us": 4728,
+    "errors": 0,
+    "heap_alloc_kb": 10395
+  },
+  {
+    "scenario": "waf_enforce_13",
+    "concurrency": 16,
+    "total_reqs": 6400,
+    "elapsed_ms": 359,
+    "qps": 17811.065967418315,
+    "avg_us": 856.665,
+    "p50_us": 219,
+    "p95_us": 3276,
+    "p99_us": 5879,
+    "errors": 0,
+    "heap_alloc_kb": 10232
+  }
+]
