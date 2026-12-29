@@ -738,6 +738,14 @@ rm -rf /tmp/fast-https-manual-test ./my-waf-verify-report
 
 ---
 
+### 3.4 LOG-003：日志限频维护回归
+
+- 基线：6566639；候选：本节随日志限频补丁提交。执行入口：`go test -count=1 -v -run '^TestWAFLogWindow' ./modules/appfirewall`。并发配额用例另以 `-race` 执行。
+- 验收：满 4,096 槽的新键被日志限频抑制、过期后恢复写入；已存在键的配额不变。日志组件收到 23 次合成事件，首窗口写 20 条，第二窗口写出的首条日志包含 `suppressed_prev_sec: 3`。
+- 微基准：`go test -run '^$' -bench '^BenchmarkWAFLogBookkeeping$' -benchmem ./modules/appfirewall`。同机单核五轮数据：[CSV](./waf-log-window-20261229.csv)。这项测试不发送 HTTP 请求、不验证检测器命中，也不能作为独立验收签字。
+
+![LOG-003 实际测试输出、计时与结构化日志的浏览器截图](./waf-log-window-20261229.png)
+
 ## 第 4 章 强制测试截图交接规范
 
 为保证安全验收过程可追溯、可复核、可审计，**测试人员提交验收结果时必须同时提供完整截图证据**。

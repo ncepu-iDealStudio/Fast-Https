@@ -334,6 +334,16 @@ flowchart TB
 
 ---
 
+### 12.1 本轮取舍：有界日志限频维护（2026-12-29）
+
+| 官方版本/观察 | 实现与边界 | 对 Fast-Https 的决策 |
+| --- | --- | --- |
+| [NGINX 1.31.11](https://github.com/nginx/nginx/releases/tag/release-1.31.11)，34,745 Stars | [源码](https://github.com/nginx/nginx/blob/release-1.31.11/src/http/modules/ngx_http_limit_req_module.c)中的 ngx_http_limit_req_expire 从队列尾清理少数条目，不遍历整张表；它限制的是请求，不是 WAF 日志 | 借鉴有界维护；不移植共享内存、红黑树或丢弃旧配额的策略 |
+| [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，80,603 Stars | [日志源码](https://github.com/caddyserver/caddy/blob/v2.11.9/logging.go)在显式配置采样时使用 Zap 采样核心；通用抽样不能视为逐 IP 安全审计 | 不引入通用采样器，不改变现有每 IP/事件类型的配额 |
+| [SafeLine CE v9.5.0-beta.2](https://github.com/chaitin/SafeLine/releases/tag/v9.5.0-beta.2)，23,756 Stars | 2026-12-28 发布的 beta 标签；[公开仓库](https://github.com/chaitin/SafeLine)证实独立自托管 WAF 形态，未从公开材料核实日志限频内部算法 | 只对照事件排障体验；不假设闭源实现，不引入独立服务 |
+
+Star 为当日 GitHub API 快照，只作热度参考。**值得增强**：基线 6566639 已有 4,096 个日志限频槽和 20 条/秒/键的预算，但满表维护此前随每次裁决扫描。当前系列只把清理限制到每秒窗口一次，不扩张运行依赖、配置或 CLI 接口。用原生 Go 实现，无竞品源码移植。验收看 [LOG-003 交接用例](./Fast-Https-WAF安全防护测试交接与攻击验证手册.md#34-log-003日志限频维护回归)，不以单点微基准比较竞品性能。
+
 ## 13. P0/P1/P2 功能优先级
 
 为避免盲目扩张导致核心代码膨胀，本节建立**加权评分模型**，从 5 个维度对候选演进需求进行量化评估（单项满分 10 分）：

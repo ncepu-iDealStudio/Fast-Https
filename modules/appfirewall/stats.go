@@ -130,34 +130,41 @@ type logBucket struct {
 }
 
 type safeLogRateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*logBucket
+	mu           sync.Mutex
+	buckets      map[string]*logBucket
+	clock        func() time.Time
+	lastSweepSec int64
+	hasSwept     bool
 }
 
 var logLimiter = &safeLogRateLimiter{
 	buckets: make(map[string]*logBucket),
+	clock:   time.Now,
 }
 
 // allow 返回是否应写出本条安全日志，以及上一窗口被抑制的条数。
 func (l *safeLogRateLimiter) allow(key string) (emit bool, prevSuppressed int) {
-	now := time.Now().Unix()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if len(l.buckets) >= logLimiterMaxKeys {
-		// 淘汰过期槽位；若淘汰后仍满，对新键 fail-closed 抑制日志，避免清表被高基数 IP 绕过限流。
+	// 在锁内取窗口时间，避免排队调用按反序重置配额。
+	now := l.clock().Unix()
+	if len(l.buckets) >= logLimiterMaxKeys && (!l.hasSwept || l.lastSweepSec != now) {
+		// 过期条件只随秒窗口变化；同一秒再次扫描不会释放新槽位。
+		l.lastSweepSec, l.hasSwept = now, true
 		for k, b := range l.buckets {
 			if now-b.sec >= 2 {
 				delete(l.buckets, k)
 			}
 		}
-		if _, exists := l.buckets[key]; !exists && len(l.buckets) >= logLimiterMaxKeys {
-			return false, 0
-		}
 	}
 
 	b, ok := l.buckets[key]
 	if !ok {
+		// 满表只抑制新键的日志，不清空已有键的限频状态。
+		if len(l.buckets) >= logLimiterMaxKeys {
+			return false, 0
+		}
 		l.buckets[key] = &logBucket{sec: now, count: 1}
 		return true, 0
 	}
@@ -179,5 +186,6 @@ func (l *safeLogRateLimiter) allow(key string) (emit bool, prevSuppressed int) {
 func (l *safeLogRateLimiter) reset() {
 	l.mu.Lock()
 	l.buckets = make(map[string]*logBucket)
+	l.hasSwept = false
 	l.mu.Unlock()
 }

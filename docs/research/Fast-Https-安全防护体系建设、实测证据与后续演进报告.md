@@ -292,11 +292,12 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
    - 过滤全部 ASCII 控制字符（`< 0x20`、`0x7F`）及 Unicode 行分隔符（`U+2028`、`U+2029`）与无效 UTF-8 字节，确保每条日志为严格单行 JSONL（`LOG-002` 实测 `clean_jsonl=true`）。
    - 按 UTF-8 rune 边界截断至总长 `<= 256` 字节（含截断标记），避免切断中文字符引发下游 JSON 解析异常。该不变量经 `FuzzWAFLogPathInvariants` 连续模糊测试 77,286 次（3s）/ 210,884 次（10s）零违规。
 2. **单 IP 限频防日志洪水**：
-   - 按“源 IP + 事件类型”维度限制每秒最多写入 20 条安全日志，超出部分自动折叠并在下一秒日志中通过 `suppressed_prev_sec` 汇报抑制数量，避免攻击流量打爆磁盘 I/O。
+   - 按“源 IP + 事件类型”维度每秒最多写 20 条。键仍保留时，下一次换窗口并写出日志可携带此前抑制数 `suppressed_prev_sec`；满表未接纳的新键不承诺有逐键抑制摘要。
+   - **2026-12-29 增量（LOG-003，评审中）**：4,096 槽满后，同一秒窗口至多清理一次；相隔至少两个秒窗口未更新的槽可回收，仍满则抑制新键日志，不改变 WAF 放行/阻断、事件字段或配置。满表已有键微基准中位数 36,521 → 56.17 ns/op；单键 45.57 → 48.29 ns/op，四组均 0 B/op。只测限频记账，不是站点吞吐提升。详见[原始逐轮数据](./waf-log-window-20261229.csv)。
 3. **无高基数 `/runtime` `waf` 统计分段（`modules/appfirewall/stats.go`）**：
    - 仅使用固定维度原子计数器，不按 URL 或客户端 IP 建表，暴露 `enabled`、`mode`、`block_threshold`、`log_threshold`、`detectors`、`exclusions_count`、`policy_engines`、`inspected_total`、`blocked_total`、`monitored_total`、`logged_total`、`passed_total` 及固定 13 键的 `by_detector`。
 4. **离线健康摘要工具 `tools/wafhealth`（PR #21）**：
-   - 纯本地只读诊断工具，从标准输入读取保存的 `/runtime` JSON 快照（1 MiB 上限，零网络、零写配置），输出模式状态、阻断占比与检测器命中分布，辅助值班人员快速巡检。
+   - 纯本地只读诊断工具，从标准输入读取保存的 `/runtime` JSON 快照（1 MiB 上限，零网络、零写配置），输出模式状态、检查/阻断/监控累计值与排除条数；当前工具不计算阻断占比，也不输出检测器分布。
 
 ---
 
