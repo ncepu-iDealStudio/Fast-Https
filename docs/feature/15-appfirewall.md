@@ -42,3 +42,9 @@
 
 - WAF 覆盖应用层 HTTP/1.1 与 HTTP/2 请求（含静态资源、反向代理与 WebSocket 握手请求）。
 - 不覆盖网络层抗 DDoS、WebSocket 升级后数据帧检测及纯 TCP 转发流量。
+
+### 纯文本文档的误报复核
+
+仅对 POST 的完整、规范 JSON 数据块示例进行二次检查：媒体类型必须为 text/plain（可选 UTF-8），正文不超过 4096 字节，无附加内容、编码或 disposition，内部为受限字符集的有效 JSON 对象。原检查必须只报告正文中已知的两个固定启发式特征及分数。使用同一策略再次检查数据及其他请求字段；任何额外信号或不确定结果都保留原判。不会改写转发正文，也不对普通 JSON 或 HTML 免检。
+
+复核通过保留原始分数、检测器和 request_id，action=document_rechecked、blocked=false；监控模式写 waf_monitor，强制模式写 waf_log。此处的 score 是原始证据，不是最终裁决。日志仍受限频约束。

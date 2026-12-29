@@ -314,13 +314,26 @@ func Allowed(cfg *listener.ListenCfg, ev *core.Event) bool {
 	}
 
 	wafStats.inspected.Add(1)
-	result := eng.Check(toHTTPRequest(ev))
+	req := toHTTPRequest(ev)
+	result := eng.Check(req)
 
 	detectors := uniqueDetectors(result.Findings)
 	if len(detectors) > 0 {
 		recordDetectorHits(detectors)
 	}
 
+	// Retain the original request ID, score and detectors for diagnosis.
+	if result.TotalScore == 140 && cleanDocument(eng, req, ev.RR.Req.Body.Bytes(), result) {
+		result.Action = "document_rechecked"
+		if st.mode == guardianwaf.ModeMonitor {
+			wafStats.monitored.Add(1)
+			logWAFEvent(ev, st.mode, "waf_monitor", false, result, detectors)
+		} else {
+			wafStats.logged.Add(1)
+			logWAFEvent(ev, st.mode, "waf_log", false, result, detectors)
+		}
+		return true
+	}
 	// monitor 模式：绝不阻断，但达到日志阈值或存在命中时以 Info 级写入脱敏安全日志。
 	if st.mode == guardianwaf.ModeMonitor {
 		if result.Logged || result.Blocked || (len(detectors) > 0 && result.TotalScore >= st.logThreshold) {
