@@ -163,14 +163,14 @@
 - [x] **CACHE-002** [P1][缺陷] 命中缓存时忽略 `If-None-Match`/`If-Modified-Since` — `modules/proxy/cache.go:109` — 浪费带宽，语义不完整 — 命中时做条件判断，满足则 304。
 - [x] **CACHE-003** [P2][缺陷] 剔除响应头按大小写敏感 map 匹配 — `modules/proxy/cache.go:157` — 非规范大小写的 `Set-Cookie` 可能被缓存 — 先 `CanonicalHeaderKey`。
 - [x] **CACHE-004** [P1][可靠性] 读即续期导致活跃内容永不过期 — `modules/cache/cache_index.go:39` — 过时内容无限期驻留（S-02 同源） — 写入时确定绝对过期时间，读不续期。
-- [ ] **CACHE-005** [P2][可靠性] 容量上限是软上限，无主动淘汰 — `modules/cache/cache.go:217` — 满后新条目长期无法进入 — 实现 LRU/LFU 淘汰与按区磁盘统计。
+- [x] **CACHE-005** [P2][可靠性] 容量上限是软上限，无主动淘汰 — `modules/cache/cache.go:217` — 满后新条目长期无法进入 — 实现 LRU/LFU 淘汰与按区磁盘统计。
 - [ ] **CACHE-006** [P2][并发] 同键并发写入时容量记账回滚可能错配 — `modules/cache/cache.go:245` — 记账漂移 — 写入版本号或同键串行化。
 - [ ] **CACHE-007** [P2][安全] 缓存键哈希使用 MD5 — `modules/cache/cache.go:8,114`（G401/G501） — 非安全用途但持续告警，且碰撞可被构造用于缓存投毒 — 改用 SHA-256 或 BLAKE3（已在依赖图中）。
 - [ ] **CACHE-008** [P2][安全] 缓存目录权限 0755 — `modules/cache/cache.go:139,205`（G301） — 缓存可能含鉴权后内容 — 0750 或 0700。
 - [x] **CACHE-009** [P1][功能缺失] 缺少 `proxy_cache_lock` 请求合并 — `docs/nginx-core-gap.md` 代理缓存行 — 缓存失效瞬间击穿上游 — 使用 `singleflight` 按键合并回源。
 - [ ] **CACHE-010** [P2][功能缺失] 缺少按键/前缀 purge 接口 — 同上 — 只能整区删除 — 增加 `cache purge --key/--prefix`（CLI + 桌面 + 文档）。
 - [ ] **CACHE-011** [P2][功能缺失] 不支持 `stale-while-revalidate`/`stale-if-error` — 同上 — 上游故障时无法降级 — 按 RFC 5861 实现。
-- [ ] **CACHE-012** [P2][可观测性] 缺少命中率、字节数、淘汰次数指标 — `modules/cache` — 无法评估缓存效果 — 接入 runtime metrics 与 `/runtime` 快照。
+- [x] **CACHE-012** [P2][可观测性] 缺少命中率、字节数、淘汰次数指标 — `modules/cache` — 无法评估缓存效果 — 接入 runtime metrics 与 `/runtime` 快照。
 - [ ] **CACHE-013** [P2][测试] 缺少同键并发写/读与崩溃恢复测试 — `modules/cache/concurrent_test.go` — 补 race 场景与半写文件恢复用例。
 
 ---

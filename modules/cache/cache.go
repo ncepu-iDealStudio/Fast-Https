@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"container/list"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,8 +59,14 @@ type CacheContainer struct {
 	sizes      map[string]int
 	zones      map[string]string
 	zoneTotals map[string]int
+	zoneLRU    map[string]*list.List
+	lruElem    map[string]*list.Element
 	totalSize  int
 	warned     bool
+
+	hits      atomic.Uint64
+	misses    atomic.Uint64
+	evictions atomic.Uint64
 
 	// hot 是磁盘条目的内存副本：命中不再开文件 + gob 解码。
 	// hotOrder 前端是最近使用的，超限从尾部淘汰。
@@ -108,6 +115,8 @@ func newCacheContainerWithCaps(hotEntries, hotBytes int) *CacheContainer {
 		sizes:      make(map[string]int),
 		zones:      make(map[string]string),
 		zoneTotals: make(map[string]int),
+		zoneLRU:    make(map[string]*list.List),
+		lruElem:    make(map[string]*list.Element),
 		hot:        make(map[string]*hotEntry),
 		hotOrder:   list.New(),
 		hotCap:     hotEntries,
@@ -262,7 +271,8 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 		return
 	}
 
-	admitted, prevSize, hadPrev := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
+	admitted, prevSize, hadPrev, evicted := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
+	CC.evictDiskEntries(evicted)
 	if !admitted {
 		return
 	}
@@ -293,25 +303,32 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 func (CC *CacheContainer) ReadCache(key string) (*CacheEntry, bool) {
 	node, ok := CC.Index.Get(key)
 	if !ok {
+		CC.misses.Add(1)
 		CC.hotRemove(key)
 		return nil, false
 	}
 
 	if entry := CC.hotGet(key); entry != nil {
+		CC.hits.Add(1)
+		CC.touchLRU(key)
 		return entry, true
 	}
 
 	entry, err := readEntry(filepath.Join(node.Path, key))
 	if err != nil {
+		CC.misses.Add(1)
 		logging.PrintWarn("proxy cache read failed: ", err)
 		CC.unindex(key)
 		return nil, false
 	}
 	if entry.FirstLine == "" {
 		// 旧格式条目：没有状态行与头部，无法回放。
+		CC.misses.Add(1)
 		CC.unindex(key)
 		return nil, false
 	}
+	CC.hits.Add(1)
+	CC.touchLRU(key)
 	CC.hotPut(key, entry)
 	return entry, true
 }
@@ -399,8 +416,78 @@ func (CC *CacheContainer) hotRemove(key string) {
 	CC.hotBytes -= hotSize(he)
 }
 
-// admitWithPrevZone 按缓存区独立做容量记账，返回是否允许写入及旧占用。
-func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, int, bool) {
+// CacheStats 是暴露给 /runtime 快照的缓存运行期指标（CACHE-012）。
+type CacheStats struct {
+	Entries    int            `json:"entries"`
+	TotalBytes int            `json:"total_bytes"`
+	Hits       uint64         `json:"hits"`
+	Misses     uint64         `json:"misses"`
+	HitRate    float64        `json:"hit_rate"`
+	Evictions  uint64         `json:"evictions"`
+	ZoneBytes  map[string]int `json:"zone_bytes,omitempty"`
+}
+
+// Snapshot 返回当前缓存命中率、容量占用与淘汰次数快照。
+func (CC *CacheContainer) Snapshot() CacheStats {
+	CC.mu.Lock()
+	totalBytes := CC.totalSize
+	entries := len(CC.sizes)
+	zones := make(map[string]int, len(CC.zoneTotals))
+	for z, b := range CC.zoneTotals {
+		zones[z] = b
+	}
+	CC.mu.Unlock()
+
+	hits := CC.hits.Load()
+	misses := CC.misses.Load()
+	var hitRate float64
+	if total := hits + misses; total > 0 {
+		hitRate = float64(hits) / float64(total)
+	}
+	return CacheStats{
+		Entries:    entries,
+		TotalBytes: totalBytes,
+		Hits:       hits,
+		Misses:     misses,
+		HitRate:    hitRate,
+		Evictions:  CC.evictions.Load(),
+		ZoneBytes:  zones,
+	}
+}
+
+func (CC *CacheContainer) touchLRU(key string) {
+	CC.mu.Lock()
+	defer CC.mu.Unlock()
+	if elem, ok := CC.lruElem[key]; ok {
+		if l := CC.zoneLRU[CC.zones[key]]; l != nil {
+			l.MoveToFront(elem)
+		}
+	}
+}
+
+func (CC *CacheContainer) removeLRULocked(key string) {
+	if elem, ok := CC.lruElem[key]; ok {
+		if l := CC.zoneLRU[CC.zones[key]]; l != nil {
+			l.Remove(elem)
+		}
+		delete(CC.lruElem, key)
+	}
+}
+
+// evictDiskEntries 在锁外删除被 LRU 淘汰条目的磁盘文件、索引与热层副本。
+func (CC *CacheContainer) evictDiskEntries(keys []string) {
+	for _, k := range keys {
+		if node, ok := CC.Index.Get(k); ok {
+			RemoveFromDisk(*node)
+		}
+		CC.Index.Remove(k)
+		CC.hotRemove(k)
+	}
+}
+
+// admitWithPrevZone 按缓存区独立做容量记账；超过 maxSize 时从该区 LRU 尾部主动淘汰旧条目（CACHE-005）。
+// 锁内只做纯内存摘除与记账，返回的 evicted 键由调用方在锁外执行磁盘删除。
+func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, int, bool, []string) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
 
@@ -410,26 +497,87 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 	if CC.zoneTotals == nil {
 		CC.zoneTotals = make(map[string]int)
 	}
+	if CC.zoneLRU == nil {
+		CC.zoneLRU = make(map[string]*list.List)
+	}
+	if CC.lruElem == nil {
+		CC.lruElem = make(map[string]*list.Element)
+	}
+	if maxSize > 0 && size > maxSize {
+		if !CC.warned {
+			CC.warned = true
+			logging.PrintWarn("proxy cache entry larger than max_size, skipped")
+		}
+		return false, 0, false, nil
+	}
+
 	previous, hadPrev := CC.sizes[key]
 	prevZone := CC.zones[key]
-	curTotal := CC.totalSize
-	if zone != "" {
-		curTotal = CC.zoneTotals[zone]
-	}
 	effectivePrev := previous
 	if zone != "" && prevZone != zone {
 		effectivePrev = 0
 	}
-	if maxSize > 0 && curTotal-effectivePrev+size > maxSize {
-		if !CC.warned {
-			CC.warned = true
-			logging.PrintWarn("proxy cache reached max_size, new entries are not cached until space is reclaimed")
+
+	var evicted []string
+	if maxSize > 0 {
+		l := CC.zoneLRU[zone]
+		for {
+			curTotal := CC.totalSize
+			if zone != "" {
+				curTotal = CC.zoneTotals[zone]
+			}
+			if curTotal-effectivePrev+size <= maxSize {
+				break
+			}
+			if l == nil || l.Len() == 0 {
+				break
+			}
+			oldest := l.Back()
+			if oldest == nil {
+				break
+			}
+			victimKey := oldest.Value.(string)
+			if victimKey == key {
+				// 唯一在队尾的是当前正在覆盖的键：尝试取它前面一个节点。
+				oldest = oldest.Prev()
+				if oldest == nil {
+					break
+				}
+				victimKey = oldest.Value.(string)
+			}
+			l.Remove(oldest)
+			delete(CC.lruElem, victimKey)
+			if vsz, ok := CC.sizes[victimKey]; ok {
+				CC.totalSize -= vsz
+				if vz := CC.zones[victimKey]; vz != "" {
+					CC.zoneTotals[vz] -= vsz
+				}
+				delete(CC.sizes, victimKey)
+				delete(CC.zones, victimKey)
+			}
+			CC.evictions.Add(1)
+			evicted = append(evicted, victimKey)
 		}
-		return false, 0, false
+
+		curTotal := CC.totalSize
+		if zone != "" {
+			curTotal = CC.zoneTotals[zone]
+		}
+		if curTotal-effectivePrev+size > maxSize {
+			if !CC.warned {
+				CC.warned = true
+				logging.PrintWarn("proxy cache reached max_size, new entries are not cached until space is reclaimed")
+			}
+			return false, 0, false, evicted
+		}
 	}
+
 	CC.warned = false
-	if hadPrev && prevZone != "" {
-		CC.zoneTotals[prevZone] -= previous
+	if hadPrev {
+		CC.removeLRULocked(key)
+		if prevZone != "" {
+			CC.zoneTotals[prevZone] -= previous
+		}
 	}
 	CC.sizes[key] = size
 	CC.zones[key] = zone
@@ -437,7 +585,14 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 		CC.zoneTotals[zone] += size
 	}
 	CC.totalSize += size - previous
-	return true, previous, hadPrev
+
+	l := CC.zoneLRU[zone]
+	if l == nil {
+		l = list.New()
+		CC.zoneLRU[zone] = l
+	}
+	CC.lruElem[key] = l.PushFront(key)
+	return true, previous, hadPrev, evicted
 }
 
 func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) {
@@ -456,6 +611,7 @@ func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) 
 				CC.zoneTotals[z] += prevSize
 			}
 		} else {
+			CC.removeLRULocked(key)
 			delete(CC.sizes, key)
 			delete(CC.zones, key)
 		}
@@ -467,6 +623,7 @@ func (CC *CacheContainer) release(key string) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
 	if size, ok := CC.sizes[key]; ok {
+		CC.removeLRULocked(key)
 		CC.totalSize -= size
 		if z := CC.zones[key]; z != "" {
 			CC.zoneTotals[z] -= size

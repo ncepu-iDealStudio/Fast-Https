@@ -62,6 +62,9 @@ func RegisterServices(stopRenewEndpoint func()) {
 	metrics.RegisterSection("upstream", func() (any, bool) {
 		return proxy.Snapshot()
 	})
+	metrics.RegisterSection("cache", func() (any, bool) {
+		return cache.GCacheContainer.Snapshot(), true
+	})
 	metrics.RegisterSection("waf", func() (any, bool) {
 		return appfirewall.Snapshot()
 	})
