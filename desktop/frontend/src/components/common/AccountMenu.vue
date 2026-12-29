@@ -13,6 +13,7 @@ import { LANGS } from '../../i18n/config';
 import { hideWindow, getAutoStart, setAutoStart } from '../../services/api/app';
 import { messageOf } from '../../services/api/base';
 import HelpDialog from './HelpDialog.vue';
+import FhSelect from '../ui/FhSelect.vue';
 import type { Lang } from '../../types/i18n';
 
 const { t } = useI18n();
@@ -20,6 +21,23 @@ const app = useAppStore();
 
 const open = ref(false);
 const helpOpen = ref(false);
+let langSelectOpen = false;
+let langSelectTimer: ReturnType<typeof setTimeout> | null = null;
+function onLangSelectOpen(isOpen: boolean): void {
+  if (langSelectTimer) {
+    clearTimeout(langSelectTimer);
+    langSelectTimer = null;
+  }
+  if (isOpen) {
+    langSelectOpen = true;
+  } else {
+    // Reka Select 在 pointerdown/pointerup 阶段关闭弹层，随后的 click 冒泡可能晚一拍。
+    langSelectTimer = setTimeout(() => {
+      langSelectOpen = false;
+      langSelectTimer = null;
+    }, 150);
+  }
+}
 const error = ref('');
 const root = ref<HTMLElement | null>(null);
 const autoStart = ref(false);
@@ -96,18 +114,20 @@ function openHelpDialog(): void {
 }
 
 function onDocClick(e: MouseEvent): void {
-  if (!open.value) return;
+  if (!open.value || langSelectOpen) return;
   // WebView2 偶发把点击 target 给成脱离 DOM 的节点（Vue 重渲染瞬间），
   // contains 会误判成「点在菜单外」，菜单刚点开就被关掉——表现为点不动。
-  // 防御：target 为空视为菜单内，不关闭。
+  // 防御：target 为空或位于下拉浮层内视为菜单内，不关闭。
   const target = e.target as Node | null;
   if (!target) return;
+  if (target instanceof Element && target.closest('.fh-select__content')) return;
+  if (document.querySelector('.fh-select__content')) return;
   const el = root.value;
   if (el && !el.contains(target)) close();
 }
 
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && open.value) {
+  if (e.key === 'Escape' && open.value && !langSelectOpen) {
     e.preventDefault();
     close();
   }
@@ -118,6 +138,10 @@ onMounted(() => {
   document.addEventListener('keydown', onKeydown);
 });
 onBeforeUnmount(() => {
+  if (langSelectTimer) {
+    clearTimeout(langSelectTimer);
+    langSelectTimer = null;
+  }
   document.removeEventListener('click', onDocClick);
   document.removeEventListener('keydown', onKeydown);
 });
@@ -148,12 +172,14 @@ onBeforeUnmount(() => {
       <div class="menu-row">
         <span class="menu-row__label">{{ t('common.language') }}</span>
         <div class="menu-select">
-          <select
-            :value="app.lang" aria-label="Language"
-            @change="pickLang(($event.target as HTMLSelectElement).value as Lang)"
-          >
-            <option v-for="l in langItems" :key="l.code" :value="l.code">{{ l.label }}</option>
-          </select>
+          <FhSelect
+            :model-value="app.lang"
+            :options="langItems.map((l) => ({ value: l.code, label: l.label }))"
+            aria-label="Language"
+            full-width
+            @update:model-value="(v) => pickLang(v as Lang)"
+            @update:open="onLangSelectOpen"
+          />
         </div>
       </div>
 

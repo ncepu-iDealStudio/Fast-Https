@@ -124,7 +124,7 @@ func TestProxyCacheStore(t *testing.T) {
 		ev.RR.Res = response.ResponseInit()
 		ev.RR.Res.FirstLine = "HTTP/1.1 200 OK"
 		ev.RR.Res.Headers["Connection"] = "keep-alive"
-		ev.RR.Res.Headers["Set-Cookie"] = "session=secret"
+		ev.RR.Res.Headers["Keep-Alive"] = "timeout=5"
 		ev.RR.Res.Headers["Content-Type"] = "text/html"
 		ev.RR.Res.Body = []byte("stored-body")
 		pc.Store(ev, 200)
@@ -140,14 +140,40 @@ func TestProxyCacheStore(t *testing.T) {
 		if _, leaked := entry.Headers["Connection"]; leaked {
 			t.Error("Connection header must be dropped")
 		}
-		if _, leaked := entry.Headers["Set-Cookie"]; leaked {
-			t.Error("Set-Cookie header must be dropped")
+		if _, leaked := entry.Headers["Keep-Alive"]; leaked {
+			t.Error("Keep-Alive header must be dropped")
 		}
 		if entry.Headers["Content-Type"] != "text/html" {
 			t.Errorf("Content-Type lost: %v", entry.Headers)
 		}
 		if string(entry.Data) != "stored-body" {
 			t.Errorf("data = %q", entry.Data)
+		}
+	})
+
+	t.Run("skips Set-Cookie, 206, 304, and sensitive/wildcard Vary", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			status int
+			hdrs   map[string]string
+		}{
+			{"set-cookie", 200, map[string]string{"Set-Cookie": "sid=secret"}},
+			{"partial-206", 206, map[string]string{"Content-Range": "bytes 0-0/10"}},
+			{"not-modified-304", 304, nil},
+			{"vary-cookie", 200, map[string]string{"Vary": "Cookie"}},
+			{"vary-star-list", 200, map[string]string{"Vary": "*, Accept-Encoding"}},
+		} {
+			ev := newCacheEvent("GET", "/"+tc.name)
+			ev.RR.Res = response.ResponseInit()
+			ev.RR.Res.FirstLine = "HTTP/1.1 200 OK"
+			for k, v := range tc.hdrs {
+				ev.RR.Res.Headers[k] = v
+			}
+			ev.RR.Res.Body = []byte("body")
+			pc.Store(ev, tc.status)
+			if _, ok := cache.GCacheContainer.Index.Touch(pc.CacheKey(ev)); ok {
+				t.Errorf("%s must not be stored in shared cache", tc.name)
+			}
 		}
 	})
 }

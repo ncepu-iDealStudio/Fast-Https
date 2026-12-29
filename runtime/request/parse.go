@@ -168,7 +168,11 @@ func (r *Request) FixRequestFraming() {
 // 的状态清干净，否则上一个请求的 header / query / body 会串到下一个请求。
 // 标量字段（Method、Path、Protocol）由 ParseHeader 重新赋值，不必在这里清。
 func (r *Request) Flush() {
-	r.Body.Reset()
+	if r.Body.Cap() > 64*1024 {
+		r.Body = bytes.Buffer{}
+	} else {
+		r.Body.Reset()
+	}
 	r.BodyLen = 0
 	r.multipartScanned = 0
 	r.HeaderLen = 0
@@ -244,18 +248,27 @@ func (r *Request) byteRow(target string) []byte {
 	if proto == "HTTP/2" || proto == "HTTP/3" {
 		proto = "HTTP/1.1"
 	}
-	rowStr := r.Method + " " +
-		encodeRequestTarget(target) + " " +
-		proto + "\r\n"
+	encodedTarget := encodeRequestTarget(target)
+	est := len(r.Method) + 1 + len(encodedTarget) + 1 + len(proto) + 4 + r.Body.Len()
 	for k, v := range r.Headers {
-		rowStr = rowStr + k + ": " + v + "\r\n"
+		est += len(k) + len(v) + 4
 	}
-	rowStr = rowStr + "\r\n"
-
-	rowByte := []byte(rowStr)
-	rowByte = append(rowByte, r.Body.Bytes()...)
-
-	return rowByte
+	buf := make([]byte, 0, est)
+	buf = append(buf, r.Method...)
+	buf = append(buf, ' ')
+	buf = append(buf, encodedTarget...)
+	buf = append(buf, ' ')
+	buf = append(buf, proto...)
+	buf = append(buf, '\r', '\n')
+	for k, v := range r.Headers {
+		buf = append(buf, k...)
+		buf = append(buf, ':', ' ')
+		buf = append(buf, v...)
+		buf = append(buf, '\r', '\n')
+	}
+	buf = append(buf, '\r', '\n')
+	buf = append(buf, r.Body.Bytes()...)
+	return buf
 }
 
 // encodeRequestTarget 对重建 HTTP/1.1 请求行时不能裸写的字节（空格、控制字符、非 ASCII）
@@ -347,20 +360,24 @@ func (r *Request) parseHeaderLine(line []byte) error {
 		return errNoColon
 	}
 	key := line[:colon]
-	// 头名两侧不允许空白："Name : v" 是 RFC 7230 §3.2.4 明确要求
-	// 拒绝的走私混淆形式；行首空白（obs-fold 折行残迹）同样拒绝。
-	if k := bytes.TrimSpace(key); len(k) != len(key) || len(k) == 0 {
+	rawVal := line[colon+1:]
+	// 先在未 Trim 前拒绝任何裸 CR/LF，避免头值首尾的裸 \r/\n 被 Trim 吞掉造成走私差异。
+	if bytes.ContainsAny(key, "\r\n") || bytes.ContainsAny(rawVal, "\r\n") {
 		return InvalidHeaders
+	}
+	// 头名必须符合 RFC 9110 tchar（不允许空白、控制字符或空名）。
+	if !isValidHeaderName(key) {
+		return InvalidHeaders
+	}
+	// 仅裁剪 HTTP OWS（空格与水平制表符），并拒绝其它控制字符（保留 \t）。
+	value := bytes.Trim(rawVal, " \t")
+	for _, b := range value {
+		if (b < 0x20 && b != '\t') || b == 0x7f {
+			return InvalidHeaders
+		}
 	}
 	// HTTP 头名大小写不敏感，统一成 canonical 形式供后续读取
 	ks := canonHeaderKey(key)
-	value := bytes.TrimSpace(line[colon+1:])
-	// 头名与头值都不允许出现裸 CR/LF：正常解析流程按 \r\n 切行不会
-	// 留下这两个字符，但值中间的裸 \n（如 "a\nEvil: x"）若被放行，
-	// 会在 ByteRow 重建报文时原样写出——构成请求头注入/走私。
-	if bytes.ContainsAny(key, "\r\n") || bytes.ContainsAny(value, "\r\n") {
-		return InvalidHeaders
-	}
 	if ks == "Content-Length" {
 		val := string(value)
 		if _, ok := parseContentLengthValue(val); !ok {
@@ -397,17 +414,37 @@ func (r *Request) parseHeaderLine(line []byte) error {
 		}
 		return nil
 	}
-	if ks == "Connection" {
+	switch ks {
+	case "Connection", "X-Forwarded-For", "Accept-Encoding", "Expect":
 		val := string(value)
-		if prev, exists := r.Headers["Connection"]; exists && prev != "" {
-			r.Headers["Connection"] = prev + ", " + val
+		if prev, exists := r.Headers[ks]; exists && prev != "" {
+			r.Headers[ks] = prev + ", " + val
 		} else {
-			r.Headers["Connection"] = val
+			r.Headers[ks] = val
 		}
 		return nil
 	}
 	r.Headers[ks] = string(value)
 	return nil
+}
+
+// isValidHeaderName 按 RFC 9110 §5.6.2 校验 token（1*tchar）。
+func isValidHeaderName(key []byte) bool {
+	if len(key) == 0 {
+		return false
+	}
+	for _, b := range key {
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+			continue
+		}
+		switch b {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // parseContentLengthValue 按 RFC 9112 §6.3 校验 Content-Length（1*DIGIT，无符号且不溢出）。
@@ -634,32 +671,7 @@ func (r *Request) RequestBodyValid() bool {
 	}
 
 	contentType := r.GetContentType()
-	if strings.Contains(strings.ToLower(contentType), "multipart/form-data") {
-		boundaryStr := extractMultipartBoundary(contentType)
-		if boundaryStr == "" {
-			return false
-		}
-		// 从上次扫到的位置继续找终止边界：分块到达的大 body
-		// 不能每轮都全量重扫。保留 needle 长度的重叠区，
-		// 防止边界跨读块被截断
-		body := r.Body.Bytes()
-		needle := []byte(boundaryStr + "--")
-		if r.multipartScanned > len(body) {
-			r.multipartScanned = 0
-		}
-		if idx := bytes.Index(body[r.multipartScanned:], needle); idx >= 0 {
-			end := r.multipartScanned + idx + len(needle)
-			if end+2 <= len(body) && body[end] == '\r' && body[end+1] == '\n' {
-				end += 2
-			}
-			r.Body.Truncate(end)
-			r.multipartScanned = 0
-			return true
-		}
-		r.multipartScanned = len(body) - (len(needle) - 1)
-		if r.multipartScanned < 0 {
-			r.multipartScanned = 0
-		}
+	if strings.Contains(strings.ToLower(contentType), "multipart/form-data") && extractMultipartBoundary(contentType) == "" {
 		return false
 	}
 

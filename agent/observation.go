@@ -19,7 +19,7 @@ func (s *Store) migrateV6() error {
 	return err
 }
 
-const maxObservation = 64 << 10
+const maxObservation = 512 << 10
 
 type liveSample struct {
 	Version    string    `json:"schema_version"`
@@ -61,7 +61,10 @@ func loadObservation(dir string) (*liveSample, time.Duration, error) {
 	}
 	var s liveSample
 	s.source = raw
-	if len(raw) > maxObservation || json.Unmarshal(raw, &s.doc) != nil {
+	if len(raw) > maxObservation {
+		return nil, time.Second, fmt.Errorf("latest.json exceeds %d bytes limit", maxObservation)
+	}
+	if json.Unmarshal(raw, &s.doc) != nil {
 		return nil, time.Second, nil
 	}
 	// 只使用最终保留的一份证据，拒绝外部预填的判断，包括大小写变体。
@@ -97,6 +100,10 @@ func readObservation(dir string) (json.RawMessage, time.Duration, error) {
 
 func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Duration, error) {
 	sample, delay, readErr := loadObservation(cfg.MonitorDir)
+	if readErr != nil {
+		// 瞬时 I/O 错误（如 Windows 文件轮转共享锁冲突）或超限错误不得破坏已有观测与恢复状态。
+		return delay, readErr
+	}
 	var state RecoveryState
 	var livePlan RecoveryPlan
 	if st.recovery != nil {
@@ -129,7 +136,10 @@ func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Durat
 	if _, err = tx.Exec("UPDATE agent_observation SET sample=sample WHERE 0"); err != nil {
 		return delay, err
 	}
-	current, _, readErr := loadObservation(cfg.MonitorDir)
+	current, _, curReadErr := loadObservation(cfg.MonitorDir)
+	if curReadErr != nil {
+		return delay, curReadErr
+	}
 	if sample == nil || current == nil || !bytes.Equal(current.source, sample.source) {
 		// 校验跨越采样边界时仅发布新读数，绝不沿用旧建议。
 		sample = current
@@ -195,11 +205,21 @@ func (st *Store) refreshObservation(ctx context.Context, cfg Config) (time.Durat
 func (st *Store) watchObservations(ctx context.Context, cfg Config) {
 	stopHistory := st.startHistory(cfg.StateDir)
 	defer stopHistory()
-	if cfg.AutoRestartHang {
-		st.recovery = &hangController{}
-	}
+	var healthPort int
 	for ctx.Err() == nil {
-		delay, err := st.refreshObservation(ctx, cfg)
+		current, loadErr := cfg.automationConfig()
+		if loadErr != nil {
+			// 权限文件损坏时仍更新观测，但不允许任何恢复动作。
+			current = cfg
+			current.EmergencyPaused = true
+		}
+		if !current.AutoRestartHang {
+			st.recovery = nil
+		} else if st.recovery == nil || current.HealthPort != healthPort {
+			st.recovery = &hangController{}
+		}
+		healthPort = current.HealthPort
+		delay, err := st.refreshObservation(ctx, current)
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "agent: observation: %v\n", err)
 			delay = 5 * time.Second

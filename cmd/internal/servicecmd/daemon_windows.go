@@ -74,11 +74,11 @@ func Daemonize() (pid int, isParent bool, err error) {
 		})
 	}
 
-	name, err := stopEventName()
+	base, err := stopEventBaseName()
 	if err != nil {
 		return 0, true, err
 	}
-	stop, err := newEvent(name)
+	stop, err := newEventWithFallback(base)
 	if err != nil {
 		return 0, true, fmt.Errorf("cannot acquire server supervision: %w", err)
 	}

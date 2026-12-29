@@ -165,28 +165,35 @@ func SetConsoleOutput(w io.Writer) {
 
 // Open 打开四路日志文件，同时用于启动与 reload。
 //
-// 先打开新文件再关闭旧文件，因此失败时原有日志继续可写。
+// 全程持 logMu：先打开新文件并原子切换日志器，再关闭旧文件，避免并发 Open 泄漏 FD 或误关新文件。
 func Open(logRootPath string) error {
+	logMu.Lock()
+	defer logMu.Unlock()
+
 	files, errW, err := openLogSet(logRootPath)
 	if err != nil {
 		ConsoleLog.Error().Err(err).Msg("log to file disabled")
 		return err
 	}
-	CloseLogFiles()
-	if errW != nil {
-		errorFile.Store(errW)
-	}
-	logMu.Lock()
+	oldFiles := logFiles
 	logFiles = files
-	logMu.Unlock()
+	errorFile.Store(errW)
+	for _, file := range oldFiles {
+		_ = file.Close()
+	}
 	return nil
 }
 
-// CloseLogFiles 关闭四路日志文件。
+// CloseLogFiles 关闭四路日志文件并把日志器重置为 Nop，避免停机后写入已关闭句柄。
 func CloseLogFiles() {
-	errorFile.Store(nil)
 	logMu.Lock()
 	defer logMu.Unlock()
+	nop := zerolog.Nop()
+	systemLog.Store(&nop)
+	accessLog.Store(&nop)
+	errorLog.Store(&nop)
+	safeLog.Store(&nop)
+	errorFile.Store(nil)
 	for _, file := range logFiles {
 		_ = file.Close()
 	}

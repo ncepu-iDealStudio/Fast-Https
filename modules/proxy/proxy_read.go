@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"errors"
 	"fast-https/config"
 	"fast-https/infra/logging"
@@ -12,16 +13,30 @@ import (
 	"strings"
 )
 
+var headerEndSep = []byte("\r\n\r\n")
+
 const (
 	TRY_READ_LEN        = 2048
 	READ_BYTES_LEN      = 4096
 	READ_BODY_BYTES_LEN = 1024
 	CHUNCKED_BODY_SIZE  = 8192
-	// interimResponse 表示读到 1xx 中间响应（100 Continue / 103 Early Hints 等），
+)
+
+// parseState 表示 tryToParse 对已缓冲上游响应字节的解析状态，
+// 与待读取的正文字节数分离，避免负数状态码与字节数混用。
+type parseState int
+
+const (
+	parseDone parseState = iota
+	parseNeedMoreBody
+	parseNeedHeader
+	parseChunked
+	parseCloseDelimited
+	// parseInterim 表示读到 1xx 中间响应（100 Continue / 103 Early Hints 等），
 	// 调用方应丢弃这段并继续读最终响应。101 是协议升级，不按中间响应处理。
-	interimResponse      = -5
-	upstreamBodyTooLarge = -6
-	upstreamBadFraming   = -7
+	parseInterim
+	parseBodyTooLarge
+	parseBadFraming
 )
 
 type ReadKeepAlive struct {
@@ -43,29 +58,27 @@ type ReadKeepAlive struct {
 	gotBytes bool
 }
 
-/*
-  - return -1 str is too short
-    return -2 parse failed no such Header "Content-Length"
-  - if parse successed, return a number that need to be read.
-*/
-func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
+// tryToParse 解析已缓冲的上游响应头部，返回还需继续读取的正文字节数与解析状态。
+func (rka *ReadKeepAlive) tryToParse(tmpData []byte) (int, parseState) {
 
 	tmpLen := len(tmpData)
 	if tmpLen < 4 {
-		return -1
+		return 0, parseNeedHeader
 	}
 
-	i := strings.Index(string(tmpData), "\r\n\r\n")
+	i := bytes.Index(tmpData, headerEndSep)
 	if i == -1 {
-		// parse failed! "no \r\n\r\n"
-		// caller need call this again maybe
 		rka.TryNum = rka.TryNum + 1
-		return -2
+		return 0, parseNeedHeader
+	}
+	if limit := maxUpstreamHeader(); limit > 0 && i+4 > limit {
+		return 0, parseBodyTooLarge
 	}
 
 	res := response.ResponseInit()
-	if err := res.HttpResParse(string(tmpData)); err != nil && err != response.ResponseOk {
-		return upstreamBadFraming
+	// 只解析头部块，避免把整个响应体转成 string 再拷贝一遍。
+	if err := res.HttpResParse(string(tmpData[:i+4])); err != nil && err != response.ResponseOk {
+		return 0, parseBadFraming
 	}
 	rka.res = res
 	rka.bodyPosition = i + 4
@@ -74,13 +87,13 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 	// 必须先于 HEAD 判断，否则会被当成最终响应结束读取并丢掉真正的响应。
 	code := responseStatusCode(res)
 	if code >= 100 && code < 200 && code != 101 {
-		return interimResponse
+		return 0, parseInterim
 	}
-	// 101 Switching Protocols（如 WebSocket 升级）：握手响应头在 \r\n\r\n 处即完整，
-	// 后续字节属于升级后的隧道帧，不能进 readUntilEOF 等待上游关闭连接。
-	if code == 101 || rka.isUpgradeRequest() {
+	// 仅在真正收到上游 101 Switching Protocols 时才在 \r\n\r\n 处结束读取；
+	// 不能仅凭客户端发了 Upgrade 请求头就跳过非 101 响应的 body 帧解析。
+	if code == 101 {
 		rka.body = tmpData[i+4:]
-		return 0
+		return 0, parseDone
 	}
 
 	// HEAD 的响应永远没有 body，即使头里带 Content-Length（那是 GET 的长度）。
@@ -89,7 +102,7 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 		rka.body = nil
 		rka.emptyBody = true
 		rka.trailingBytes = tmpLen > i+4
-		return 0
+		return 0, parseDone
 	}
 
 	// 204 / 304 在协议上也没有 body。304 允许带 Content-Length（表示 200
@@ -98,43 +111,39 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) int {
 		rka.body = nil
 		rka.emptyBody = true
 		rka.trailingBytes = tmpLen > i+4
-		return 0
+		return 0, parseDone
 	}
 
 	// RFC 9112 §6.3 规则 3：Transfer-Encoding 与 Content-Length 同时存在时优先按 Transfer-Encoding 解码。
 	if request.HasTransferEncodingToken(res.GetHeader("Transfer-Encoding"), "chunked") {
 		rka.body = tmpData[i+4:]
-		return -3
+		return 0, parseChunked
 	} else if clStr := res.GetHeader("Content-Length"); clStr != "" {
 		contentLength, err := strconv.Atoi(strings.TrimSpace(clStr))
 		if err != nil || contentLength < 0 {
-			return upstreamBadFraming
+			return 0, parseBadFraming
 		}
 		if limit := maxChunkedBody(); limit > 0 && contentLength > limit {
-			return upstreamBodyTooLarge
+			return 0, parseBodyTooLarge
 		}
 		alreadyRead := tmpLen - i - 4
-		NeedRead := contentLength - alreadyRead
-		if NeedRead <= 0 {
+		needRead := contentLength - alreadyRead
+		if needRead <= 0 {
 			rka.body = tmpData[i+4 : i+4+contentLength]
-			if NeedRead < 0 {
+			if needRead < 0 {
 				rka.trailingBytes = true
 			}
-			return 0
+			return 0, parseDone
 		}
 		rka.body = tmpData[i+4:]
-		return NeedRead
+		return needRead, parseNeedMoreBody
 	} else {
 		// HTTP/1.0 风格「靠关闭连接表示响应结束」，只能读到 EOF，
 		// 且这条连接不进入复用池。
 		rka.body = tmpData[i+4:]
 		rka.readEOF = true
-		return -4
+		return 0, parseCloseDelimited
 	}
-}
-
-func (rka *ReadKeepAlive) isUpgradeRequest() bool {
-	return rka.p != nil && rka.p.ev != nil && rka.p.ev.Upgrade == "websocket"
 }
 
 // isHeadRequest 报告当前请求是否为 HEAD。rka.p / ev / Req 在单测里可能缺失。
@@ -169,11 +178,13 @@ func bodylessStatus(res *response.Response) bool {
 // 累计长度受 max_body_size 限制：无长度声明的响应不能让上游无限撑大内存。
 func (rka *ReadKeepAlive) readUntilEOF() error {
 	limit := maxChunkedBody()
-	buf := make([]byte, READ_BODY_BYTES_LEN)
+	if limit > 0 && len(rka.body) > limit {
+		return ProxyErrorUpstreamBodyTooLarge
+	}
+	buf := make([]byte, READ_BYTES_LEN)
 	for {
 		n, err := rka.Read(buf)
 		if n > 0 {
-			rka.finalStr = append(rka.finalStr, buf[:n]...)
 			rka.body = append(rka.body, buf[:n]...)
 			if limit > 0 && len(rka.body) > limit {
 				return ProxyErrorUpstreamBodyTooLarge
@@ -199,15 +210,24 @@ func (rka *ReadKeepAlive) readUntilEOF() error {
 // 此前实现只把带 chunk 帧的原始 body 原样透传，客户端会收到 chunk 元数据
 // 以及与实际内容矛盾的 Content-Length。
 func (rka *ReadKeepAlive) parseChunked() error {
+	buf := make([]byte, CHUNCKED_BODY_SIZE)
+	var readErr error
 	body, err := request.ReadChunked(rka.body, func() ([]byte, error) {
-		buf := make([]byte, CHUNCKED_BODY_SIZE)
-		n, err := rka.Read(buf)
-		if err != nil {
-			return nil, err
+		n, rerr := rka.Read(buf)
+		if n > 0 {
+			return buf[:n], nil
 		}
-		return buf[:n], nil
+		if rerr != nil {
+			readErr = rerr
+			return nil, rerr
+		}
+		return nil, io.EOF
 	}, maxChunkedBody())
 	if err != nil {
+		if neterr, ok := readErr.(net.Error); ok && neterr.Timeout() {
+			noteReadTimeout(proxyAddrOf(rka))
+			return ProxyErrorReadFromUpstreamTimeout
+		}
 		if errors.Is(err, request.ErrBodyTooLarge) {
 			return ProxyErrorUpstreamBodyTooLarge
 		}
@@ -217,7 +237,6 @@ func (rka *ReadKeepAlive) parseChunked() error {
 	rka.res.SetHeader("Content-Length", strconv.Itoa(len(body)))
 	rka.res.Body = body
 	rka.body = body
-	rka.finalStr = rka.res.GenerateResponse()
 	return nil
 }
 
@@ -226,6 +245,13 @@ func maxChunkedBody() int {
 		return config.Current().Limit.MaxBodySize
 	}
 	return config.DEFAULT_MAX_BODY_SIZE
+}
+
+func maxUpstreamHeader() int {
+	if config.Current().Limit.MaxHeaderSize > 0 {
+		return config.Current().Limit.MaxHeaderSize
+	}
+	return config.DEFAULT_MAX_HEADER_SIZE
 }
 
 func (rka *ReadKeepAlive) Read(data []byte) (int, error) {
@@ -252,13 +278,24 @@ func proxyAddrOf(rka *ReadKeepAlive) string {
 // 落进缓存）等于投毒；超时同样按错误处理而不是交付半截 body。
 func (rka *ReadKeepAlive) ReadBytes(size int) error {
 	totalLen := size
+	bufSize := READ_BYTES_LEN
+	if totalLen < bufSize {
+		bufSize = totalLen
+	}
+	tmpBuf := make([]byte, bufSize)
 	for totalLen > 0 {
-		readLen := READ_BODY_BYTES_LEN
-		if totalLen < READ_BODY_BYTES_LEN {
+		readLen := len(tmpBuf)
+		if totalLen < readLen {
 			readLen = totalLen
 		}
-		tmpBuf := make([]byte, readLen)
-		tempLen, err := rka.Read(tmpBuf)
+		tempLen, err := rka.Read(tmpBuf[:readLen])
+		if tempLen > 0 {
+			rka.body = append(rka.body, tmpBuf[:tempLen]...)
+			totalLen -= tempLen
+			if totalLen <= 0 {
+				return nil
+			}
+		}
 		if err != nil {
 			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
 				noteReadTimeout(proxyAddrOf(rka))
@@ -266,9 +303,9 @@ func (rka *ReadKeepAlive) ReadBytes(size int) error {
 			}
 			return err
 		}
-		rka.finalStr = append(rka.finalStr, tmpBuf[:tempLen]...)
-		rka.body = append(rka.body, tmpBuf[:tempLen]...)
-		totalLen -= tempLen
+		if tempLen == 0 {
+			return io.ErrUnexpectedEOF
+		}
 	}
 	return nil
 }
@@ -278,23 +315,23 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 	for {
 		// 先解析已缓冲的数据：1xx 之后可能已经带着最终响应到达，
 		// 这时不能再 Read，否则会一直等到超时。
-		size := rka.tryToParse(rka.finalStr)
-		switch {
-		case size == 0: // 不需要再读
+		need, state := rka.tryToParse(rka.finalStr)
+		switch state {
+		case parseDone:
 			return nil
-		case size > 0:
-			return rka.ReadBytes(size)
-		case size == -3:
+		case parseNeedMoreBody:
+			return rka.ReadBytes(need)
+		case parseChunked:
 			if err := rka.parseChunked(); err != nil {
 				logging.ConsoleLog.Debug().Msgf("proxy: decode chunked body: %v", err)
 				return err
 			}
 			return nil
-		case size == -4:
+		case parseCloseDelimited:
 			// 无 Content-Length、无 chunked：按 HTTP/1.0 语义读到连接关闭。
 			// 这条连接不会复用，调用方会据 ProxyNeedClose 关闭它。
 			return rka.readUntilEOF()
-		case size == interimResponse:
+		case parseInterim:
 			// 丢弃中间响应，只保留同一段数据里最终响应的开头。
 			rest := append([]byte(nil), rka.finalStr[rka.bodyPosition:]...)
 			rka.finalStr = rest
@@ -302,17 +339,24 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 			rka.res = nil
 			rka.emptyBody = false
 			continue
-		case size == upstreamBodyTooLarge:
+		case parseBodyTooLarge:
 			return ProxyErrorUpstreamBodyTooLarge
-		case size == upstreamBadFraming:
+		case parseBadFraming:
 			return errors.New("proxy: invalid upstream Content-Length")
 		}
-		// -1 / -2：头还没读完整，继续读。
-		if limit := maxChunkedBody(); limit > 0 && len(rka.finalStr) > limit {
+		// parseNeedHeader：头还没读完整，先按头部上限拦截再继续读。
+		if limit := maxUpstreamHeader(); limit > 0 && len(rka.finalStr) > limit {
 			return ProxyErrorUpstreamBodyTooLarge
 		}
 		lenOnce, err := rka.Read(tmpByte)
+		if lenOnce > 0 {
+			rka.gotBytes = true
+			rka.finalStr = append(rka.finalStr, tmpByte[:lenOnce]...)
+		}
 		if err != nil {
+			if lenOnce > 0 && err == io.EOF {
+				continue
+			}
 			neterr, ok := err.(net.Error)
 			if ok && neterr.Timeout() {
 				noteReadTimeout(proxyAddrOf(rka))
@@ -327,10 +371,8 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 			}
 		}
 		if lenOnce == 0 {
-			return nil
+			return io.ErrUnexpectedEOF
 		}
-		rka.gotBytes = true
-		rka.finalStr = append(rka.finalStr, tmpByte[:lenOnce]...)
 	}
 }
 
@@ -338,32 +380,25 @@ type ReadConnectionClose struct {
 	p *Proxy
 }
 
+// 短连接也按请求方法与最终响应帧读取。只有确实没有长度的响应才读到 EOF。
 func (rcc *ReadConnectionClose) proxyReadAll() ([]byte, error) {
-	limit := maxChunkedBody()
-	var resData []byte
-	tmpByte := make([]byte, 1024)
-	for {
-		len_once, err := rcc.p.Read(tmpByte)
-		if len_once > 0 {
-			resData = append(resData, tmpByte[:len_once]...)
-			if limit > 0 && len(resData) > limit+READ_BYTES_LEN*2 {
-				rcc.p.Close()
-				return nil, ProxyErrorUpstreamBodyTooLarge
-			}
-		}
-		if err != nil {
-			if err == io.EOF { // read all
-				break
-			} else {
-				rcc.p.Close()
-				if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
-					noteReadTimeout(rcc.p.ProxyAddr)
-					return nil, ProxyErrorReadFromUpstreamTimeout
-				}
-				return nil, err // can't read
-			}
-		}
+	r := ReadKeepAlive{p: rcc.p}
+	err := r.proxyKeepAlive()
+	rcc.p.readGotBytes = r.gotBytes
+	if err != nil {
+		rcc.p.Close()
+		return nil, err
 	}
-
-	return resData, nil
+	rcc.p.respEmptyBody = r.emptyBody
+	if r.emptyBody {
+		r.res.DelHeader("Transfer-Encoding")
+	}
+	// 事件路径复用解析结果，避免把完整正文重新拼接、转成字符串再解析。
+	if ev := rcc.p.ev; ev != nil && ev.RR.Res != nil {
+		rcc.p.parsedRes = r.res
+		ev.RR.Res.Body = r.body
+		return r.finalStr, nil
+	}
+	r.res.Body = r.body
+	return r.res.GenerateResponse(), nil
 }

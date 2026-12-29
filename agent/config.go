@@ -12,27 +12,45 @@ import (
 // Config 是 Agent 自己的配置，不读站点 fast-https.json。
 // 优先级：命令行 > 配置文件 > 环境变量 > 默认值。
 type Config struct {
-	AlertChannel         string `json:"alert_channel"`
-	AlertLocalPort       int    `json:"alert_local_port"`
-	AlertCredentialsFile string `json:"alert_credentials_file"`
-	alerts               *alertSink
-	ManagerScope         string `json:"manager_scope"`
-	AutoRestartHang      bool   `json:"auto_restart_hang"`
-	HealthPort           int    `json:"health_port"`
-	ApprovalTTLSeconds   int    `json:"approval_ttl_seconds"`
-	MonitorDir           string `json:"monitor_dir"`
-	StateDir             string `json:"state_dir"`
-	PidFile              string `json:"pid_file"`
-	FastHTTPSBin         string `json:"fast_https_bin"`
-	RuntimeURL           string `json:"runtime_url"`
-	CertWarnDays         int    `json:"cert_warn_days"`
-	ModelURL             string `json:"model_url"`
-	ModelAnalysis        bool   `json:"model_analysis"`
-	Model                string `json:"model"`
-	ModelExternalURL     string `json:"model_external_url"`
-	ModelExternal        string `json:"model_external"`
-	ModelExternalKey     string `json:"model_external_key"`
-	ModelKey             string `json:"model_key"`
+	configPath                string
+	desktopSession            bool
+	AlertChannel              string `json:"alert_channel"`
+	AlertLocalPort            int    `json:"alert_local_port"`
+	AlertCredentialsFile      string `json:"alert_credentials_file"`
+	alerts                    *alertSink
+	ManagerScope              string `json:"manager_scope"`
+	AutoRestartHang           bool   `json:"auto_restart_hang"`
+	AllowManualAdjustment     bool   `json:"allow_manual_adjustment"`
+	PermissionPreset          string `json:"permission_preset"`
+	EmergencyPaused           bool   `json:"emergency_paused"`
+	AutoRateLimit             bool   `json:"auto_rate_limit"`
+	AutoRevokeRateLimit       bool   `json:"auto_revoke_rate_limit"`
+	AutoAdjustmentDryRun      *bool  `json:"auto_adjustment_dry_run,omitempty"`
+	AutoRateMin               int    `json:"auto_rate_min,omitempty"`
+	AutoRateMax               int    `json:"auto_rate_max,omitempty"`
+	AutoMaxDurationSecs       int    `json:"auto_max_duration_seconds,omitempty"`
+	AutoCooldownSecs          int    `json:"auto_cooldown_seconds,omitempty"`
+	AutoMaxExecPerHour        int    `json:"auto_max_executions_per_hour,omitempty"`
+	HealthPort                int    `json:"health_port"`
+	ApprovalTTLSeconds        int    `json:"approval_ttl_seconds"`
+	MonitorDir                string `json:"monitor_dir"`
+	StateDir                  string `json:"state_dir"`
+	PidFile                   string `json:"pid_file"`
+	FastHTTPSBin              string `json:"fast_https_bin"`
+	RuntimeURL                string `json:"runtime_url"`
+	CertWarnDays              int    `json:"cert_warn_days"`
+	ModelURL                  string `json:"model_url"`
+	ModelProtocol             string `json:"model_protocol"`
+	ModelProviderName         string `json:"model_provider_name"`
+	ModelAnalysis             bool   `json:"model_analysis"`
+	ModelDisabled             bool   `json:"model_disabled"`
+	Model                     string `json:"model"`
+	ModelExternalURL          string `json:"model_external_url"`
+	ModelExternalProtocol     string `json:"model_external_protocol"`
+	ModelExternalProviderName string `json:"model_external_provider_name"`
+	ModelExternal             string `json:"model_external"`
+	ModelExternalKey          string `json:"model_external_key"`
+	ModelKey                  string `json:"model_key"`
 }
 
 func defaultConfig() Config {
@@ -92,11 +110,17 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_URL")); v != "" {
 		cfg.ModelURL = v
 	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_PROTOCOL")); v != "" {
+		cfg.ModelProtocol = v
+	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL")); v != "" {
 		cfg.Model = v
 	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_URL")); v != "" {
 		cfg.ModelExternalURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL_PROTOCOL")); v != "" {
+		cfg.ModelExternalProtocol = v
 	}
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_EXTERNAL")); v != "" {
 		cfg.ModelExternal = v
@@ -107,12 +131,54 @@ func applyEnv(cfg *Config) {
 	if v := strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_KEY")); v != "" {
 		cfg.ModelKey = v
 	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_MODEL_DISABLED"))); v == "1" || v == "true" {
+		cfg.ModelDisabled = true
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_ALLOW_MANUAL_ADJUSTMENT"))); v == "1" || v == "true" {
+		cfg.AllowManualAdjustment = true
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FASTHTTPS_AGENT_EMERGENCY_PAUSED"))); v == "1" || v == "true" {
+		cfg.EmergencyPaused = true
+	}
 }
 
 func mergeConfig(cfg *Config, file Config) {
 	cfg.AutoRestartHang = file.AutoRestartHang
+	if file.AllowManualAdjustment {
+		cfg.AllowManualAdjustment = true
+	}
+	if strings.TrimSpace(file.PermissionPreset) != "" {
+		cfg.PermissionPreset = strings.TrimSpace(file.PermissionPreset)
+	}
+	if file.EmergencyPaused {
+		cfg.EmergencyPaused = true
+	}
+	cfg.AutoRateLimit = file.AutoRateLimit
+	cfg.AutoRevokeRateLimit = file.AutoRevokeRateLimit
+	if file.AutoAdjustmentDryRun != nil {
+		v := *file.AutoAdjustmentDryRun
+		cfg.AutoAdjustmentDryRun = &v
+	}
+	if file.AutoRateMin > 0 {
+		cfg.AutoRateMin = file.AutoRateMin
+	}
+	if file.AutoRateMax > 0 {
+		cfg.AutoRateMax = file.AutoRateMax
+	}
+	if file.AutoMaxDurationSecs > 0 {
+		cfg.AutoMaxDurationSecs = file.AutoMaxDurationSecs
+	}
+	if file.AutoCooldownSecs > 0 {
+		cfg.AutoCooldownSecs = file.AutoCooldownSecs
+	}
+	if file.AutoMaxExecPerHour > 0 {
+		cfg.AutoMaxExecPerHour = file.AutoMaxExecPerHour
+	}
 	cfg.HealthPort = file.HealthPort
 	cfg.ModelAnalysis = file.ModelAnalysis
+	if file.ModelDisabled {
+		cfg.ModelDisabled = true
+	}
 	cfg.AlertChannel = file.AlertChannel
 	cfg.AlertLocalPort = file.AlertLocalPort
 	cfg.AlertCredentialsFile = file.AlertCredentialsFile
@@ -143,11 +209,23 @@ func mergeConfig(cfg *Config, file Config) {
 	if v := strings.TrimSpace(file.ModelURL); v != "" {
 		cfg.ModelURL = v
 	}
+	if v := strings.TrimSpace(file.ModelProtocol); v != "" {
+		cfg.ModelProtocol = v
+	}
+	if v := strings.TrimSpace(file.ModelProviderName); v != "" {
+		cfg.ModelProviderName = v
+	}
 	if v := strings.TrimSpace(file.Model); v != "" {
 		cfg.Model = v
 	}
 	if v := strings.TrimSpace(file.ModelExternalURL); v != "" {
 		cfg.ModelExternalURL = v
+	}
+	if v := strings.TrimSpace(file.ModelExternalProtocol); v != "" {
+		cfg.ModelExternalProtocol = v
+	}
+	if v := strings.TrimSpace(file.ModelExternalProviderName); v != "" {
+		cfg.ModelExternalProviderName = v
 	}
 	if v := strings.TrimSpace(file.ModelExternal); v != "" {
 		cfg.ModelExternal = v
@@ -182,4 +260,28 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid runtime_url %q", c.RuntimeURL)
 	}
 	return nil
+}
+
+// 仅刷新自动化权限。目录、托管对象、模型和通知通道仍由进程启动参数决定。
+func (cfg Config) automationConfig() (Config, error) {
+	if cfg.configPath == "" {
+		return cfg, nil
+	}
+	fresh, err := LoadConfig(cfg.configPath)
+	if err != nil {
+		return Config{}, err
+	}
+	if !cfg.desktopSession && cfg.RuntimeURL == localRuntime {
+		cfg.AutoRestartHang, cfg.HealthPort = fresh.AutoRestartHang, fresh.HealthPort
+	}
+	cfg.EmergencyPaused = fresh.EmergencyPaused
+	if !cfg.desktopSession {
+		cfg.AutoRateLimit, cfg.AutoRevokeRateLimit = fresh.AutoRateLimit, fresh.AutoRevokeRateLimit
+	} else {
+		cfg.AutoRateLimit, cfg.AutoRevokeRateLimit = false, false
+		cfg.AllowManualAdjustment = false
+	}
+	cfg.AutoRateMin, cfg.AutoRateMax = fresh.AutoRateMin, fresh.AutoRateMax
+	cfg.AutoMaxDurationSecs, cfg.AutoCooldownSecs, cfg.AutoMaxExecPerHour = fresh.AutoMaxDurationSecs, fresh.AutoCooldownSecs, fresh.AutoMaxExecPerHour
+	return cfg, nil
 }

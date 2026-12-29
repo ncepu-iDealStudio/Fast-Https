@@ -139,8 +139,8 @@ if [ "${#apks[@]}" -gt 0 ] && have apk; then
     done
     for sub in "$OUT"/apk/*/; do
         (cd "$sub" && apk index -o APKINDEX.tar.gz --rewrite-arch "$(basename "$sub")" ./*.apk)
-        if [ -n "$KEY" ] && have abuild-sign; then
-            (cd "$sub" && abuild-sign -k "$KEY" APKINDEX.tar.gz)
+        if [ -n "${APK_KEY:-}" ] && have abuild-sign; then
+            (cd "$sub" && abuild-sign -k "$APK_KEY" APKINDEX.tar.gz)
         fi
     done
 elif [ "${#apks[@]}" -gt 0 ]; then

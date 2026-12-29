@@ -26,6 +26,38 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Update-MachinePath([string]$dir, [string]$mode) {
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+    $cur = (Get-ItemProperty $key -Name Path -ErrorAction Stop).Path
+    $parts = $cur -split ';' | Where-Object { $_ -ne '' }
+    $has = $parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
+    if ($mode -eq 'add') {
+        if ($has) { return }
+        $new = ($parts + $dir.TrimEnd('\')) -join ';'
+    } else {
+        if (-not $has) { return }
+        $new = ($parts | Where-Object { $_.TrimEnd('\') -ine $dir.TrimEnd('\') }) -join ';'
+    }
+    Set-ItemProperty $key -Name Path -Value $new -Type ExpandString
+    Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition `
+        '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+    $result = [UIntPtr]::Zero
+    [Win32.NativeMethods]::SendMessageTimeout(0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null
+}
+
+# -PathMode 提前在加载 WPF/XAML 之前执行，确保 Server Core 等无 GUI 环境也能正常增删 PATH。
+if ($PathMode -and $Dir) {
+    try {
+        Update-MachinePath $Dir $PathMode
+        Write-Host ("path " + $PathMode + " ok: " + $Dir)
+        exit 0
+    } catch {
+        Write-Error ("path " + $PathMode + " failed: " + $_.Exception.Message)
+        exit 1
+    }
+}
+
 Add-Type -AssemblyName PresentationFramework, WindowsBase, PresentationCore, System.Windows.Forms
 
 # 诊断：参数绑定快照。只写诊断文件不进 stdout（向导以无窗口模式运行，
@@ -82,6 +114,7 @@ $T = if ($zh) {
         finish = '完成'
         errTitle = '未能完成安装'
         errSub = '安装程序返回了错误，请重试或查看日志。'
+        inUse = '文件正在使用或无法写入。请先在目标实例退出并停服，检查目录权限后重试。'
         close = '关闭'
         unBadge = 'UNINSTALL'
         unTitle = ('告别 ' + $Title + '？')
@@ -146,6 +179,7 @@ $T = if ($zh) {
         finish = 'Done'
         errTitle = 'Installation Incomplete'
         errSub = 'The installer reported an error. Please retry or check the logs.'
+        inUse = 'Files are busy or not writable. Quit and stop the target instance, check permissions and retry.'
         close = 'Close'
         unBadge = 'UNINSTALL'
         unTitle = ('Part ways with ' + $Title + '?')
@@ -752,24 +786,11 @@ if ($PreviewPng) {
     exit 0
 }
 
-# 无头端到端：与「安装」按钮走完全相同的引擎调用（Run-Engine，含提权）
-if ($AutoInstall) {
-    $dest = $AutoInstall
-    Write-Host ("engine: " + $Self + " /S /D=" + $dest)
-    try {
-        $code = Run-Engine $dest
-    } catch {
-        Write-Error ("engine failed to start: " + $_.Exception.Message)
-        $code = -1
-    }
-    Write-Host ("engine exit code: " + $code)
-    exit $code
-}
-
 function New-EngineProcess([string]$dest, [string[]]$extra = @()) {
     $argList = @('/S')
-    if ($dest) { $argList += ('/D=' + $dest) }
     if ($extra) { $argList += $extra }
+    # NSIS 要求 /D= 必须是最后一个参数，其后所有内容都会被视为 $INSTDIR。
+    if ($dest) { $argList += ('/D=' + $dest) }
     try {
         return Start-Process -FilePath $Self -ArgumentList $argList -Verb RunAs -PassThru
     } catch {
@@ -786,23 +807,36 @@ function Run-Engine([string]$dest, [string[]]$extra = @()) {
     try { return $p.ExitCode } catch { return -1 }
 }
 
-function Update-MachinePath([string]$dir, [string]$mode) {
-    $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-    $cur = (Get-ItemProperty $key -Name Path -ErrorAction Stop).Path
-    $parts = $cur -split ';' | Where-Object { $_ -ne '' }
-    $has = $parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
-    if ($mode -eq 'add') {
-        if ($has) { return }
-        $new = ($parts + $dir.TrimEnd('\')) -join ';'
-    } else {
-        if (-not $has) { return }
-        $new = ($parts | Where-Object { $_.TrimEnd('\') -ine $dir.TrimEnd('\') }) -join ';'
+# 无头端到端：与「安装」按钮走完全相同的引擎调用（Run-Engine，含提权）
+if ($AutoInstall) {
+    $dest = $AutoInstall
+    Write-Host ("engine: " + $Self + " /S /D=" + $dest)
+    try {
+        $code = Run-Engine $dest
+    } catch {
+        Write-Error ("engine failed to start: " + $_.Exception.Message)
+        $code = -1
     }
-    Set-ItemProperty $key -Name Path -Value $new -Type ExpandString
-    Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition `
-        '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
-    $result = [UIntPtr]::Zero
-    [Win32.NativeMethods]::SendMessageTimeout(0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null
+    Write-Host ("engine exit code: " + $code)
+    exit $code
+}
+
+function New-UninstallProcess([string]$unDir) {
+    # NSIS 卸载器默认会把自身复制到 %TEMP% 后立即以 0 退出，导致向导拿不到真实进度与退出码。
+    # 这里先把 uninstall.exe 复制到 %TEMP% 并传入 _?=<安装目录> 让它同步执行，既能删掉安装目录又能等待真实退出码。
+    $tmpExe = Join-Path $env:TEMP ('fast-https-uninst-' + [guid]::NewGuid().ToString('N') + '.exe')
+    Copy-Item -LiteralPath $Self -Destination $tmpExe -Force
+    $script:workTempExe = $tmpExe
+    $argList = @('/S', ('_?=' + $unDir))
+    try {
+        return Start-Process -FilePath $tmpExe -ArgumentList $argList -Verb RunAs -PassThru
+    } catch {
+        Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+        $script:workTempExe = ''
+        if ($_.Exception.InnerException -and $_.Exception.InnerException.ErrorCode -eq 1223) { return $null }
+        if ($_.Exception.ErrorCode -ne $null -and $_.Exception.ErrorCode -eq 1223) { return $null }
+        throw
+    }
 }
 
 function Set-FinishStyle([bool]$primary) {
@@ -861,6 +895,10 @@ function Begin-Work([System.Diagnostics.Process]$proc, [bool]$install, [string]$
                     }
                     $barWork.Value = 100; $txtPct.Text = '100%'
                     Update-StepDots 2 (-not $script:workInstall)
+                    if ($script:workTempExe) {
+                        Remove-Item -LiteralPath $script:workTempExe -Force -ErrorAction SilentlyContinue
+                        $script:workTempExe = ''
+                    }
                     Show-Result $code $script:workInstall $script:workDest
                 }
             }
@@ -875,6 +913,10 @@ function Show-Result([int]$code, [bool]$install, [string]$dest) {
     if ($cancelled) {
         $txtDoneTitle.Text = $T.errTitle
         $txtDoneSub.Text = $T.uacDenied
+        $txtDoneWhisper.Visibility = 'Collapsed'
+    } elseif ($code -eq 2) {
+        $txtDoneTitle.Text = $T.errTitle
+        $txtDoneSub.Text = $T.inUse
         $txtDoneWhisper.Visibility = 'Collapsed'
     } elseif ($ok) {
         $txtDoneWhisper.Visibility = 'Visible'
@@ -956,8 +998,8 @@ function Set-CenterToCurrentMonitor {
         $scale = $dpi / 96.0
         $wpfW = $window.Width * $scale
         $wpfH = $window.Height * $scale
-        $window.Left = $mi.rcWork.Left + (($waW - $wpfW) / 2) / $scale
-        $window.Top = $mi.rcWork.Top + (($waH - $wpfH) / 2) / $scale
+        $window.Left = ($mi.rcWork.Left + ($waW - $wpfW) / 2) / $scale
+        $window.Top = ($mi.rcWork.Top + ($waH - $wpfH) / 2) / $scale
     } catch { }
 }
 
@@ -1017,7 +1059,7 @@ function Initialize-UninstallScreen {
         $unDir = if ($Dir) { $Dir } else { Split-Path -Parent $Self }
         $code = 1223
         try {
-            $proc = New-EngineProcess
+            $proc = New-UninstallProcess $unDir
         } catch {
             $proc = $null; $code = -1
         }
@@ -1082,16 +1124,16 @@ function Initialize-WelcomeScreen {
                 ($T.notEmpty -f $dest), $T.notEmptyTitle,
                 [System.Windows.Forms.MessageBoxButtons]::YesNo,
                 [System.Windows.Forms.MessageBoxIcon]::Warning)
-            if ($ans -ne [System.Windows.Forms.MessageBoxResult]::Yes) { return }
+            if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         }
         $txtPhase.Text = $T.phase1
         $txtPct.Text = '0%'
         Show-Screen $screenWorking
         $window.UpdateLayout()
         $extra = @()
-        if (-not $script:optMap.desktop) { $extra += '/DSC_DESKTOP=0' }
-        if (-not $script:optMap.startmenu) { $extra += '/DSC_STARTMENU=0' }
-        if (-not $script:optMap.addpath) { $extra += '/DSC_PATH=0' }
+        if (-not $script:optMap.desktop) { $extra += '/NO_DESKTOP' }
+        if (-not $script:optMap.startmenu) { $extra += '/NO_STARTMENU' }
+        if (-not $script:optMap.addpath) { $extra += '/NO_PATH' }
         $code = 1223
         try {
             $proc = New-EngineProcess $dest $extra
@@ -1129,17 +1171,6 @@ if ($SelfTest) {
     Initialize-UninstallScreen
     Write-Host "selftest ok: wizard UI + bindings loaded"
     exit 0
-}
-
-if ($PathMode -and $Dir) {
-    try {
-        Update-MachinePath $Dir $PathMode
-        Write-Host ("path " + $PathMode + " ok: " + $Dir)
-        exit 0
-    } catch {
-        Write-Error ("path " + $PathMode + " failed: " + $_.Exception.Message)
-        exit 1
-    }
 }
 
 $null = $window.ShowDialog()

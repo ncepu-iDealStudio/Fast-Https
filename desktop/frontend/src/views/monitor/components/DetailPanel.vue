@@ -41,7 +41,9 @@ function statLabel(key: string): string {
 
 const rows = computed(() => {
   const g = props[active.value] ?? {};
-  return Object.entries(g).map(([k, v]) => ({ k, label: statLabel(k), v: Number(v) }));
+  return Object.entries(g)
+    .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+    .map(([k, v]) => ({ k, label: statLabel(k), v: v as number }));
 });
 </script>
 

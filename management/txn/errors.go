@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"fast-https/management/operation"
+	"fast-https/management/state"
 	"fast-https/management/svcctl"
 )
 
@@ -58,6 +59,9 @@ func asTxn(err error) *Error {
 	var pe *svcctl.PortError
 	if errors.As(err, &pe) {
 		return &Error{Code: CodeConflict, Message: pe.Error(), Err: err}
+	}
+	if errors.Is(err, state.ErrLocked) {
+		return wrap(CodeConflict, err.Error(), err)
 	}
 	if errors.Is(err, operation.ErrRequestIDConflict) {
 		return wrap(CodeRequestClash, err.Error(), err)

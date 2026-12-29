@@ -25,8 +25,9 @@
 - **安全**：打开前 `staticPathInRoot` 对拼接结果 Clean 并校验仍在 `StaticRoot` 内，`/../` 逃逸一律 404；服务不做 URL 解码，`%2e%2e` 天然不生效。文件句柄全路径关闭（目录请求、客户端中断均不泄漏）。
 - **隐藏路径**：`hiddenPathSegment` 按请求路径拒绝以 `.` 开头的路径段（`.git/config`、`.env`、`.htaccess`），一律 404 且不读文件；只放行 `/.well-known/` 一层，保证 ACME http-01 的 webroot 挑战文件可取。判定用请求路径而非拼好的文件路径，站点根落在 `.local` 这类带点目录时不受影响。
 - **条件请求**：200/206 带 `Last-Modified`（RFC 7231 格式）；`If-Modified-Since` 不早于修改时间回 304 无正文。
-- **Range**：仅 GET、单段 `bytes=`；命中回 206 + `Content-Range`（Seek + `io.CopyN`）；畸形/越界回 416 + `bytes */size`；多段范围回 200 全量；带 Range 时跳过压缩。
-- **压缩**：`encodingWanted` 内容协商（见 [12-compress.md](12-compress.md)）；压缩路径全量读入内存，Range 优先于压缩。
+- **Range**：仅 GET、单段 `bytes=`；命中回 206 + `Content-Range`（Seek + `io.CopyN`）；畸形/越界回 416 + `bytes */size`；多段范围回 200 全量；分段响应跳过压缩。若有 `If-Range`，日期必须匹配文件修改时间（秒级）。日期失配、无效或提供无法验证的实体标签时返回完整响应。
+- **目录跳转**按问号前的路径判断末尾斜杠，带点的目录名也会检查。跳转保留原查询参数。
+- **压缩**：`compress.Wanted` 内容协商（见 [12-compress.md](12-compress.md)）；压缩路径全量读入内存，Range 优先于压缩。
 - **写出**：正文 `io.Copy`（Linux 自动走 sendfile 零拷贝）；h2 时 body 交协议层；配置了压缩的响应带 `Vary: Accept-Encoding`。
 - **MIME**：`config/mime.json` 映射，未命中回落 `application/octet-stream`。
 

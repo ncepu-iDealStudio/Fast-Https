@@ -232,11 +232,11 @@ func Run(q Query) (Result, []string, error) {
 		fieldCut    bool
 	)
 
-	scanned, hitStart, scanErr := scanReverse(f, size, maxScan, func(line string) {
+	scanned, hitStart, scanErr := scanReverse(f, size, maxScan, func(line string) bool {
 		obj, ok := parseObject(line)
 		if !ok {
 			nonJSON++
-			return
+			return true
 		}
 		rec, hasHost, hasTime := project(obj)
 		if hasTime && (res.TimeRange.EarliestScanned == "" || rec.Time < res.TimeRange.EarliestScanned) {
@@ -249,7 +249,10 @@ func Run(q Query) (Result, []string, error) {
 			missingTime = true
 		}
 		if !accept(q, status, since, until, obj, rec, hasHost, hasTime) {
-			return
+			return true
+		}
+		if len(res.Records) >= limit {
+			return false
 		}
 		// 过滤用原文。写出前再脱敏并截断，避免把口令截成半截后才遮蔽。
 		var cut bool
@@ -263,22 +266,21 @@ func Run(q Query) (Result, []string, error) {
 		if cut {
 			fieldCut = true
 		}
-		if len(res.Records) >= limit {
-			return
-		}
 		encoded, err := json.Marshal(rec)
 		if err != nil {
-			return
+			return true
 		}
 		if outputBytes+len(encoded) > maxOut && len(res.Records) > 0 {
 			res.OutputTruncated = true
-			return
+			return false
 		}
 		outputBytes += len(encoded)
 		res.Records = append(res.Records, rec)
 		if outputBytes > maxOut {
 			res.OutputTruncated = true
+			return false
 		}
+		return len(res.Records) < limit
 	})
 	if scanErr != nil {
 		return Result{}, nil, scanErr
@@ -470,7 +472,7 @@ func openLog(path, name string) (*os.File, int64, error) {
 // scanReverse 从文件尾往前按块读，最多 maxScan 字节。
 // 窗口左边界正好切在一行中间时，丢掉那半行；读到文件头才把首行算进去。
 // onLine 收到的是由新到旧的完整行。返回值 scanned 不超过 maxScan。
-func scanReverse(f *os.File, size, maxScan int64, onLine func(string)) (scanned int64, hitStart bool, err error) {
+func scanReverse(f *os.File, size, maxScan int64, onLine func(string) bool) (scanned int64, hitStart bool, err error) {
 	if size == 0 {
 		return 0, true, nil
 	}
@@ -508,7 +510,9 @@ func scanReverse(f *os.File, size, maxScan int64, onLine func(string)) (scanned 
 			if len(line) > maxLineBytes {
 				continue
 			}
-			onLine(line)
+			if !onLine(line) {
+				return scanned, false, nil
+			}
 		}
 	}
 	hitStart = pos == 0

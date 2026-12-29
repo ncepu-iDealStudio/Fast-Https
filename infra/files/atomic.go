@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 )
 
-// WriteAtomic 原子写入 path：先写同目录唯一临时文件，再 rename 到目标。
+// WriteAtomic 原子写入 path：先写同目录唯一临时文件、Sync 落盘并设权，再 rename 到目标。
 // 父目录不存在时自动创建；失败会清掉临时文件，不留残骸。
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
@@ -32,16 +34,36 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	if perm != 0 {
-		_ = os.Chmod(tmp, perm)
+		if err := os.Chmod(tmp, perm); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename %s: %w", tmp, err)
+	var renameErr error
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		// Windows 上并发只读打开可能触发短暂共享锁冲突，做极短退避重试。
+		attempts = 4
 	}
-	return nil
+	for i := 0; i < attempts; i++ {
+		renameErr = os.Rename(tmp, path)
+		if renameErr == nil {
+			return nil
+		}
+		if i+1 < attempts {
+			time.Sleep(time.Duration(i+1) * 10 * time.Millisecond)
+		}
+	}
+	_ = os.Remove(tmp)
+	return fmt.Errorf("rename %s: %w", tmp, renameErr)
 }

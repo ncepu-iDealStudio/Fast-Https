@@ -228,9 +228,9 @@ func CloneLiveTree(liveMain string) (string, error) {
 }
 
 // ensureConfdInclude 确保候选主配置包含指向 conf.d 的 http.include：
-// 1. 原本含绝对路径时改写为相对候选根的 ["conf.d"]；
-// 2. 用户手改主配置删掉 http 或 http.include 时自动补回 ["./conf.d"]，避免
-//    site add 将站点写入 conf.d 后事务静默成功、服务端却不加载该目录。
+//  1. 原本含绝对路径时改写为相对候选根的 ["conf.d"]；
+//  2. 用户手改主配置删掉 http 或 http.include 时自动补回 ["./conf.d"]，避免
+//     site add 将站点写入 conf.d 后事务静默成功、服务端却不加载该目录。
 func ensureConfdInclude(raw []byte) ([]byte, bool, error) {
 	var root struct {
 		HTTP *struct {
@@ -316,15 +316,33 @@ func Add(dirs []string, in AddInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, ok := site.Find(dirs, name); ok {
-		return "", fmt.Errorf("%w: site %s already exists", ErrConflict, name)
-	}
-	if _, ok := site.FindDisabled(dirs, name); ok {
-		return "", fmt.Errorf("%w: site %s already exists (disabled)", ErrConflict, name)
-	}
 	listens := resolveListens(in.TLS, in.Listens)
 	if err := rejectDuplicateServerName(dirs, "", strings.TrimSpace(in.Domain), listens); err != nil {
 		return "", err
+	}
+	// 同域名的独立端口可分别建站。只有默认文件确实属于这个域名时才派生新文件名。
+	if _, existing, found, err := site.LoadExisting(dirs, name); err != nil {
+		return "", err
+	} else if found {
+		ports := listenPortSet(listens...)
+		if sharedDomain(domainSet(in.Domain), existing.ServerName) == "" || len(ports) == 0 {
+			return "", fmt.Errorf("%w: site %s already exists", ErrConflict, name)
+		}
+		var suffix []string
+		for port := range ports {
+			suffix = append(suffix, port)
+		}
+		sort.Strings(suffix)
+		name += "-" + strings.Join(suffix, "-")
+		if err := site.ValidateName(name); err != nil {
+			return "", fmt.Errorf("%w: %v", ErrUsage, err)
+		}
+		if _, ok := site.Find(dirs, name); ok {
+			return "", fmt.Errorf("%w: site %s already exists", ErrConflict, name)
+		}
+	}
+	if _, ok := site.FindDisabled(dirs, name); ok {
+		return "", fmt.Errorf("%w: site %s already exists (disabled)", ErrConflict, name)
 	}
 	if (in.SSLCertificate != "" || in.SSLCertificateKey != "") && !hasSSL(listens) {
 		return "", fmt.Errorf("%w: --ssl-certificate requires a TLS listen (use --tls or \"443 ssl\" in --listen)", ErrUsage)
@@ -349,7 +367,7 @@ func Add(dirs []string, in AddInput) (string, error) {
 	} else {
 		root := in.Root
 		if strings.TrimSpace(root) == "" {
-			root = "./httpdoc/root"
+			root = config.ROOT_CRT_DIR
 		}
 		abs, err := pathguard.CheckRoot(root, in.Banned)
 		if err != nil {
@@ -403,7 +421,12 @@ func Update(dirs []string, liveMain string, in UpdateInput) (string, error) {
 		if in.Listens != nil {
 			effListens = resolveListens(tls, *in.Listens)
 		} else if in.TLS != nil {
-			effListens = resolveListens(*in.TLS, cur.Listens)
+			if *in.TLS {
+				effListens = resolveListens(true, cur.Listens)
+			} else {
+				// 显式 --tls=false：移除 ssl/h2 端口或剥掉 ssl 标记，保留非 TLS 监听（全为 SSL 时落回 80）。
+				effListens = stripSSLListens(cur.Listens)
+			}
 		}
 		effName := cur.ServerName
 		if in.ServerName != nil {
@@ -943,6 +966,21 @@ func primaryLoc(in *config.SiteInput) *config.SiteLocation {
 	}
 	in.Locations = append(in.Locations, config.SiteLocation{URL: "/"})
 	return &in.Locations[len(in.Locations)-1]
+}
+
+// stripSSLListens 用于 site update --tls=false：过滤掉 443 ssl 等纯 TLS 端口，
+// 若站点原本全是 SSL 监听则退回默认 80。
+func stripSSLListens(listens []string) []string {
+	var plain []string
+	for _, item := range listens {
+		if !hasSSL([]string{item}) {
+			plain = append(plain, item)
+		}
+	}
+	if len(plain) > 0 {
+		return plain
+	}
+	return []string{"80"}
 }
 
 func resolveListens(tls bool, given []string) []string {

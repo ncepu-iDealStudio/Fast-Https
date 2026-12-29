@@ -160,9 +160,12 @@ type Path struct {
 	SymlinkPolicy  string          `json:"symlink_policy,omitempty"`
 	Index          []string        `json:"index"`
 	Rewrite        string          `json:"rewrite"`
+	RewriteStatus  int             `json:"rewrite_status,omitempty"`
 	ProxyPass      ProxyPassList   `json:"proxy_pass"`
-	ProxySetHeader []model.Header  `json:"proxy_set_header"`
-	ProxySSL       model.ProxySSL  `json:"proxy_ssl"`
+	ProxySetHeader []model.Header         `json:"proxy_set_header"`
+	ProxySSL       model.ProxySSL         `json:"proxy_ssl"`
+	ProxyUpstream  model.ProxyUpstream    `json:"proxy_upstream"`
+	HealthCheck    model.ProxyHealthCheck `json:"health_check"`
 	AppFireWall    []string        `json:"appfirewall"`
 	ProxyCache     CacheRef        `json:"proxy_cache"`
 	Limit          model.PathLimit `json:"limit"`
@@ -253,6 +256,8 @@ func (r *CacheRef) UnmarshalJSON(b []byte) error {
 // Proxy 是全局代理策略段：可信代理、X-Forwarded-For 链长上限与 Host 透传。
 type Proxy struct {
 	TrustedProxies    []string     `json:"trusted_proxies"`
+	RealIPHeader      string       `json:"real_ip_header,omitempty"`
+	SetRealIPFrom     []string     `json:"set_real_ip_from,omitempty"`
 	ForwardedFor      ForwardedFor `json:"forwarded_for"`
 	PreserveHost      *bool        `json:"preserve_host"`
 	UpstreamTimeout   int          `json:"upstream_timeout"`
@@ -265,9 +270,11 @@ type ForwardedFor struct {
 }
 
 // TLS 是全局 TLS 段。default_certificate 只在 SNI 未命中任何站点证书时
-// 兜底，不改变按域名选证书的行为。
+// 兜底，不改变按域名选证书的行为；ssl_protocols / ssl_ciphers 控制 TLS 版本与密码套件。
 type TLS struct {
 	DefaultCertificate Certificate `json:"default_certificate"`
+	SSLProtocols       []string    `json:"ssl_protocols,omitempty"`
+	SSLCiphers         []string    `json:"ssl_ciphers,omitempty"`
 }
 
 // Certificate 是一对证书文件路径。

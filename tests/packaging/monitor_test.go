@@ -127,16 +127,14 @@ func TestPostremovePurgesMonitorConfig(t *testing.T) {
 	}
 }
 
-// Windows 安装包靠 File /r 把 zip 里的文件整体摊开，二进制会自动带上；
-// 但 NSIS 只结束自己认识的那几个进程名——漏掉 Monitor 会让升级替换和卸载删除
-// 因为文件被占用而失败，表现是「装完还是旧版本」「卸完目录还在」。
-func TestNSISStopsMonitor(t *testing.T) {
+// 安装和卸载仅检查当前目录的 Monitor 文件占用。
+func TestNSISChecksMonitor(t *testing.T) {
 	nsi := readPkgFile(t, "build/installer/windows/fast-https.nsi")
 
 	if !strings.Contains(nsi, `!define MONITOR_EXE "fast-https-monitor.exe"`) {
 		t.Fatal(`fast-https.nsi 未定义 MONITOR_EXE 为 "fast-https-monitor.exe"`)
 	}
-	kill := "taskkill /F /IM ${MONITOR_EXE}"
+	kill := `!insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"`
 	uninstallIdx := strings.Index(nsi, `Section "Uninstall"`)
 	if uninstallIdx < 0 {
 		t.Fatal(`fast-https.nsi 缺少 Section "Uninstall"`)
@@ -145,10 +143,10 @@ func TestNSISStopsMonitor(t *testing.T) {
 	before := strings.Count(nsi[:uninstallIdx], kill)
 	after := strings.Count(nsi[uninstallIdx:], kill)
 	if before != 1 {
-		t.Errorf("安装段结束 Monitor 进程 %d 次，期望 1 次：升级时旧进程占着文件", before)
+		t.Errorf("安装段检查 Monitor 占用 %d 次，期望 1 次：升级时旧进程占着文件", before)
 	}
 	if after != 1 {
-		t.Errorf("卸载段结束 Monitor 进程 %d 次，期望 1 次：残留进程会让 RMDir /r 删不干净", after)
+		t.Errorf("卸载段检查 Monitor 占用 %d 次，期望 1 次：残留进程会让 RMDir /r 删不干净", after)
 	}
 }
 

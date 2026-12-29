@@ -57,7 +57,7 @@
 | `management/agentview` | 只读 Agent 的 `agent.db` 与 `metrics.db`。不启动 Agent。没有库或没有心跳时 `agent status` 为 `unknown`，30 秒内的心跳为 `online` | `agent status` / `metrics` / `metrics history` / `tasks` / `approvals` / `audit` / `escalations` |
 | `agent` | 独立运维进程：尾读 `events.jsonl` 与 `latest.json`，写规则诊断、资源历史摘要、可选模型辅助分析、告警投递与待审批（支持人工批准 `upstream drain/undrain` 及显式启用的卡死自动重启，带过载防误重启门禁） | 独立可执行程序，随 deb/rpm/apk 与归档发布，有独立的 systemd 单元（默认不 enable）；Server 不依赖它 |
 | `monitor` | 独立 Monitor 进程：周期读本机 `GET /runtime` 与本机/进程资源，写 `snapshots.jsonl`、`latest.json`、`events.jsonl` 与 `status.json`；规则覆盖不可达/恢复、重启、5xx 比例、端口探测、疑似卡死、证书到期、持续过载、内存增长与低磁盘 | 独立可执行程序，随 deb/rpm/apk 与归档发布，有独立的 systemd 单元；Server 不依赖它 |
-| `desktop/` | Wails v3 桌面管理端，独立 Go module；CLI 的图形前端，数据与操作全部转交 `fast-https <cmd> --json` | 独立可执行程序 |
+| `desktop/` | Wails v3 桌面管理端，独立 Go module。业务操作转交主程序 CLI，`internal/view` 通过独立程序的设置接口和本机进程身份协调 Server、Monitor 和 Agent | 独立可执行程序 |
 | `tests`、`tests/client_test`、`tests/unit_test/...`、`tests/arch` | 根测试入口、子进程 E2E、集中式单测、分层约束 | 测试专用 |
 
 ## 3. 请求 handler 注册机制

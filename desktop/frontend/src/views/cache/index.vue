@@ -8,6 +8,7 @@ import { listCacheZones, addCacheZone, saveCacheZone, deleteCacheZone } from '..
 import { messageOf } from '../../services/api/base';
 import { getDataDir, joinPath, pickAbsPath } from '../../services/api/app';
 import FhButton from '../../components/ui/FhButton.vue';
+import FhSelect from '../../components/ui/FhSelect.vue';
 import PageTitle from '../../components/common/PageTitle.vue';
 import FhDialog from '../../components/ui/FhDialog.vue';
 import ConfirmDialog from '../../components/common/ConfirmDialog.vue';
@@ -334,18 +335,24 @@ onMounted(async () => {
         <div class="stack-field span-2">
           <span>{{ t('cache.valid') }}</span>
           <div v-for="(rule, i) in validRules" :key="i" class="valid-row">
-            <select v-model="rule.status" :title="t('cache.validStatus')">
-              <option v-for="s in statusOptions" :key="s" :value="s">
-                {{ s === 'any' ? t('cache.validAny') : s }}
-              </option>
-            </select>
+            <FhSelect
+              :model-value="rule.status"
+              :options="statusOptions.map((s) => ({ value: s, label: s === 'any' ? t('cache.validAny') : s }))"
+              :title="t('cache.validStatus')"
+              @update:model-value="(v) => { rule.status = v; }"
+            />
             <input v-model.number="rule.amount" type="number" min="1" :title="t('cache.validAmount')" />
-            <select v-model="rule.unit" :title="t('cache.validUnit')">
-              <option value="s">{{ t('cache.unit.s') }}</option>
-              <option value="m">{{ t('cache.unit.m') }}</option>
-              <option value="h">{{ t('cache.unit.h') }}</option>
-              <option value="d">{{ t('cache.unit.d') }}</option>
-            </select>
+            <FhSelect
+              :model-value="rule.unit"
+              :options="[
+                { value: 's', label: t('cache.unit.s') },
+                { value: 'm', label: t('cache.unit.m') },
+                { value: 'h', label: t('cache.unit.h') },
+                { value: 'd', label: t('cache.unit.d') },
+              ]"
+              :title="t('cache.validUnit')"
+              @update:model-value="(v) => { rule.unit = v as typeof rule.unit; }"
+            />
             <button
               type="button" class="icon-btn icon-btn--danger"
               :title="t('cache.validRemove')" :aria-label="t('cache.validRemove')" :disabled="validRules.length === 1"

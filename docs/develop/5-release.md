@@ -83,7 +83,7 @@ go run ./tools/docgen
 
 ## RPM
 
-`build/spec` 下的构建脚本自带 Go 1.27.1 下载；注意 `config/base_dir_rpm.go`（`-tags=rpm`）会改变资源定位路径——RPM 构建必须带该 tag 验证。
+`build/spec` 下的构建脚本自带 Go 1.27.1 下载；注意 `config/internal/model/base_dir_rpm.go`（`-tags=rpm`）会改变资源定位路径——RPM 构建必须带该 tag 验证。
 
 ## Linux 发行版包（deb / rpm / apk）
 

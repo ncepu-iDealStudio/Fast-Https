@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -17,6 +18,8 @@ func main() {
 	monitorDir := flag.String("monitor-dir", "", "覆盖配置里的 Monitor 事件目录")
 	stateDir := flag.String("state-dir", "", "覆盖配置里的 Agent 状态目录")
 	once := flag.Bool("once", false, "读完当前事件文件后退出")
+	info := flag.Bool("desktop-info", false, "输出脱敏桌面配置 / inspect sanitized settings")
+	session := flag.String("desktop-session", "", "桌面只读会话 / read-only desktop session")
 	flag.Parse()
 
 	cfg, err := LoadConfig(*configPath)
@@ -24,6 +27,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "agent: %v\n", err)
 		os.Exit(1)
 	}
+	cfg.configPath = *configPath
 	if *monitorDir != "" {
 		cfg.MonitorDir = *monitorDir
 	}
@@ -33,12 +37,29 @@ func main() {
 	if *stateDir != "" {
 		cfg.StateDir = *stateDir
 	}
+	if *info {
+		if err := json.NewEncoder(os.Stdout).Encode(desktopInfo(cfg)); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *session != "" {
+		if cfg.RuntimeURL != localRuntime || *once {
+			fmt.Fprintln(os.Stderr, "invalid desktop profile")
+			os.Exit(1)
+		}
+		restrictDesktop(&cfg)
+	}
 	cfg.alerts, err = newAlertSink(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent: notifications disabled: %v\n", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *session != "" {
+		go watchDesktopStop(ctx, stop, *session)
+	}
 	if *once {
 		if err := runOnce(ctx, cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
@@ -53,6 +74,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer observations.Close()
+	// 9E.6: 启动时先核对未终态资源调节（跨重启不重放，跨 reload 核验覆盖）。
+	observations.reconcileAdjustmentsFromRuntime(ctx, cfg)
 	// 诊断可能等待外部命令或模型。最新指标独立刷新，不受事件积压影响。
 	done := make(chan struct{})
 	go func() { defer close(done); observations.watchObservations(ctx, cfg) }()
@@ -85,7 +108,7 @@ func main() {
 	defer eventsStore.Close()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	var nextCertCheck, nextPrune time.Time
+	var nextCertCheck, nextPrune, nextDrill time.Time
 	for {
 		now := time.Now()
 		checkCerts := !now.Before(nextCertCheck)
@@ -95,6 +118,12 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
+		}
+		if !now.Before(nextDrill) {
+			if err := eventsStore.runAdjustmentDrill(ctx, cfg, time.Now().UTC()); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "agent: adjustment drill: %v\n", err)
+			}
+			nextDrill = time.Now().Add(10 * time.Second)
 		}
 		if !now.Before(nextPrune) {
 			if perr := eventsStore.pruneOldRecords(now); perr == nil {
@@ -147,10 +176,11 @@ func processEventsStore(ctx context.Context, st *Store, cfg Config, checkCerts, 
 	if cfg.alerts != nil {
 		st.alertTarget = cfg.alerts.target
 	}
+	st.desktopSession = cfg.desktopSession
 	pulse := func() {
-		_, _ = st.db.Exec(`INSERT INTO agent_heartbeat(id,agent_id,pid,started_at,heartbeat_at) VALUES(1,'local',?,?,?)
- ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
-			os.Getpid(), processStarted.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
+		_, _ = st.db.Exec(`INSERT INTO agent_heartbeat(id,agent_id,pid,started_at,heartbeat_at) VALUES(1,?,?,?,?)
+ ON CONFLICT(id) DO UPDATE SET agent_id=excluded.agent_id,pid=excluded.pid,started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at`,
+			st.agentID(), os.Getpid(), processStarted.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
 	}
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -226,5 +256,11 @@ func beatStore(st *Store, now time.Time, sawEvent bool, runErr error) {
 var processStarted = time.Now()
 
 func (c Config) models() model.Provider {
-	return model.FromEnv(c.ModelURL, c.Model, c.ModelExternalURL, c.ModelExternal, c.ModelKey, c.ModelExternalKey)
+	if c.ModelDisabled {
+		return nil
+	}
+	return model.FromConfig(
+		model.Endpoint{BaseURL: c.ModelURL, Model: c.Model, APIKey: c.ModelKey, Protocol: c.ModelProtocol},
+		model.Endpoint{BaseURL: c.ModelExternalURL, Model: c.ModelExternal, APIKey: c.ModelExternalKey, Protocol: c.ModelExternalProtocol},
+	)
 }

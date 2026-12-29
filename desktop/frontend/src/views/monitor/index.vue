@@ -5,13 +5,16 @@
  * 页面内不重复大标题——标题由顶栏与侧栏承担。
  */
 import { computed, ref } from 'vue';
-import { Activity, Globe, Database, ShieldCheck, ScrollText, Zap, AlertCircle, ArrowLeftRight, Check } from '@lucide/vue';
+import { Activity, Globe, Database, ShieldCheck, ScrollText, Zap, AlertCircle, ArrowLeftRight, Timer, Cpu, MemoryStick, HardDrive, ArrowDownUp, Bot } from '@lucide/vue';
 import { useI18n } from '../../composables/useI18n';
 import { useAppStore, type PaneKey } from '../../stores/app';
 import { startServer, stopServer, reloadServer } from '../../services/api/app';
 import { messageOf } from '../../services/api/base';
 import { usePolling } from '../../composables/usePolling';
 import { useMonitorData } from './composables/useMonitorData';
+import TrendPanel from './components/TrendPanel.vue';
+import SiteMetrics from './components/SiteMetrics.vue';
+import { visibleDisks, windowValues } from './metrics';
 import HeroCard from './components/HeroCard.vue';
 import MetricCards from './components/MetricCards.vue';
 import type { MetricCard } from './components/MetricCards.vue';
@@ -21,9 +24,9 @@ import DetailPanel from './components/DetailPanel.vue';
 import EventPanel from './components/EventPanel.vue';
 import DiagnoseDialog from '../../components/common/DiagnoseDialog.vue';
 
-const { t } = useI18n();
+const { t, lang } = useI18n();
 const app = useAppStore();
-const { ov, rt, monitor, events, load } = useMonitorData();
+const { ov, rt, monitor, events, timelineEvents, panel, metrics, historyDir, load } = useMonitorData();
 
 const busy = ref(false);
 const notice = ref('');
@@ -50,36 +53,68 @@ const reqs = computed(() => rt.value?.requests ?? {});
 const resp = computed(() => rt.value?.responses ?? {});
 const upstream = computed(() => rt.value?.upstream ?? {});
 
-/** 四张指标卡：数值全部真实，趋势线只在有历史采样时出现。 */
+const dash = '—';
+const short = (n?: number) => n == null ? dash : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const pct = (n?: number) => n == null ? dash : short(n * 100) + '%';
+function bytes(n?: number) {
+  if (n == null) return dash;
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; ++i; }
+  return short(n) + ' ' + units[i];
+}
+const agentLabel = computed(() => {
+  const p = panel.value;
+  if (!p) return t('metrics.unknown');
+  if (p.Agent === 'managed') return p.Heartbeat === 'online' ? t('metrics.online') : t('agent.waitingBeat');
+  return t(`agent.state.${p.Agent}`);
+});
+const lastSuccess = computed(() => {
+  const stamp = metrics.value?.last_success_at || panel.value?.LastSample;
+  return stamp ? new Date(stamp).toLocaleString(lang(), { hourCycle: 'h23' }) : dash;
+});
+
 const cards = computed<MetricCard[]>(() => {
-  const errTotal = (resp.value['4xx'] ?? 0) + (resp.value['5xx'] ?? 0) + (conns.value.rejected_total ?? 0);
+  const p = panel.value;
+  const m = metrics.value;
+  const active = p?.Agent === 'managed' && p.Heartbeat === 'online';
+  const win = windowValues(active ? m : undefined, ov.data?.pid, !!p?.Verified);
+  const rates = win.rates;
+  const unavailable = active ? t(`metrics.${win.reason}`) : agentLabel.value;
+  const period = rates ? t('metrics.window', { n: short(rates.window_seconds) }) : unavailable;
+  const system = active ? m?.system : undefined;
+  const process = active && m?.process?.pid === ov.data?.pid ? m?.process : undefined;
+  const disks = visibleDisks(system?.disks);
+  const diskLabel = (role: string) => t(role === 'logs' ? 'metrics.logs' : role === 'state' ? 'metrics.state' : 'metrics.shared');
+  const capacity = disks.map(d => pct(d.used_ratio)).join(' / ') || dash;
+  const diskRoles = disks.map(d => diskLabel(d.role)).join(' / ');
+  const hostMissing = active ? t('metrics.missing') : agentLabel.value;
+  const transfer = rates?.in_bytes_per_second != null || rates?.out_bytes_per_second != null
+    ? bytes(rates.in_bytes_per_second) + ' / ' + bytes(rates.out_bytes_per_second) : dash;
   return [
-    {
-      label: t('runtime.cardConn'), value: conns.value.active ?? 0,
-      sub: running.value ? t('monitor.normal') : t('status.stopped'),
-      subTone: running.value ? 'ok' : 'muted', ico: ArrowLeftRight, tone: 'blue',
-      trend: rt.value?.history?.connActive,
-    },
-    {
-      label: t('monitor.metricAccepted'), value: conns.value.accepted_total ?? 0,
-      sub: t('monitor.accepted'), subTone: 'ok', ico: Check, tone: 'green',
-      trend: rt.value?.history?.connAccepted,
-    },
-    {
-      label: t('monitor.metricRequests'), value: reqs.value.total ?? 0,
-      sub: t('monitor.requests'), subTone: 'ok', ico: Zap, tone: 'orange',
-      trend: rt.value?.history?.reqTotal,
-    },
-    {
-      label: t('monitor.metricErrors'), value: errTotal,
-      sub: errTotal === 0 ? t('monitor.allNormal') : t('monitor.hasErrors'),
-      subTone: errTotal === 0 ? 'ok' : 'warn', ico: AlertCircle, tone: 'purple',
-      trend: rt.value?.history?.errors, warn: errTotal > 0,
-    },
+    { label: t('metrics.qps'), value: short(win.qps), sub: win.qps == null ? unavailable : period,
+      subTone: 'muted', ico: Zap, tone: 'blue' },
+    { label: t('runtime.stat.conn.active'), value: short(conns.value.active),
+      sub: conns.value.active != null ? t('metrics.instant') : t('metrics.noSnapshot'),
+      subTone: 'muted', ico: ArrowLeftRight, tone: 'green' },
+    { label: t('metrics.p95'), value: win.p95 ?? dash, sub: win.p95 ? t('metrics.upper') : unavailable,
+      subTone: 'muted', ico: Timer, tone: 'orange' },
+    { label: t('metrics.errors'), value: pct(win.error),
+      sub: win.error == null ? unavailable : t('metrics.completed', { n: short(rates?.completed_responses) }),
+      subTone: win.error ? 'warn' : 'muted', ico: AlertCircle, tone: 'purple', warn: !!win.error },
+    { label: t('metrics.cpu'), value: pct(system?.cpu_busy_ratio),
+      sub: process?.cpu_cores != null ? t('metrics.cores', { n: short(process.cpu_cores) }) : hostMissing,
+      subTone: 'muted', ico: Cpu, tone: 'blue' },
+    { label: t('metrics.memory'), value: pct(system?.memory?.used_ratio),
+      sub: process?.memory_bytes != null ? t('metrics.rss', { n: bytes(process.memory_bytes) }) : hostMissing,
+      subTone: 'muted', ico: MemoryStick, tone: 'green' },
+    { label: t('metrics.disk'), value: capacity, sub: diskRoles || hostMissing,
+      subTone: 'muted', ico: HardDrive, tone: 'orange' },
+    { label: t('metrics.io'), value: transfer, sub: transfer === dash ? unavailable : period,
+      subTone: 'muted', ico: ArrowDownUp, tone: 'purple' },
   ];
 });
 
-/** 组件健康四卡：站点/证书数来自 overview，Monitor 来自 monitor status。 */
 const health = computed<HealthCard[]>(() => {
   const days = ov.data?.nearestCertDays;
   return [
@@ -92,12 +127,17 @@ const health = computed<HealthCard[]>(() => {
     },
     {
       title: 'Monitor', ico: Activity, ok: !!monitor.value?.healthy,
-      status: monitor.value?.healthy ? t('monitor.statusRunning') : t('monitor.notInstalled'),
-      desc: monitor.value?.healthy ? t('monitor.collectEnabled') : t('monitor.notInstalled'),
+      status: monitor.value?.healthy ? t('monitor.statusRunning') : monitor.value?.status === 'stale' ? t('monitor.statusStale') : t('agent.noSample'),
+      desc: monitor.value?.healthy ? t('monitor.collectEnabled') : t('agent.checkMonitor'),
       meta: monitor.value?.last_collect_at
-        ? `${t('monitor.lastCollect')} ${monitor.value.last_collect_at.replace('T', ' ').slice(11, 19)}`
+        ? `${t('monitor.lastCollect')} ${new Date(monitor.value.last_collect_at).toLocaleTimeString(lang())}`
         : '',
-      action: t('monitor.viewEvents'), pane: 'operations',
+      action: t('agent.title'), pane: 'agent',
+    },
+    {
+      title: 'Agent', ico: Bot, ok: !!panel.value?.Verified,
+      status: agentLabel.value, desc: t('metrics.last'), meta: lastSuccess.value,
+      action: t('agent.title'), pane: 'agent',
     },
     {
       title: t('nav.sites'), ico: Globe, ok: true, status: t('settings.current'),
@@ -129,7 +169,7 @@ async function toggleServer(): Promise<void> {
     notice.value = messageOf(e);
   } finally {
     busy.value = false;
-    await load();
+    await load(true);
   }
 }
 
@@ -142,12 +182,29 @@ async function reload(): Promise<void> {
     notice.value = messageOf(e);
   } finally {
     busy.value = false;
-    await load();
+    await load(true);
   }
 }
 
 function go(pane: string): void {
   app.activate(pane as PaneKey);
+}
+
+const activeSites = computed(() => {
+  const p = panel.value;
+  const m = metrics.value;
+  const active = p?.Agent === 'managed' && p.Heartbeat === 'online';
+  if (!active || !p?.Verified || m?.monitor_status !== 'fresh' || m.collection !== 'ok') return undefined;
+  if (!ov.data?.pid || ov.data.pid !== m.server?.pid) return undefined;
+  return m.sites;
+});
+
+function selectSite(siteKey: string): void {
+  app.selectedMonitorSite = siteKey;
+}
+
+function openSiteLogs(host: string): void {
+  app.openLogsForHost(host);
 }
 
 // 监控中心常驻页面：每 5 秒刷新一次运行快照、健康状态与事件。
@@ -162,6 +219,7 @@ usePolling(() => { void load(); }, 5000, computed(() => true));
       :uptime="durationText(rt?.uptime_seconds ?? ov.data?.uptimeSeconds ?? 0)"
       :ports="portsText"
       :monitor-healthy="!!monitor?.healthy"
+      :agent-label="agentLabel" :agent-online="panel?.Heartbeat === 'online' && panel?.Agent === 'managed'"
       :busy="busy"
       @toggle="toggleServer" @reload="reload" @diagnose="diagOpen = true"
     />
@@ -170,9 +228,34 @@ usePolling(() => { void load(); }, 5000, computed(() => true));
 
     <div class="sec-head">
       <h2>{{ t('monitor.sectionOverview') }}</h2>
-      <span class="sec-head__note">{{ t('monitor.sectionOverviewNote') }}</span>
+      <span class="sec-head__note">{{ t('metrics.last') }} · {{ lastSuccess }}</span>
     </div>
     <MetricCards :cards="cards" />
+    <div class="metric-totals">
+      <span>{{ t('metrics.totals') }}</span>
+      <span>4xx <b>{{ short(resp['4xx_total']) }}</b></span>
+      <span>5xx <b>{{ short(resp['5xx_total']) }}</b></span>
+      <span>{{ t('metrics.rejected') }} <b>{{ short(conns.rejected_total) }}</b></span>
+    </div>
+    <TrendPanel
+      :directory="historyDir"
+      :instance="ov.data?.pid"
+      :site="app.selectedMonitorSite"
+      :timeline-events="timelineEvents"
+      @open-pane="go"
+      @clear-site="selectSite('')"
+    />
+
+    <div class="sec-head">
+      <h2>{{ t('metrics.sites.section') }}</h2>
+      <span class="sec-head__note">{{ t('metrics.sites.sectionNote') }}</span>
+    </div>
+    <SiteMetrics
+      :summary="activeSites"
+      :selected-site="app.selectedMonitorSite"
+      @select-site="selectSite"
+      @open-logs="openSiteLogs"
+    />
 
     <div class="sec-head">
       <h2>{{ t('monitor.sectionHealth') }}</h2>

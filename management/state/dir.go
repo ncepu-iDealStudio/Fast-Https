@@ -151,6 +151,7 @@ func (d Dir) Lock() (Release, error) {
 				return nil, werr
 			}
 			if cerr != nil {
+				_ = os.Remove(path)
 				return nil, cerr
 			}
 			return d.releaseFn(rec.PID), nil
@@ -158,11 +159,12 @@ func (d Dir) Lock() (Release, error) {
 		if !os.IsExist(err) {
 			return nil, err
 		}
+		infoBefore, statErr := os.Stat(path)
 		var held lockRecord
 		if rerr := readJSON(path, &held); rerr != nil {
 			// 刚被另一个进程 O_CREAT|O_EXCL 创建、尚未写完 JSON 时稍等重试，
 			// 不要直接删除对方刚建好的锁文件。
-			if info, serr := os.Stat(path); serr == nil && time.Since(info.ModTime()) < 200*time.Millisecond {
+			if statErr == nil && time.Since(infoBefore.ModTime()) < 200*time.Millisecond {
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}
@@ -176,7 +178,10 @@ func (d Dir) Lock() (Release, error) {
 		if d.alive(held.PID, held.StartKey) {
 			return nil, fmt.Errorf("%w by pid %d", ErrLocked, held.PID)
 		}
-		_ = os.Remove(path)
+		// 复检锁文件身份未变化后再回收死锁，避免多进程竞争回收时误删另一进程刚建好的活锁。
+		if infoNow, err := os.Stat(path); err == nil && statErr == nil && os.SameFile(infoBefore, infoNow) {
+			_ = os.Remove(path)
+		}
 	}
 	return nil, fmt.Errorf("%w: could not acquire", ErrLocked)
 }

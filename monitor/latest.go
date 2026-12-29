@@ -5,6 +5,7 @@ import "time"
 type ConnectionsInfo struct {
 	Active   int64  `json:"active"`
 	Accepted uint64 `json:"accepted_total"`
+	Rejected uint64 `json:"rejected_total,omitempty"`
 }
 
 type Histogram struct {
@@ -16,20 +17,43 @@ type Histogram struct {
 	} `json:"buckets"`
 }
 
+type ActiveProbeInfo struct {
+	GroupKey         string `json:"group_key"`
+	SiteKey          string `json:"site_key"`
+	Location         string `json:"location"`
+	Address          string `json:"address"`
+	Scheme           string `json:"scheme"`
+	Path             string `json:"path"`
+	Status           string `json:"status"`
+	LastHTTPStatus   int    `json:"last_http_status,omitempty"`
+	LatencyMS        int64  `json:"latency_ms,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	Error            string `json:"error,omitempty"`
+	ConsecutiveOK    int    `json:"consecutive_ok"`
+	ConsecutiveFail  int    `json:"consecutive_fail"`
+	LastCheckedAt    string `json:"last_checked_at,omitempty"`
+	ConfigGeneration uint64 `json:"config_generation"`
+}
+
 type UpstreamInfo struct {
 	Nodes []struct {
 		Health     string `json:"health"`
 		Drained    bool   `json:"drained"`
 		HTTPStatus int    `json:"last_http_status"`
 	} `json:"upstreams"`
+	ActiveProbes []ActiveProbeInfo `json:"active_probes,omitempty"`
 }
 
 type UpstreamSummary struct {
-	Healthy   int `json:"healthy"`
-	Unhealthy int `json:"unhealthy"`
-	Unknown   int `json:"unknown"`
-	Drained   int `json:"drained"`
-	HTTP5xx   int `json:"last_http_5xx"`
+	Healthy         int               `json:"healthy"`
+	Unhealthy       int               `json:"unhealthy"`
+	Unknown         int               `json:"unknown"`
+	Drained         int               `json:"drained"`
+	HTTP5xx         int               `json:"last_http_5xx"`
+	ActiveHealthy   int               `json:"active_healthy,omitempty"`
+	ActiveUnhealthy int               `json:"active_unhealthy,omitempty"`
+	ActiveUnknown   int               `json:"active_unknown,omitempty"`
+	ActiveProbes    []ActiveProbeInfo `json:"active_probes,omitempty"`
 }
 
 func (u *UpstreamInfo) summary() *UpstreamSummary {
@@ -52,6 +76,19 @@ func (u *UpstreamInfo) summary() *UpstreamSummary {
 		}
 		if node.Health == "healthy" && node.HTTPStatus >= 500 && node.HTTPStatus < 600 {
 			s.HTTP5xx++
+		}
+	}
+	if len(u.ActiveProbes) > 0 {
+		s.ActiveProbes = append([]ActiveProbeInfo(nil), u.ActiveProbes...)
+		for _, p := range u.ActiveProbes {
+			switch p.Status {
+			case "healthy":
+				s.ActiveHealthy++
+			case "unhealthy":
+				s.ActiveUnhealthy++
+			default:
+				s.ActiveUnknown++
+			}
 		}
 	}
 	return s
@@ -77,6 +114,7 @@ type Latest struct {
 	Listeners     []ListenerInfo   `json:"listeners,omitempty"`
 	Traffic       *Traffic         `json:"traffic,omitempty"`
 	Rates         *Rates           `json:"rates,omitempty"`
+	Sites         *LatestSites     `json:"sites,omitempty"`
 	Duration      *Histogram       `json:"request_duration,omitempty"`
 	Upstream      *UpstreamSummary `json:"upstream,omitempty"`
 }
@@ -95,6 +133,7 @@ func (r *Runner) latest(obs Observation) Latest {
 	l.Listeners = s.Listeners
 	l.Traffic = s.Traffic
 	l.Rates = deriveRates(r.previous, s, r.cfg.Interval.D())
+	l.Sites = deriveSiteRates(r.previous, s, r.cfg.Interval.D())
 	if s.Go != nil {
 		l.Go = s.Go
 		r.lastGo = s.ObservedAt

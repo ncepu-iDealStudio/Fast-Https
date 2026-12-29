@@ -118,6 +118,53 @@ func TestRouterCanceledDoesNotCallExternal(t *testing.T) {
 	}
 }
 
+func TestMultiProtocolAdapters(t *testing.T) {
+	t.Run("openai_responses", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer sk-resp" {
+				t.Fatalf("unexpected request: path=%s auth=%s", r.URL.Path, r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte(`{"output_text":"{\"explanation\":\"responses ok\"}"}`))
+		}))
+		defer srv.Close()
+		res, err := (Chat{BaseURL: srv.URL, Name: "local", Model: "gpt-5", APIKey: "sk-resp", Protocol: ProtocolOpenAIResponses}).
+			Generate(t.Context(), Request{Purpose: "analysis", System: "sys", User: "usr"})
+		if err != nil || string(res.Content) != `{"explanation":"responses ok"}` {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("anthropic", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/messages" || r.Header.Get("x-api-key") != "sk-ant" || r.Header.Get("anthropic-version") == "" {
+				t.Fatalf("unexpected request: path=%s key=%s", r.URL.Path, r.Header.Get("x-api-key"))
+			}
+			_, _ = w.Write([]byte("{\"content\":[{\"type\":\"text\",\"text\":\"```json\\n{\\\"ok\\\":true}\\n```\"}]}"))
+		}))
+		defer srv.Close()
+		res, err := (Chat{BaseURL: srv.URL, Name: "external", Model: "claude-sonnet-4", APIKey: "sk-ant", Protocol: ProtocolAnthropic}).
+			Generate(t.Context(), Request{Purpose: "analysis", System: "sys", User: "usr"})
+		if err != nil || string(res.Content) != `{"ok":true}` {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("gemini", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/models/gemini-2.5-flash:generateContent" || r.Header.Get("x-goog-api-key") != "sk-gem" {
+				t.Fatalf("unexpected request: path=%s key=%s", r.URL.Path, r.Header.Get("x-goog-api-key"))
+			}
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}`))
+		}))
+		defer srv.Close()
+		res, err := (Chat{BaseURL: srv.URL, Name: "external", Model: "gemini-2.5-flash", APIKey: "sk-gem", Protocol: ProtocolGemini}).
+			Generate(t.Context(), Request{Purpose: "analysis", System: "sys", User: "usr"})
+		if err != nil || string(res.Content) != `{"ok":true}` {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	})
+}
+
 type funcProvider func(ctx context.Context, req Request) (*Response, error)
 
 func (f funcProvider) Generate(ctx context.Context, req Request) (*Response, error) {

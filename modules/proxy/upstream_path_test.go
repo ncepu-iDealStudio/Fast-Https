@@ -19,6 +19,9 @@ func TestUpstreamTarget(t *testing.T) {
 		{"exact match with query", "/api?x=1", []int{0, 4}, "/v1", "/v1?x=1"},
 		{"query only", "/api?x=1", []int{0, 4}, "/", "/?x=1"},
 		{"not at start keeps path", "/x/api", []int{2, 6}, "/v1", "/x/api"},
+		{"clamps leading dotdot under root location", "/../admin", []int{0, 1}, "/app/", "/app/admin"},
+		{"clamps nested dotdot escape", "/../../secret?k=1", []int{0, 1}, "/app/", "/app/secret?k=1"},
+		{"preserves trailing slash after clamping", "/../dir/", []int{0, 1}, "/app/", "/app/dir/"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -306,7 +306,7 @@ func (e *Engine) portRule(obs Observation) []Event {
 			continue
 		}
 		msg := fmt.Sprintf("listener %s is not reachable while /runtime is up", r.addr)
-		if ev, ok := e.fire(obs, EventPortProbe, "warning", msg, summaryOf(obs.Snapshot), true); ok {
+		if ev, ok := e.fireWithCooldownKey(obs, EventPortProbe, EventPortProbe+":"+r.addr, "warning", msg, summaryOf(obs.Snapshot), true); ok {
 			// 仅在真正发出告警后才标记该端口为已告警不通，防止冷却抑制导致端口被永久静默。
 			e.portState[r.addr] = false
 			events = append(events, ev)
@@ -315,6 +315,7 @@ func (e *Engine) portRule(obs Observation) []Event {
 	for addr := range e.portState {
 		if !seen[addr] {
 			delete(e.portState, addr)
+			delete(e.lastFired, EventPortProbe+":"+addr)
 		}
 	}
 	return events
@@ -354,20 +355,28 @@ func (e *Engine) resetStuck() {
 
 // fire 组装一条事件。useCooldown 为真时，同一条规则在冷却期内不重复写。
 func (e *Engine) fire(obs Observation, rule, severity, message string, summary *EventSummary, useCooldown bool) (Event, bool) {
+	return e.fireWithCooldownKey(obs, rule, rule, severity, message, summary, useCooldown)
+}
+
+func (e *Engine) fireWithCooldownKey(obs Observation, rule, cooldownKey, severity, message string, summary *EventSummary, useCooldown bool) (Event, bool) {
 	incident := e.incidentID
 	if rule != EventUnreachable && rule != EventRecovered && rule != EventCollectError {
 		incident = eventID(Event{Type: rule, Message: obs.At.UTC().Format(time.RFC3339Nano)})
 	}
-	return e.fireWithIncident(obs, rule, severity, message, summary, incident, useCooldown)
+	return e.fireWithIncidentKey(obs, rule, cooldownKey, severity, message, summary, incident, useCooldown)
 }
 
 func (e *Engine) fireWithIncident(obs Observation, rule, severity, message string, summary *EventSummary, incident string, useCooldown bool) (Event, bool) {
+	return e.fireWithIncidentKey(obs, rule, rule, severity, message, summary, incident, useCooldown)
+}
+
+func (e *Engine) fireWithIncidentKey(obs Observation, rule, cooldownKey, severity, message string, summary *EventSummary, incident string, useCooldown bool) (Event, bool) {
 	if useCooldown && e.cooldown > 0 {
-		if last, ok := e.lastFired[rule]; ok && obs.At.Sub(last) < e.cooldown {
+		if last, ok := e.lastFired[cooldownKey]; ok && obs.At.Sub(last) < e.cooldown {
 			return Event{}, false
 		}
 	}
-	e.lastFired[rule] = obs.At
+	e.lastFired[cooldownKey] = obs.At
 	return Event{
 		IncidentID: incident,
 		Time:       obs.At.Format(TimeFormat),

@@ -3,6 +3,7 @@ package response
 
 import (
 	"fmt"
+	"io"
 	"net/textproto"
 	"sort"
 	"strconv"
@@ -42,6 +43,11 @@ type Response struct {
 	Headers    map[string]string
 	SetCookies []string
 	Body       []byte
+	// BodyReader 用于 HTTP/2 等不能直接写底层 socket 的流式大响应（如静态大文件）。
+	// 非空时由写出层流式拷贝并负责关闭，避免整文件读入内存（STA-005）。
+	BodyReader io.ReadCloser
+	// BodyLength > 0 时限制从 BodyReader 读取的最大字节数（用于 Range 响应）。
+	BodyLength int64
 }
 
 func ResponseInit() *Response {
@@ -155,8 +161,24 @@ func (r *Response) HttpResParse(request string) error {
 			return InvalidHeaders
 		}
 		key := textproto.CanonicalMIMEHeaderKey(kv[0])
-		value := strings.TrimSpace(kv[1])
-		r.Headers[key] = value
+		value := strings.Trim(kv[1], " \t")
+		if key == "Content-Length" {
+			if prev, exists := r.Headers[key]; exists && strings.TrimSpace(prev) != strings.TrimSpace(value) {
+				return InvalidHeaders
+			}
+			r.Headers[key] = value
+			continue
+		}
+		switch key {
+		case "Cache-Control", "Vary", "Transfer-Encoding", "Connection":
+			if prev, exists := r.Headers[key]; exists && prev != "" {
+				r.Headers[key] = prev + ", " + value
+			} else {
+				r.Headers[key] = value
+			}
+		default:
+			r.Headers[key] = value
+		}
 		if key == "Set-Cookie" {
 			r.SetCookies = append(r.SetCookies, value)
 		}

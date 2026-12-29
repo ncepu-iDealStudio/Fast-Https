@@ -10,7 +10,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 
 它不需要长成 Nginx 的模块集合。
 
-配置预检、停止时收口连接、`HEAD`、分块请求体、按 `Accept-Encoding` 压缩静态正文（gzip 与 brotli）、404 和上游拨号失败的可选错误页，已在 2026-10-13 落地。其后又补上了静态 brotli 协商、`config validate`、本机 `GET 127.0.0.1:9088/runtime` 运行快照，以及读取这份快照的 CLI 与 Monitor。
+配置预检、停止时收口连接、`HEAD`、分块请求体、按 `Accept-Encoding` 压缩静态正文（gzip 与 brotli）、404 和上游拨号失败的可选错误页，已在 2026-10-13 落地。其后又补上了`config validate`、本机 `GET 127.0.0.1:9088/runtime` 运行快照，以及读取这份快照的 CLI 与 Monitor。
 
 自动重载、HTTP/3、FastCGI 和配置表达式语言仍不建议为了“对齐 Nginx”去做。拨号没有超时，这是缺陷，单独补，不放进暂缓。
 
@@ -26,7 +26,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 | `proxy_pass` | 每个 location 可配置单地址或同协议、同 URI 路径的地址数组。可配 `proxy_set_header`。按地址复用空闲连接（每地址最多 8 条、空闲约 30 秒回收），复用连接写失败时仅幂等方法可换连接重试。上游 chunked 响应会解码后再写出。WebSocket 升级后整条连接双向转发，不进连接池 |
 | `stream` 里的 TCP 转发 | `listen` 含 `tcp` 时做双向字节转发，10 秒滚动读写期限，不解析协议 |
 | `rewrite` / `return` | `rewrite` 类型固定返回 301，`Location` 来自配置 |
-| `gzip` / `brotli` | location 的 `zip` 可写 `gzip`、`br` 或两者。静态响应按 `Accept-Encoding` 协商，两者都开时优先 br，压缩后再写 `Content-Length`、`Content-Encoding` 和 `Vary`。带 `Range` 的请求不压缩。代理响应不在本进程里压缩 |
+| `gzip` / `brotli` | location 的 `zip` 可写 `gzip`、`br` 或两者。静态响应按 `Accept-Encoding` 协商，两者都开时优先 br，压缩后再写 `Content-Length`、`Content-Encoding` 和 `Vary`。分段响应不压缩。代理支持压缩符合条件的上游正文 |
 | `auth_basic` | location 可配用户名和口令，口令写在 JSON 里，比较走常数时间 |
 | `limit_req` | 每个客户端 IP 一个令牌桶，加上按 location、按 IP 的计数。黑名单支持单 IP 和地址段。计数和封禁用的是连接地址 |
 | `add_header` | `security.headers` 在响应出口补安全头。未配置时仍写 `X-Content-Type-Options: nosniff`，HSTS 等必须显式打开 |
@@ -46,7 +46,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 | 优雅停止 | `nginx -s quit` 停止接受并等在途请求 | `SIGTERM` / `SIGQUIT` 停接受并最多等 5 秒；Unix 上 `stop` 发 `SIGTERM` 走同一条优雅停机路径。Windows 没有信号语义，直接终止进程 | 已落地 |
 | `HEAD` | 只返回头，不返回正文 | 保留 `Content-Length`，不写正文 | 已落地 |
 | 分块请求体 | `Transfer-Encoding: chunked` 的 POST 能读完 | 按块解码，错误或超限关闭连接。`Content-Length` 路径不变。转发到上游前改成带长度的正文 | 已落地 |
-| 按编码压缩正文 | 看 `Accept-Encoding`，压缩后再写 `Content-Length` | 静态文件按 location 的 `zip` 与客户端接受的编码压缩，gzip 与 brotli 都在响应路径上。代理响应不压，也没有 `.gz` / `.br` 预压缩直发 | 在线压缩已落地。代理压缩和预压缩文件暂缓 |
+| 按编码压缩正文 | 看 `Accept-Encoding`，压缩后再写 `Content-Length` | 静态文件按 location 的 `zip` 与客户端接受的编码压缩，gzip 与 brotli 都在响应路径上。代理会跳过已编码和分段响应 | 在线压缩已落地，暂不直发预压缩文件 |
 | 错误页 | `error_page` 把指定状态码指到本站页面 | 只有静态 404 和上游拨号失败两处。超时、其它 5xx、未命中 location 的 404 不使用它 | 已落地子集。不扩成任意状态码 |
 | 运行计数 | `stub_status` 看连接和请求 | 本机回环 JSON 快照含连接、请求、2xx/3xx/4xx/5xx、耗时直方图和上游失败计数。`status` 仍只回答进程是否存活。限流与黑名单拒绝次数仍在进程内 `Snapshot` | 已落地自有接口。不做 Nginx 兼容文本 |
 | 上游故障转移 | 多个地址，拨号失败试下一个 | 支持多地址轮询、拨号失败切换和手动摘除。发送后仅允许幂等请求在部分故障下重试 | 暂无权重调度 |
@@ -73,7 +73,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 2. **优雅停止。** `SIGTERM` 和 `SIGQUIT` 取消各监听上下文，不再接受新连接，并最多等待 5 秒。已跟踪的 HTTP/1.1 和 HTTP/2 处理协程退出后 `Run` 返回。时限到了也退出。Unix 上 `stop` 发送 `SIGTERM`，走同一条路径并在退出后清理 pid 文件；Windows 没有信号语义，直接终止进程。
 3. **`HEAD`。** `Event.ResponseBytes` 和静态文件写出都保留 `Content-Length`、`Content-Type`，不写正文。
 4. **分块请求体。** `Transfer-Encoding: chunked` 由 `request.ReadChunked` 解码后再进入处理器。块格式错误或解码后超过 `max_body_size` 时关闭连接。带 `Content-Length` 的请求仍按长度读取。
-5. **压缩正文。** location 的 `zip` 含 `gzip` 和/或 `br`，且 `Accept-Encoding` 接受对应编码时，静态正文压缩后再写 `Content-Length` 和 `Content-Encoding`。两者都配置时优先 br，否则回退 gzip。配置了压缩的响应带 `Vary: Accept-Encoding`。客户端不接受、或请求带 `Range` 时不压缩、不写 `Content-Encoding`。
+5. **压缩正文。** location 的 `zip` 含 `gzip` 和/或 `br`，且 `Accept-Encoding` 接受对应编码时，静态正文和符合条件的代理正文压缩后再写 `Content-Length` 和 `Content-Encoding`。两者都配置时优先 br，否则回退 gzip。配置了压缩的响应带 `Vary: Accept-Encoding`。客户端不接受、或返回分段响应 时不压缩、不写 `Content-Encoding`。
 6. **错误页。** location 可写 `error_page.not_found` 和 `error_page.proxy`。文件可读时分别替换静态 404 和上游拨号失败的正文。文件缺失或为空时保持原来的默认响应。路由没有命中 location 时的 404 仍用默认正文。
 
 对应测试：`TestValidateConfigAcceptsValidConfig`、`TestValidateConfigRejectsInvalidConfig`、`TestReloadStopsOnInvalidConfig`、`TestDrainConnectionsClosesInFlightHandler`、`TestResponseBytesOmitsBodyForHead`、`TestStaticHeadOmitsBody`、`TestReadChunkedSingleRead`、`TestStaticGzipOnlyWhenRequested`、`TestNotFoundUsesConfiguredPage`、`TestDialFailureUsesConfiguredPage`。brotli 协商见 `modules/static/negotiation_test.go`。
@@ -88,7 +88,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 
 - **R8 多上游。** 已实现多地址轮询和拨号故障转移，权重调度待评估。
 - **完整 rewrite。** 内部跳转、正则替换和多种状态码会碰到路由循环。现有 301 够用。
-- **代理超时的完整配置、HTTP/3、二进制热升级、代理响应压缩、预压缩文件、任意状态码的错误页、上游证书校验。** 都有使用场景，当前发布不依赖它们。拨号超时是缺陷，单独补，不在暂缓之列。
+- **代理超时的完整配置、HTTP/3、二进制热升级、预压缩文件、任意状态码的错误页、上游证书校验。** 都有使用场景，当前发布不依赖它们。拨号超时是缺陷，单独补，不在暂缓之列。
 - **代理缓存剩余缺项。** 请求合并、purge，以及磁盘条目的淘汰，按需补，不整体重写已有实现。
 - **真实 IP。** 只要前面挂 CDN 或负载均衡就必须做：现在限流和黑名单取的是连接地址，多层代理下会把所有客户端识别成同一个 IP，按 IP 限流失效、黑名单会误封。没有代理层时可以等。
 

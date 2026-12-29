@@ -16,6 +16,7 @@ const (
 type OverloadEvidence struct {
 	State             string   `json:"state,omitempty"`
 	IncidentID        string   `json:"incident_id,omitempty"`
+	PressureStreak    int      `json:"pressure_streak,omitempty"`
 	WindowSeconds     float64  `json:"window_seconds,omitempty"`
 	MakingProgress    *bool    `json:"making_progress,omitempty"`
 	PreOutageOverload bool     `json:"pre_outage_overload,omitempty"`

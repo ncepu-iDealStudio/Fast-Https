@@ -46,8 +46,10 @@ type Manager struct {
 	http  *http01Solver
 	alpn  *tlsalpn01Solver
 
-	cancel context.CancelFunc
-	once   sync.Once
+	ctx      context.Context
+	cancel   context.CancelFunc
+	commitMu sync.Mutex
+	once     sync.Once
 	// stopped 记录这个实例是否已经停掉。给测试与排错用：
 	// reload 重建管理器时靠它断言旧实例确实被停了。
 	stopped atomic.Bool
@@ -175,15 +177,19 @@ func Reconcile() {
 	}
 }
 
-// Stop 停止后台申请与续期。
+// Stop 停止后台申请与续期。与 Reconcile 共用 startMu，避免并发停机与后台启动竞态。
 func Stop() {
-	if m := activeManager.Swap(nil); m != nil {
+	startMu.Lock()
+	m := activeManager.Swap(nil)
+	startMu.Unlock()
+	if m != nil {
 		m.stop()
 	}
 }
 
-// stop 幂等：取消后台上下文并停掉证书缓存。
+// stop 幂等：先置位 stopped 与取消后台上下文，再停掉证书缓存。
 func (m *Manager) stop() {
+	m.stopped.Store(true)
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -192,7 +198,6 @@ func (m *Manager) stop() {
 			m.cache.Stop()
 		}
 	})
-	m.stopped.Store(true)
 }
 
 // acmeDiff 报告两份 acme 配置在运行期是否有差异，返回差异字段名；
@@ -286,7 +291,8 @@ func newManager(cfg *config.AcmeConfig, names []string) (*Manager, error) {
 		return nil, fmt.Errorf("create acme storage %s: %w", cfg.Storage, err)
 	}
 
-	m := &Manager{cfg: cfg, names: append([]string(nil), names...)}
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{cfg: cfg, names: append([]string(nil), names...), ctx: ctx, cancel: cancel}
 	solvers := make(map[string]acmez.Solver, 2)
 	if cfg.UsesChallenge(config.ACMEChallengeHTTP01) {
 		m.http = newHTTP01Solver()
@@ -341,12 +347,25 @@ func newManager(cfg *config.AcmeConfig, names []string) (*Manager, error) {
 // run 先同步存储里已有的证书（进程重启后不必等续期），再交给
 // certmagic 的后台任务负责首次申请与到期前续期。
 func (m *Manager) run() {
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
+	if m.stopped.Load() {
+		return
+	}
+	ctx := m.ctx
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.Background())
+		m.ctx, m.cancel = ctx, cancel
+	}
 	names := m.names
 
 	go func() {
+		if m.stopped.Load() || ctx.Err() != nil {
+			return
+		}
 		m.syncStored(ctx, names)
+		if m.stopped.Load() || ctx.Err() != nil {
+			return
+		}
 		if err := m.magic.ManageAsync(ctx, names); err != nil {
 			logging.ConsoleLog.Error().Msgf("acme: background management failed: %v", err)
 		}
@@ -410,16 +429,23 @@ func (m *Manager) applyIssued(ctx context.Context, name string, data map[string]
 	return m.commit(normalizeName(name), certPEM, keyPEM)
 }
 
-// commit 校验证书与私钥配对，原子写盘，然后让监听器热替换。
+// commit 校验证书与私钥配对，串行原子写盘（cert 写入失败时回滚旧 key），然后让监听器热替换。
 func (m *Manager) commit(name string, certPEM, keyPEM []byte) error {
 	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 		return fmt.Errorf("issued certificate and key do not match: %w", err)
 	}
+	m.commitMu.Lock()
+	defer m.commitMu.Unlock()
+
 	certPath, keyPath := certPaths(name)
+	oldKey, oldKeyErr := os.ReadFile(keyPath)
 	if err := files.WriteAtomic(keyPath, keyPEM, 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", keyPath, err)
 	}
 	if err := files.WriteAtomic(certPath, certPEM, 0o644); err != nil {
+		if oldKeyErr == nil {
+			_ = files.WriteAtomic(keyPath, oldKey, 0o600)
+		}
 		return fmt.Errorf("write %s: %w", certPath, err)
 	}
 	logging.ConsoleLog.Info().Msgf("acme: certificate for %s written to %s", name, certPath)

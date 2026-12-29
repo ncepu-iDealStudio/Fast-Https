@@ -222,16 +222,16 @@ fast-https site show blog
 fast-https site delete blog --yes
 ```
 
-- **site add**：`--domain` 必填，站点名由域名规范化得到；`--root` 或 `--proxy-pass` 二选一。同名或同 `server_name` 已存在时退出码 10。`--root` 必须是已存在的目录，不能含 `..`，也不能指向配置、证书、状态或日志目录。非 dry-run 在脚本/非终端中必须 `--yes`，在终端里会询问 `y/N`。新建站点默认开启 `br+gzip` 压缩（阈值 1 KB，跳过图片/音视频/字体/压缩包），见 6.4。
+- **site add**：`--domain` 必填，站点名由域名规范化得到；`--root` 或 `--proxy-pass` 二选一。同一域名可在不同端口分别建站。若默认文件已由该域名的启用站点使用，新站点名会附加端口，例如 `example.com-8081`。用 JSON 输出中的 `data.site_name` 确认实际名称。同域名端口重叠、文件名被其他站点占用或与停用站点重名时返回退出码 10。`--root` 必须是已存在的目录，不能含 `..`，也不能指向配置、证书、状态或日志目录。非 dry-run 在脚本/非终端中必须 `--yes`，在终端里会询问 `y/N`。新建站点默认开启 `br+gzip` 压缩（阈值 1 KB，跳过图片/音视频/字体/压缩包），见 6.4。
 - 多上游可用 `--proxy-pass '["http://a:80","http://b:80"]'`。同一组地址的协议和 URI 路径必须相同。桌面端在反代地址框中用空格分隔完整 URL。
 - **site update**：只允许 `--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`、`--ssl-certificate*`，以及主 location 上的高级配置 `--zip`、`--zip-min-length`、`--zip-skip-types`、`--limit-*`、`--auth-*`、`--cache-*`、`--symlink-policy`。内联在主配置 `http.server[]` 里的站点返回退出码 11。注释与未建模字段由补丁保留。
 - **site location**：`list / add / update / delete / set` 管理主 location 之外的路径（例如 `/api` 反代）；`add/update` 用 `--url`、`--type`、`--root`、`--proxy-pass`，所有写子命令在脚本/非终端中都需要 `--yes`，终端中会询问 `y/N`。主 location `/` 不允许删除。
 - **符号链接策略**：`site add/update` 的 `--symlink-policy` 取 `check-at-load`（默认）、`reject`、`allow`，只对 `local` 站点生效；`site update --symlink-policy=` 传空串表示删掉该键、回到默认。代理站点带此参数返回退出码 2。
 - **site disable / enable**：把 `<name>.json` 改名为 `<name>.json.disabled` 或改回（`include` 只加载 `*.json`）。`site list --json` 里停用站点为 `enabled: false`。
 - **site delete**：脚本/非终端中必须 `--yes`，终端中会询问 `y/N`。只删站点配置文件，不删内容目录、证书、私钥；配置仍留在版本快照里，可用 `config rollback` 找回。
-- **交互式**：`fast-https site add` 不带 `--domain` 且标准输入是终端时进向导，一题一屏依次问站点名（也是文件名）、监听端口、类型、是否 TLS；最后一屏按所选类型决定——静态站点问站点根目录，反向代理问上游地址（`http://127.0.0.1:8080`）；加 `--plain` 改成逐行问答。最后一屏确认即视为 `--yes`。标准输入不是终端时不会挂起，会提示改用 `--domain` 等参数。
+- **交互式**：`fast-https site add` 不带 `--domain` 且标准输入是终端时进向导，一题一屏依次问域名、监听端口、类型、是否 TLS；最后一屏按所选类型决定——静态站点问站点根目录，反向代理问上游地址（`http://127.0.0.1:8080`）；加 `--plain` 改成逐行问答。最后一屏确认即视为 `--yes`。标准输入不是终端时不会挂起，会提示改用 `--domain` 等参数。
 - **反代站点（旧 init）**：`--type proxy --proxy-pass http://127.0.0.1:8080`。
-- **改已有站点**：用 `site update <name>`，只改白名单字段（`--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`），不接受 `--type`。同名站点不再隐式更新，`site add` 遇到重名直接返回冲突（退出码 10）。
+- **改已有站点**：用 `site update <name>`，只改白名单字段（`--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`），不接受 `--type`。`site add` 只创建新文件，不覆盖已有站点。
 - **多端口**：`--listen` 可重复，一个文件就能同时监听多个端口，站点文件里写成数组。
 
   ```bash
@@ -514,7 +514,7 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
   （`image/*`）、部分通配（`image/p*`）与全局通配（`*/*`）。留空时使用内置的
   已压缩类型清单（jpeg/png/gif/webp/avif、mp4/webm、mp3/ogg/aac、
   zip/gzip/7z/rar/bz2、woff/woff2 等）；配置后整体替换内置清单。
-- 带 `Range` 的请求跳过压缩，压缩后 Range 语义不成立。
+- 分段响应不压缩。断点续传时，`If-Range` 日期需与文件最后修改时间精确匹配到秒，否则返回完整文件。
 - 代理响应额外跳过：升级连接（websocket）、`HEAD`、上游已带 `Content-Encoding`、
   `204` / `206` / `304`、带 `Content-Range` 的响应。
 - `site add` 新建站点时默认写入上面这组值（local 与 proxy 都适用），可用 `--zip`、
@@ -540,7 +540,7 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
 ]
 ```
 
-`valid` 的格式是 `状态码:时长`，`any` 匹配其余状态码；命中会顺延一个周期（读即续期）。
+`valid` 的格式是 `状态码:时长`，`any` 匹配其余状态码；有效期从写入时算起，命中不会延长过期时间。
 缓存键由程序生成（`$host$request_uri`，带区名前缀），方法固定 GET/HEAD。
 目录相对程序数据目录（Windows 归档为 exe 所在目录，Linux 包为 `/usr/share/fast-https`）。
 
@@ -716,17 +716,27 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `monitor status` | 只读 Monitor 的 `status.json`。文件不存在时 `status` 为 `not_installed`（退出码 0）；采集时间早于 30 秒为 `stale`。不连接 Monitor 进程，也不负责启停 |
 | `monitor events` | 只读 `events.jsonl`。`--since`、`--limit`（默认 100，上限 1000）、`--severity`（`info`、`warning`、`error`、`critical`）。坏行跳过并计数，事件文本只作为数据返回。有 `snapshot` 时 JSON 带回白名单摘要 |
 | `upstream drain <address>` / `upstream undrain <address>` | 把地址放进或移出摘除名单，必须 `--yes`。不改 `proxy_pass`。某个 location 因此没有剩余地址时退出码 6，名单不变 |
+| `upstream probe <address>` | 对单个上游节点执行一次只读健康探测（`--path`、`--expect`、`--timeout-ms`），返回耗时、状态码与失败阶段；不改配置、不污染被动健康计数 |
 | `agent status` | 只读 Agent 状态库。没有库或没有心跳时 `status` 为 `unknown`，心跳超过 30 秒为 `offline`，30 秒内为 `online`（退出码 0）。不启动 Agent，不创建任务 |
-| `agent metrics` | 只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率与 5xx 比例。达到三个采样周期时显示 `stale`，独立检查进程与系统读数的时效 |
-| `agent metrics history` | 按 RFC3339 时间范围 `--since` 与 `--until` 查询历史摘要、有效样本数、实例分段和缺口。`--limit` 默认 100，范围 1–1000。详见 [Agent 历史指标](feature/22-ai-agent.md#查询历史指标) |
+| `agent metrics` | 只读最新采样，显示进程和系统 CPU、内存、磁盘、Go 运行时、连接、QPS、收发速率、5xx 比例与多站点实时表现；支持 `--site <site_key>` 严格筛选单站点。达到三个采样周期时显示 `stale`，独立检查进程与系统读数的时效 |
+| `agent metrics history` | 按 RFC3339 时间范围 `--since` 与 `--until` 查询历史摘要、有效样本数、实例分段和缺口；支持 `--granularity raw\|1m\|1h` 与 `--site <site_key>`。`--limit` 默认 100，范围 1–1000。详见 [Agent 历史指标](feature/22-ai-agent.md#查询历史指标) |
 | `agent tasks` / `agent task get` / `agent approvals` | 只读任务、一条任务的诊断与计划、以及待审批、执行中和待复核计划。审批原因会脱敏 |
 | `agent audit` | 查询审计，按 `--event-id`、`--task-id`、`--resource`、`--action`、`--kind` 或时间范围筛选。默认 100 条，可用 `--before-id` 翻页 |
+| `agent alerts` | 只读查询告警投递队列及每条记录的回执状态（`pending`/`sent`/`failed`/`unknown` 等） |
+| `agent note <task-id> --text ... --yes` | 为指定任务追加一条人工排查备注（最多 500 字，写入审计日志并保留原始证据） |
+| `agent reports create` / `list` / `get` | 基于本地历史库生成可比较趋势报告（支持 `--preset`、`--baseline`、`--site`、`--preview` 与可选 `--use-model`），重复请求复用编号 |
+| `agent model status` / `fetch` / `detect` / `test` / `save` | 查看、拉取模型列表、检测协议、测试连通性并以 `0600` 原子保存多协议模型配置（OpenAI 兼容 / OpenAI Responses / Anthropic 兼容 / Gemini 兼容）；密钥经 `--stdin` 传入且绝不回显 |
+| `agent adjustments list` / `get` / `preview` / `approve` / `revoke` / `ignore` / `create-global` / `reconcile` / `policy` / `evaluate` | 查看优化建议与可控能力矩阵、预览差异、人工批准或撤销临时全局 per-IP 限流（默认只读，单站点建议禁止误用全局接口，撤销前保护管理员新值并支持重启核对） |
+| `agent permissions show` / `set` | 查看或配置按能力授权预设（`read_only` / `manual_approval` / `controlled_auto`）、卡死恢复与限流演练。限流与撤销只记录决策，实际操作需要人工确认 |
+| `agent recovery status` / `check` | 查看卡死恢复状态、冷却余时与四通道隔离证据，或运行只读恢复检查清单（真实重启次数恒为 0） |
+| `agent maintenance status` / `start` / `end` | 管理计划维护窗口（暂停恢复与调节、退出时核对运行实例和未撤销策略，绝不自动启动手动停服的实例） |
+| `agent automation status` / `pause` / `resume` | 查看权限/维护/恢复统一总览，或执行紧急暂停与解除（保留审计并列出仍在生效的临时策略） |
 | `agent escalations` | 列出需要人工介入的任务、故障证据、风险和待批步骤 |
 | `agent resolve <task-id> --outcome resolved --yes` | 记录人工结案，误报可用 `false-positive`。有活动审批的任务不能直接结案 |
 | `agent approve <plan-id> --yes` | 只执行计划中唯一的 `upstream drain` 或 `upstream undrain`。审批过期或步骤哈希不一致时退出码 10，名单不变。会摘掉最后一个地址时退出码 6，名单和 `proxy_pass` 都不变 |
 | `agent reconcile <plan-id> --yes` | 核对操作记录、名单及运行时，更新中断的审批和任务。不会重放操作。不能确认时转人工复核 |
 | `agent reject <plan-id> --yes` | 拒绝待批计划或人工关闭待复核计划，保留已生效的名单修改 |
-| `site add` | 受控新增站点（`--domain`、`--root` 或 `--proxy-pass`、`--listen`、`--tls`、`--symlink-policy`）。走配置事务，非 dry-run 在脚本/非终端中必须 `--yes`，终端中会询问 `y/N`。同名或同 `server_name` 退出码 10 |
+| `site add` | 受控新增站点（`--domain`、`--root` 或 `--proxy-pass`、`--listen`、`--tls`、`--symlink-policy`）。走配置事务，非 dry-run 在脚本/非终端中必须 `--yes`，终端中会询问 `y/N`。同域名可分端口建站，端口重叠或目标文件名冲突时退出码 10 |
 | `site update <name>` | 受控更新白名单字段（`--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls` 与主 location 高级配置，含 `--symlink-policy`）。内联主配置站点退出码 11 |
 | `site delete <name>` | 受控删除站点配置（不删内容目录与证书）。脚本/非终端中必须 `--yes`，终端中会询问 `y/N` |
 | `site enable <name>` / `site disable <name>` | 把 `<name>.json` 与 `<name>.json.disabled` 互改并 reload。可逆操作，不要求 `--yes` |
@@ -736,7 +746,14 @@ Linux 包会安装 `/etc/logrotate.d/fast-https`：每天轮转、保留 14 份�
 | `acme setup` | 同 `acme`，可用 `--email`、`--ca`、`--challenge` 等 flags 非交互执行。非交互且非 `--dry-run` 时脚本必须加 `--yes`，终端中会询问 `y/N` |
 | `acme show` | 打印生效的 ACME 配置（EAB 私钥脱敏）与会申请证书的域名 |
 
-三点行为需要留意：
+**Agent 操作提示**
+
+- 在桌面「智能运维 → 维护与权限」或通过 `agent permissions set` 分别配置恢复与演练。限流和撤销只支持 `--auto-dry-run=true`。用 `agent audit` 查看演练记录，在「优化建议」中手动批准或撤销临时策略。
+- `agent adjustments evaluate` 仅使用当前实例最新的连续采样段。无法核实实例时不生成建议。再次评估同一条待处理或已忽略的建议不会新增记录。
+- `agent automation pause --yes` 保存暂停状态。常驻 Agent 在每轮采样及提交重启请求前复核，已发出的请求无法撤回。命令与进程须使用同一份 Agent 配置和状态目录。
+- 维护窗口中，`suppress_non_critical` 只投递 error 和 critical 级别，`suppress_all` 和 `record_only` 均只保留本地记录。待复核时继续静默，退出后不补发已静默的消息。
+
+**服务启停与重载**
 
 - Unix/Linux 下 `SIGINT`（或前台运行同窗口 `Ctrl+C`）触发**重载配置**，停止用 `SIGTERM`、`SIGQUIT` 或 `stop` 命令；Windows 后台服务不支持跨进程定向投递 `reload` 信号（直接执行 `reload` / `service reload` 会报错提示改用重启），手改配置后请先 `config validate` 再执行 `stop` + `start`（`site` / `config apply` 等配置写事务及桌面端会自动重启生效）。
 - `start` 与 `reload` 都会先校验配置：失败直接停下并说明原因，`reload` 此时不动运行中的配置。
@@ -758,7 +775,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文
 
 ### 10.2 机器可读输出与退出码
 
-根命令有三个全局选项：`--json`、`--timeout`、`--request-id`。目前 `--json` 在下列命令上有效：`service version`、`service status`、`service reload`、`runtime status`、`runtime stats`、`monitor status`、`monitor events`、`agent status`、`agent metrics`、`agent metrics history`、`agent tasks`、`agent task get`、`agent approvals`、`agent approve`、`agent reconcile`、`agent reject`、`agent audit`、`agent escalations`、`agent resolve`、`config show`、`config validate`、`config versions`、`config diff`、`config apply`、`config rollback`、`site list`、`site show`、`site add`、`site update`、`site delete`、`site enable`、`site disable`、`upstream drain`、`upstream undrain`、`cert list`、`cert check`、`cert renew`、`logs error`、`logs access`、`logs query`、`diagnose`、`operation list`、`operation get`，以及保持原格式的 `config path`。`--request-id` 用于修改类命令的幂等。`config path --json` 现有六个键，其中 `state` 是新增的管理状态目录。
+上表列出管理命令。脚本可用 `--json` 读取结果，`--timeout` 指定超时，支持幂等的修改命令可传 `--request-id`。`config path --json` 直接返回路径对象，其中 `state` 是管理状态目录。
 
 `--json` 下标准输出只有一个 JSON 文档，控制台日志改到标准错误。采用封套的命令输出如下格式：
 
@@ -844,6 +861,12 @@ Windows 没有 `SIGHUP`。这条断线语义只在 Unix 上实现，Windows 上�
 | `cert renew` | 服务进程没在跑、或状态目录里没有 `renew.token` 时退出码 4。Agent 不能批准这条命令 |
 | Monitor 进程 | 采集进程是独立二进制 `fast-https-monitor`，随 deb / rpm / apk 与归档发布，包内另有独立单元 `fast-https-monitor.service`；CLI 不启停它，只读 `status.json` 与 `events.jsonl`，文件不存在时 `monitor status` 为 `not_installed` |
 | Agent 进程 | 独立二进制 `fast-https-agent`，单元 `fast-https-agent.service`。配置 `/etc/fast-https/agent.json`，状态库 `/var/lib/fast-https/agent`，事件目录 `/var/log/fast-https/monitor`。安装后不自动 enable。`apt remove` 保留配置和状态库，`purge` 才删 `agent.json` 和 `/var/lib/fast-https` |
+
+### Windows 桌面智能运维
+
+在监控中心启动本机网站，进入「智能运维」，检查采集目录、采样间隔和随服务启动选项。预览通过后确认启用。采集、历史和规则诊断在本机运行，桌面会话关闭飞书、模型与卡死自动恢复。等待首轮采样时可继续访问网站。
+
+默认每 5 秒采集，数据位于 `logs/monitor` 和 `state/agent`。管理端可修改 `config/monitor.json` 的 `interval` 与 `desktop_agent_start`。后者默认关闭。修改间隔只重启 Monitor。停用 Agent 会保留历史和网站服务。隐藏到托盘会保留所有进程，退出并停服只停止当前实例已核实的组件。
 
 ## 14. 版本与许可
 

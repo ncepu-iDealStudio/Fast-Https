@@ -419,6 +419,9 @@ func locationMemberPath(base []jsonc.Step, key string) []jsonc.Step {
 
 // ListLocations 返回站点文件里的全部 location。
 func ListLocations(dirs []string, name string) ([]config.SiteLocation, error) {
+	if err := site.ValidateName(name); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUsage, err)
+	}
 	path, ok := site.Find(dirs, name)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
@@ -448,14 +451,16 @@ func findLocationIndex(locs []config.SiteLocation, url string) int {
 	return -1
 }
 
-// checkEditableSite 拒绝主配置里的内联站点与不存在的站点。
+// checkEditableSite 拒绝主配置里的内联站点与不合法站点名。
 func checkEditableSite(liveMain, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
+	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("%w: site name is required", ErrUsage)
 	}
 	if inlineSite(liveMain, name) {
 		return fmt.Errorf("%w: site %s is inline in the main config (http.server); move it to conf.d first", ErrNotSupported, name)
+	}
+	if err := site.ValidateName(name); err != nil {
+		return fmt.Errorf("%w: %v", ErrUsage, err)
 	}
 	return nil
 }

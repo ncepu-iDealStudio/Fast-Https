@@ -38,6 +38,10 @@ func StartRuntimeEndpointWith(addr string) error {
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 	runtimeMu.Lock()
 	if runtimeSrv != nil {

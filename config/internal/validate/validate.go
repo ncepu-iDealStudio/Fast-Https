@@ -125,6 +125,9 @@ func validateConfigAt(configPath string, opts validateOpts) ([]string, error) {
 	if err := validateDefaultCertificate(root.TLS, baseDir, opts); err != nil {
 		return nil, err
 	}
+	if err := validateTLSOptions(root.TLS); err != nil {
+		return nil, err
+	}
 	if err := validateProxy(root.Proxy); err != nil {
 		return nil, err
 	}
@@ -317,6 +320,20 @@ func disabledSiteFiles(includes []string, opts validateOpts) []string {
 	return out
 }
 
+func validateTLSOptions(tlsCfg schema.TLS) error {
+	for i, raw := range tlsCfg.SSLProtocols {
+		if _, ok := model.ParseTLSProtocol(raw); !ok {
+			return fmt.Errorf("tls.ssl_protocols[%d]: unsupported or insecure protocol %q (supported: TLSv1.2, TLSv1.3)", i, raw)
+		}
+	}
+	for i, raw := range tlsCfg.SSLCiphers {
+		if _, ok := model.ParseTLSCipherSuite(raw); !ok {
+			return fmt.Errorf("tls.ssl_ciphers[%d]: unknown or insecure cipher suite %q", i, raw)
+		}
+	}
+	return nil
+}
+
 // validateDefaultCertificate 校验 tls.default_certificate：要么不配，要么
 // 证书与私钥成对出现且文件存在。它不参与 CertInit 自动生成，所以缺失
 // 文件是硬错误，不像站点证书那样可能是首次启动前的占位。
@@ -360,6 +377,26 @@ func validateProxy(proxy schema.Proxy) error {
 		}
 		if _, err := netip.ParseAddr(item); err != nil {
 			return fmt.Errorf("proxy.trusted_proxies[%d]: invalid IP or CIDR: %q", i, item)
+		}
+	}
+	for i, raw := range proxy.SetRealIPFrom {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			return fmt.Errorf("proxy.set_real_ip_from[%d]: must not be empty", i)
+		}
+		if _, err := netip.ParsePrefix(item); err == nil {
+			continue
+		}
+		if _, err := netip.ParseAddr(item); err != nil {
+			return fmt.Errorf("proxy.set_real_ip_from[%d]: invalid IP or CIDR: %q", i, item)
+		}
+	}
+	if hdr := strings.TrimSpace(proxy.RealIPHeader); hdr != "" {
+		if strings.ContainsAny(hdr, " \t\r\n:") {
+			return fmt.Errorf("proxy.real_ip_header: invalid header name %q", hdr)
+		}
+		if len(proxy.SetRealIPFrom) == 0 && len(proxy.TrustedProxies) == 0 {
+			return fmt.Errorf("proxy.real_ip_header requires proxy.set_real_ip_from or proxy.trusted_proxies")
 		}
 	}
 	return nil
@@ -504,11 +541,11 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 				if strings.HasPrefix(pass, "https://") {
 					this = "https"
 				}
+				u, err := url.Parse(pass)
+				if err != nil || u.Hostname() == "" {
+					return fmt.Errorf("%s: location[%d].proxy_pass[%d] invalid upstream", where, i, j)
+				}
 				if len(loc.ProxyPass) > 1 {
-					u, err := url.Parse(pass)
-					if err != nil || u.Hostname() == "" {
-						return fmt.Errorf("%s: location[%d].proxy_pass[%d] invalid upstream", where, i, j)
-					}
 					if j > 0 && u.EscapedPath() != peerPath {
 						return fmt.Errorf("%s: location[%d].proxy_pass must use the same URI path for all peers", where, i)
 					}
@@ -520,13 +557,33 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 					return fmt.Errorf("%s: location[%d].proxy_pass mixes http and https", where, i)
 				}
 			}
-		case "rewrite", "devmod":
+		case "rewrite":
+			if loc.RewriteStatus != 0 {
+				switch loc.RewriteStatus {
+				case 301, 302, 307, 308:
+				default:
+					return fmt.Errorf("%s: location[%d].rewrite_status must be one of 301, 302, 307, 308: got %d", where, i, loc.RewriteStatus)
+				}
+			}
+		case "devmod":
 			// valid and no extra required fields for minimal validator
 		default:
 			return fmt.Errorf("%s: location[%d].type is invalid: %s", where, i, typeStr)
 		}
 
+		if loc.RewriteStatus != 0 && typeStr != "rewrite" {
+			return fmt.Errorf("%s: location[%d].rewrite_status is only valid for type \"rewrite\"", where, i)
+		}
+
 		if err := validateLocationProxySSL(typeStr, loc.ProxyPass.First(), &loc.ProxySSL, certBaseDir, rootBaseDir, opts, where, i); err != nil {
+			return err
+		}
+
+		if err := validateLocationProxyUpstream(typeStr, len(loc.ProxyPass), &loc.ProxyUpstream, where, i); err != nil {
+			return err
+		}
+
+		if err := validateLocationHealthCheck(typeStr, loc.ProxyPass.First(), &loc.HealthCheck, where, i); err != nil {
 			return err
 		}
 
@@ -576,6 +633,93 @@ func validateLocationProxySSL(typeStr, proxyPass string, pssl *model.ProxySSL, b
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pemBytes) {
 		return fmt.Errorf("%s: location[%d].proxy_ssl.ca contains no valid PEM certificate: %s", where, index, ca)
+	}
+	return nil
+}
+
+func validateLocationProxyUpstream(typeStr string, peerCount int, u *model.ProxyUpstream, where string, index int) error {
+	if u == nil || u.IsZero() {
+		return nil
+	}
+	if typeStr != "proxy" {
+		return fmt.Errorf("%s: location[%d].proxy_upstream is only valid for type \"proxy\"", where, index)
+	}
+	policy := strings.ToLower(strings.TrimSpace(u.Policy))
+	switch policy {
+	case "", "round_robin", "weighted_rr", "least_conn", "ip_hash":
+	default:
+		return fmt.Errorf("%s: location[%d].proxy_upstream.policy is invalid: %q", where, index, u.Policy)
+	}
+	if len(u.Weights) > 0 && peerCount > 0 && len(u.Weights) > peerCount {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.weights has %d entries, exceeding proxy_pass count %d", where, index, len(u.Weights), peerCount)
+	}
+	for j, w := range u.Weights {
+		if w <= 0 {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.weights[%d] must be >= 1, got %d", where, index, j, w)
+		}
+	}
+	if u.MaxFails < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.max_fails must be >= 0, got %d", where, index, u.MaxFails)
+	}
+	if u.FailTimeout < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.fail_timeout must be >= 0, got %d", where, index, u.FailTimeout)
+	}
+	return nil
+}
+
+// validateLocationHealthCheck 校验反向代理上游的主动健康检查配置：
+// 只允许用于 HTTP/HTTPS 反向代理，路径必须为无副作用相对路径且不允许含方案或控制字符。
+func validateLocationHealthCheck(typeStr, proxyPass string, hc *model.ProxyHealthCheck, where string, index int) error {
+	if hc == nil || hc.IsZero() {
+		return nil
+	}
+	first := strings.TrimSpace(proxyPass)
+	if typeStr != "proxy" || (!strings.HasPrefix(first, "http://") && !strings.HasPrefix(first, "https://")) {
+		return fmt.Errorf("%s: location[%d].health_check is only valid for http:// or https:// proxy_pass", where, index)
+	}
+	path := strings.TrimSpace(hc.Path)
+	if hc.Enabled && path == "" {
+		return fmt.Errorf("%s: location[%d].health_check.path is required when enabled", where, index)
+	}
+	if path != "" {
+		if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") ||
+			strings.Contains(path, "://") || strings.ContainsAny(path, " \t\r\n#") || strings.Contains(path, "..") {
+			return fmt.Errorf("%s: location[%d].health_check.path must be a safe relative path starting with '/': %q", where, index, path)
+		}
+	}
+	if strings.ContainsAny(hc.Host, " \t\r\n/") {
+		return fmt.Errorf("%s: location[%d].health_check.host is invalid: %q", where, index, hc.Host)
+	}
+	if hc.IntervalSec < 0 || hc.IntervalSec > 300 {
+		return fmt.Errorf("%s: location[%d].health_check.interval_seconds must be 1..300", where, index)
+	}
+	if hc.TimeoutMS < 0 || hc.TimeoutMS > 30000 {
+		return fmt.Errorf("%s: location[%d].health_check.timeout_ms must be 100..30000", where, index)
+	}
+	if hc.TimeoutMS > 0 && hc.TimeoutMS < 100 {
+		return fmt.Errorf("%s: location[%d].health_check.timeout_ms must be 100..30000", where, index)
+	}
+	effIntervalMS := hc.IntervalSec * 1000
+	if effIntervalMS == 0 {
+		effIntervalMS = 5000
+	}
+	effTimeoutMS := hc.TimeoutMS
+	if effTimeoutMS == 0 {
+		effTimeoutMS = 1000
+	}
+	if effTimeoutMS >= effIntervalMS {
+		return fmt.Errorf("%s: location[%d].health_check.timeout_ms (%d) must be less than interval (%d ms)", where, index, effTimeoutMS, effIntervalMS)
+	}
+	if hc.UnhealthyThreshold < 0 || hc.UnhealthyThreshold > 20 {
+		return fmt.Errorf("%s: location[%d].health_check.unhealthy_threshold must be 1..20", where, index)
+	}
+	if hc.HealthyThreshold < 0 || hc.HealthyThreshold > 20 {
+		return fmt.Errorf("%s: location[%d].health_check.healthy_threshold must be 1..20", where, index)
+	}
+	for _, code := range hc.ExpectStatus {
+		if code < 100 || code > 599 {
+			return fmt.Errorf("%s: location[%d].health_check.expect_status contains invalid status code: %d", where, index, code)
+		}
 	}
 	return nil
 }
@@ -704,7 +848,7 @@ func firstExistingFile(candidates []string) (string, bool) {
 			continue
 		}
 		seen[candidate] = true
-		if _, err := os.Stat(candidate); err == nil {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate, true
 		}
 	}

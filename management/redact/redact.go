@@ -22,8 +22,10 @@ var exactKeys = map[string]struct{}{
 	"hmac_key":     {},
 	"api_key":      {},
 	"apikey":       {},
-	"private_key":  {},
-	"access_key":   {},
+	"private_key":        {},
+	"access_key":         {},
+	"model_key":          {},
+	"model_external_key": {},
 }
 
 // 键名里含这些片段就当成敏感（access_token、client_secret、db_password……）。
@@ -37,6 +39,13 @@ var sensitiveHeaders = map[string]struct{}{
 	"set-cookie":          {},
 	"x-api-key":           {},
 	"x-auth-token":        {},
+	"x-goog-api-key":      {},
+}
+
+// IsSensitiveHeader 报告 HTTP 请求/响应头名是否属于敏感凭据头。
+func IsSensitiveHeader(name string) bool {
+	_, ok := sensitiveHeaders[strings.ToLower(strings.TrimSpace(name))]
+	return ok
 }
 
 // IsSensitiveKey 报告键名是否指向敏感值。
@@ -73,24 +82,45 @@ func Value(v any) any {
 func redactMap(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		if IsSensitiveKey(k) && !isContainer(v) {
-			out[k] = maskScalar(v)
+		if IsSensitiveKey(k) {
+			if isContainer(v) {
+				out[k] = maskAllScalars(v)
+			} else {
+				out[k] = maskScalar(v)
+			}
 			continue
 		}
 		out[k] = Value(v)
 	}
 	// proxy_set_header 的元素是 {HeaderKey, HeaderValue} 成对出现，
 	// 敏感与否取决于头名，而不是 HeaderValue 这个键。
-	if name, ok := lookupString(out, "HeaderKey"); ok {
-		if _, sensitive := sensitiveHeaders[strings.ToLower(strings.TrimSpace(name))]; sensitive {
-			for k := range out {
-				if strings.EqualFold(k, "HeaderValue") {
-					out[k] = Mask
-				}
+	if name, ok := lookupString(out, "HeaderKey"); ok && IsSensitiveHeader(name) {
+		for k := range out {
+			if strings.EqualFold(k, "HeaderValue") {
+				out[k] = Mask
 			}
 		}
 	}
 	return out
+}
+
+func maskAllScalars(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = maskAllScalars(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i := range x {
+			out[i] = maskAllScalars(x[i])
+		}
+		return out
+	default:
+		return maskScalar(v)
+	}
 }
 
 func lookupString(m map[string]any, key string) (string, bool) {

@@ -19,6 +19,12 @@ func Unmarshal(data []byte, v any) error {
 // StripComments 把注释与尾随逗号替换为空格，返回等长缓冲。
 // 只处理字符串之外的内容，`"http://x"` 里的 `//` 不会被当成注释。
 func StripComments(src []byte) []byte {
+	return stripTrailingCommas(StripCommentsOnly(src))
+}
+
+// StripCommentsOnly 仅把注释替换为空格、保留尾随逗号，返回等长缓冲。
+// 供结构化补丁器（PatchMember / PatchPath）使用，避免抹掉尾随逗号后误删或错插逗号。
+func StripCommentsOnly(src []byte) []byte {
 	out := make([]byte, len(src))
 	copy(out, src)
 
@@ -52,13 +58,15 @@ func StripComments(src []byte) []byte {
 					i++
 				}
 			case '*':
-				// 块注释：吃到 */ 为止，换行原样保留
+				// 块注释：吃到 */ 为止，换行原样保留；未闭合的块注释必须抹到文件末尾（含最后 1 字节）。
 				end := i + 2
 				for end+1 < len(out) && !(out[end] == '*' && out[end+1] == '/') {
 					end++
 				}
 				if end+1 < len(out) {
 					end += 2 // 连同 */ 一起吃掉
+				} else {
+					end = len(out)
 				}
 				for k := i; k < end; k++ {
 					if out[k] != '\n' {
@@ -70,7 +78,7 @@ func StripComments(src []byte) []byte {
 		}
 	}
 
-	return stripTrailingCommas(out)
+	return out
 }
 
 // stripTrailingCommas 去掉 `}` 或 `]` 前的最后一个逗号。

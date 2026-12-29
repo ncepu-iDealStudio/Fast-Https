@@ -403,16 +403,11 @@ func TestRequestBodyValidBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("multipart complete via incremental scan", func(t *testing.T) {
+	t.Run("multipart without Content-Length does not scan ahead", func(t *testing.T) {
 		req := request.RequestInit(false)
 		req.Headers["Content-Type"] = "multipart/form-data; boundary=BOUND"
-		req.TryFixBody([]byte("--BOUND\r\nfield\r\n"))
-		if req.RequestBodyValid() {
-			t.Fatal("multipart without terminal boundary must be invalid")
-		}
-		req.TryFixBody([]byte("--BOUND--\r\n"))
 		if !req.RequestBodyValid() {
-			t.Fatal("terminal boundary must complete the body")
+			t.Fatal("multipart without Content-Length has 0-byte body per RFC 9112")
 		}
 	})
 }

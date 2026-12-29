@@ -2,6 +2,7 @@
 // 业务层只依赖这个接口，不接触生成物，也不使用 any。
 import type { Overview, Site, Cert, LogEntry, RuntimePaths } from '../../types/model';
 import type { ConfigForm } from '../../types/config';
+import type { AgentAction, AgentPanel } from './agent';
 
 export type { ConfigForm };
 
@@ -86,7 +87,16 @@ export interface LogPage {
 }
 
 export interface CertTrustGuide {
-  [key: string]: string;
+  platform?: string;
+  platformLabel?: string;
+  risk?: string;
+  certPath?: string;
+  keyPath?: string;
+  dirPath?: string;
+  exists?: boolean;
+  steps?: string[];
+  command?: string;
+  [key: string]: unknown;
 }
 
 /** DesktopService 契约（与 REFACTOR-BASELINE.md 的 Service 清单一致）。 */
@@ -94,7 +104,9 @@ export interface DesktopServiceContract {
   MinimiseWindow(): Promise<void>;
   ToggleMaximiseWindow(): Promise<void>;
   HideWindow(): Promise<void>;
-  QuitApp(): Promise<void>;
+  QuitApp(stopServices: boolean): Promise<void>;
+  QuitConsole(): Promise<void>;
+  AgentControl(action: AgentAction, seconds: number, auto: boolean, revision: string): Promise<AgentPanel>;
   SetLanguage(lang: string): Promise<void>;
   OpenHelp(): Promise<string>;
   OpenRepo(): Promise<void>;

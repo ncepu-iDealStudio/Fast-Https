@@ -262,19 +262,21 @@ func SnapshotServer(mainPath, name string) ([]byte, string, error) {
 	dirs := siteDirsFromInclude(root.HTTP.Include, filepath.Dir(mainPath))
 
 	// 先按站点名（文件名主干）找：site show 的参数就是 site init 用的名字，
-	// 与 server_name 不一定相同。
-	for _, dir := range dirs {
-		path := filepath.Join(dir, name+".json")
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			continue
+	// 与 server_name 不一定相同。必须限制为单段安全文件名，防止 "../fast-https" 越界读取。
+	if isSafeSiteBaseName(name) {
+		for _, dir := range dirs {
+			path := filepath.Join(dir, name+".json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			var server schema.Server
+			if err := schema.Unmarshal(raw, &server); err != nil {
+				return nil, "", fmt.Errorf("parse %s: %w", path, err)
+			}
+			data, err := marshalServerSpec(&server)
+			return data, path, err
 		}
-		var server schema.Server
-		if err := schema.Unmarshal(raw, &server); err != nil {
-			return nil, "", fmt.Errorf("parse %s: %w", path, err)
-		}
-		data, err := marshalServerSpec(&server)
-		return data, path, err
 	}
 
 	for i := range root.HTTP.Servers {
@@ -313,6 +315,16 @@ func SnapshotServer(mainPath, name string) ([]byte, string, error) {
 
 // ErrNoServerBlock 表示合并视图里没有指定名字的 server 块，调用方据此区分「不存在」与其它读取错误。
 var ErrNoServerBlock = errors.New("no server block")
+
+func isSafeSiteBaseName(name string) bool {
+	if name == "" || name == "." || name == ".." || name != strings.TrimSpace(name) {
+		return false
+	}
+	if strings.ContainsAny(name, `/\:`+"\x00") || strings.Contains(name, "..") {
+		return false
+	}
+	return filepath.Base(name) == name
+}
 
 func marshalServerSpec(server *schema.Server) ([]byte, error) {
 	data, err := json.MarshalIndent(server, "", "  ")

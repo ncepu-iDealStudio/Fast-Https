@@ -54,10 +54,11 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 				return
 			}
 
-			// S-12b：keep-alive 复用连接上的第 2 个及后续请求必须复检黑名单与全局限流，
-			// 防止连接建立后被封禁的客户端或高频复用连接绕过连接级拦截。
-			// 首个请求（reqSeq == 0）已在建连时检查过，避免单请求双重扣减令牌。
-			if reqSeq > 0 && !fif.Fif.ConnFilter(ev) {
+			// S-12b：keep-alive 复用连接上的第 2 个及后续请求必须复检黑名单与全局限流；
+			// SAFE-006：若连接来自受信代理（建连阶段延迟了检查），首条请求在解析完 HTTP 头后也必须按真实 IP 检查。
+			trustedPeer := ev.Conn != nil && ev.Conn.RemoteAddr() != nil &&
+				config.Current().Proxy.IsRealIPTrusted(ev.Conn.RemoteAddr().String())
+			if (reqSeq > 0 || trustedPeer) && !fif.Fif.ConnFilter(ev) {
 				metrics.NoteRejected()
 				return
 			}
@@ -75,15 +76,8 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 // watchClose closes the connection when the listener context is cancelled,
 // so a blocked read returns and the handler goroutine can exit.
 func watchClose(ctx context.Context, ev *core.Event) func() {
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			ev.Close()
-		case <-done:
-		}
-	}()
-	return func() { close(done) }
+	stop := context.AfterFunc(ctx, ev.Close)
+	return func() { _ = stop() }
 }
 
 // distribute event
@@ -96,13 +90,35 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 	}
 	metrics.RequestBegin()
 	started := time.Now()
+	var siteCounter *metrics.SiteCounter
+	var siteRejected bool
+	var acmeHandled bool
+	if ev != nil {
+		ev.CacheLookup = false
+		ev.CacheHit = false
+	}
 	defer func() {
-		metrics.ObserveDuration(time.Since(started))
+		dur := time.Since(started)
+		metrics.ObserveDuration(dur)
 		line := ""
-		if ev != nil && ev.RR.Res != nil {
-			line = ev.RR.Res.FirstLine
+		var inBytes, outBytes uint64
+		var cacheLookup, cacheHit bool
+		if ev != nil {
+			cacheLookup, cacheHit = ev.CacheLookup, ev.CacheHit
+			if ev.RR.Req != nil {
+				inBytes = uint64(ev.RR.Req.Body.Len())
+			}
+			if ev.RR.Res != nil {
+				line = ev.RR.Res.FirstLine
+				outBytes = uint64(len(ev.RR.Res.Body))
+			}
 		}
 		metrics.RequestEnd(line)
+		if siteCounter != nil {
+			siteCounter.End(line, dur, siteRejected, inBytes, outBytes, cacheLookup, cacheHit)
+		} else if !acmeHandled {
+			metrics.RecordUnattributed(line, dur, siteRejected)
+		}
 	}()
 	// keep-alive 复用同一个 Response：进入本请求前清掉上一条的状态行，
 	// 否则漏设 FirstLine 的路径会把上一请求的码算进本请求。
@@ -113,12 +129,14 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 	// 保留路径（如 ACME http-01 挑战）在 location 匹配之前应答：
 	// 挑战响应不能依赖站点根目录里是否恰好有那个文件。
 	if core.RequestHandled(ev) {
+		acmeHandled = true
 		return
 	}
 
 	// Host 校验先于路由：enforce 模式下未命中任何 server_name 直接 421，
 	// 不落到默认 server（默认 off，保持既有回落行为）。
 	if filters.HostCheckRejects(ev) {
+		siteRejected = true
 		ev.RR.Res = response.DefaultMisdirected()
 		ev.WriteResponseClose(nil)
 		return
@@ -126,31 +144,37 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 
 	cfg, ok := fif.Fif.RequestFilter(ev)
 	if !ok {
+		siteRejected = true
 		ev.RR.Res = response.DefaultNotFound()
 		ev.WriteResponseClose(nil)
 		return
 	}
 	// found specific "servername && url"
+	siteCounter = metrics.SiteBegin(cfg.ServerName)
 
 	if core.LocationRejected(cfg, ev) {
+		siteRejected = true
 		return
 	}
 
 	// 方法限制在认证/防火墙之前：允许的方法列表是路由契约，
 	// 不该因为缺凭据而先返回 401。
 	if !filters.MethodAllowed(cfg, ev.RR.Req.Method) {
+		siteRejected = true
 		ev.RR.Res = response.DefaultMethodNotAllowed(cfg.AllowMethods)
 		ev.WriteResponseClose(nil)
 		return
 	}
 
 	if core.AuthRejected(cfg, ev) {
+		siteRejected = true
 		return
 	}
 	// 应用防火墙：全项目唯一的检测检查点（location 匹配与认证之后，
 	// handler 分发之前），每请求恰好一次；未配置防火墙时零开销放行。
 	// 经 core.Services 钩子注入，runtime 不反向依赖功能包。
 	if core.WAFRejected(cfg, ev) {
+		siteRejected = true
 		return
 	}
 	ev.Type = cfg.Type
@@ -199,6 +223,8 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 		rr.ProxyConnInit = false
 		rr.CircleData = nil
 		ev.Upgrade = ""
+		ev.Upgraded = false
+		ev.Reuse = false
 	}
 
 	// 读缓冲从池里取：byte_row 可能别名这段缓冲，但 parseRequest
@@ -214,6 +240,8 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	}
 
 	// 头可能分多次到达：读完整或判非法为止。
+	// 整体头部读取截止时间：防止 Slowloris 每次 1 字节无限刷新 ReadTimeout。
+	headerDeadline := time.Now().Add(config.Current().Limit.ReadTimeoutDuration())
 	for {
 		parse := rr.Req.ParseHeader(byte_row)
 		if parse == request.RequestOk {
@@ -240,7 +268,7 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 			rejectHeaderTooLarge(ev)
 			return 0
 		}
-		ev.Conn.SetReadDeadline(time.Now().Add(config.Current().Limit.ReadTimeoutDuration()))
+		ev.Conn.SetReadDeadline(headerDeadline)
 		n, err := ev.Conn.Read(rr.ReqBuf)
 		if err != nil || n == 0 {
 			metrics.NoteAborted()
@@ -255,6 +283,16 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 
 	// parse host
 	rr.Req.ParseHost(ev.LisInfo)
+
+	// 声明的 Content-Length 已超限时直接 413，不等读完整个 body（与 HTTP/2 行为一致）。
+	if clStr := rr.Req.GetContentLength(); clStr != "" {
+		if limit := maxBodySize(); limit > 0 {
+			if cl, err := strconv.Atoi(strings.TrimSpace(clStr)); err == nil && cl > limit {
+				rejectTooLargeBody(ev)
+				return 0
+			}
+		}
+	}
 
 	// Expect: 100-continue：客户端在收到 100 之前不会发正文，必须在读 body
 	// 前先回中间响应。声明的 Content-Length 已超限时直接 413、不发 100，
@@ -299,9 +337,9 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	if rr.Req.HeaderFold("Transfer-Encoding") != "" {
 		rr.Req.DelHeader("Transfer-Encoding")
 	}
-	// RFC 9112 §6.3 规则 7：非 chunked 且无 Content-Length 的请求（不含合法无 CL multipart）
-	// 正文长度为 0，统一丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止 pipelining 走私。
-	if rr.Req.GetContentLength() == "" && !strings.Contains(strings.ToLower(rr.Req.GetContentType()), "multipart/form-data") {
+	// RFC 9112 §6.3 规则 7：非 chunked 且无 Content-Length 的请求正文长度为 0，
+	// 统一丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止 pipelining / multipart 走私。
+	if rr.Req.GetContentLength() == "" {
 		rr.Req.Body.Reset()
 	}
 
@@ -330,7 +368,6 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 				metrics.NoteAborted()
 				return 0
 			}
-			byte_row = append(byte_row, rr.ReqBuf[:datasize]...)
 			rr.Req.TryFixBody(rr.ReqBuf[:datasize])
 			if tooLarge() {
 				rejectTooLargeBody(ev)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"fast-https/config"
 	"fast-https/management/cfgdiff"
@@ -200,7 +201,7 @@ func (e *Engine) Apply(ctx context.Context, in Input) (Result, error) {
 
 	lock, err := e.State.Lock()
 	if err != nil {
-		return out, attachOp(asTxn(err), rec)
+		return out, e.fail(rec, StateUnchanged, err)
 	}
 	defer lock()
 
@@ -264,7 +265,7 @@ func (e *Engine) Apply(ctx context.Context, in Input) (Result, error) {
 		return out, e.compensate(ctx, rec, liveMain, backup, err)
 	}
 	if err := e.setPhase(&rec, PhaseFilesSwitched); err != nil {
-		return out, attachOp(err, rec)
+		return out, e.compensate(ctx, rec, liveMain, backup, err)
 	}
 	if e.stop(PhaseFilesSwitched) {
 		out.Operation = rec
@@ -280,7 +281,7 @@ func (e *Engine) Apply(ctx context.Context, in Input) (Result, error) {
 	}
 
 	if err := ctx.Err(); err != nil {
-		return out, e.unknown(rec, err)
+		return out, e.compensate(ctx, rec, liveMain, backup, err)
 	}
 	if err := e.reloader().Reload(ctx); err != nil {
 		return out, e.compensate(ctx, rec, liveMain, backup, err)
@@ -366,8 +367,11 @@ func (e *Engine) compensate(ctx context.Context, rec operation.Record, liveMain,
 		return attachOp(wrap(CodeRecovery, "restore certificates failed, manual recovery required: "+err.Error(), err), rec)
 	}
 	_ = e.setPhase(&rec, PhaseRestored)
-	reloadErr := e.reloader().Reload(ctx)
-	healthErr := e.health().Check(ctx)
+	// 回滚重载体与健康检查不能复用已经超时/取消的 ctx，否则回滚必然失败并误报 recovery_required。
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	reloadErr := e.reloader().Reload(rctx)
+	healthErr := e.health().Check(rctx)
 	if reloadErr != nil || healthErr != nil {
 		msg := "restored files but reload/health failed"
 		if reloadErr != nil {

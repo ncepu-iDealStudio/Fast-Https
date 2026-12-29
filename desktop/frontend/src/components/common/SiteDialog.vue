@@ -4,6 +4,7 @@ import { Trash2 } from '@lucide/vue';
 import { useI18n } from '../../composables/useI18n';
 import FhDialog from '../ui/FhDialog.vue';
 import FhButton from '../ui/FhButton.vue';
+import FhSelect from '../ui/FhSelect.vue';
 import { addSite, readSiteDetail, saveSiteDetail } from '../../services/api/site';
 import { listCacheZones } from '../../services/api/cache';
 import { pickAbsPath } from '../../services/api/app';
@@ -17,8 +18,11 @@ const { t } = useI18n();
 const editing = computed(() => !!props.editingId);
 const busy = ref(false);
 const error = ref('');
+const editable = ref(true);
+const editableNote = ref('');
 const info = ref<{ k: string; v: string }[]>([]);
 const raw = ref('');
+let loadSeq = 0;
 
 const form = reactive({
   // 本机建站基本都从 localhost 起步，默认填好省一次输入；多域名仍可继续写。
@@ -144,15 +148,18 @@ watch(
 watch(() => form.https, (on) => { if (!on) form.keepHttp = false; });
 
 watch(() => props.open, async (open) => {
+  const seq = ++loadSeq;
   if (!open) return;
   error.value = '';
+  editable.value = true;
+  editableNote.value = '';
   info.value = [];
   raw.value = '';
   void loadZones();
   if (!props.editingId) {
     Object.assign(form, {
       name: 'localhost', https: false, h2: true, keepHttp: false, httpPort: '80', httpsPort: '443', listen: '80',
-      type: 'local', root: '', proxyScheme: 'http://', proxy: '', cert: '', certKey: '',
+      type: 'local', root: '', proxyScheme: 'http://', proxy: '', symlinkPolicy: '', cert: '', certKey: '',
       zipGzip: true, zipBr: true, zipMinLength: 1024,
       zipSkipTypes: 'image/*, video/*, audio/*, font/woff2, application/zip, application/gzip',
       limitRate: 0, limitBurst: 0, limitMem: 0,
@@ -165,6 +172,9 @@ watch(() => props.open, async (open) => {
   busy.value = true;
   try {
     const d = await readSiteDetail(props.editingId);
+    if (seq !== loadSeq || !props.open) return;
+    editable.value = d.editable !== false;
+    editableNote.value = d.note ?? '';
     const ports = portsOf(d.listen);
     const tls = /ssl/i.test(d.listen ?? '');
     hydrating = true;
@@ -182,9 +192,17 @@ watch(() => props.open, async (open) => {
     }
     form.type = d.type === 'proxy' ? 'proxy' : 'local';
     form.root = d.root ?? '';
-    const mp = /^(https?:\/\/)?(.*)$/.exec(d.proxyPass ?? '');
-    form.proxyScheme = mp?.[1] || 'http://';
-    form.proxy = mp?.[2] ?? '';
+    const rawProxy = (d.proxyPass ?? '').trim();
+    const peers = rawProxy ? rawProxy.split(/\s+/) : [];
+    if (peers.length > 1) {
+      const firstScheme = /^(https?:\/\/)/i.exec(peers[0] ?? '')?.[1] || 'http://';
+      form.proxyScheme = firstScheme.toLowerCase();
+      form.proxy = rawProxy;
+    } else {
+      const mp = /^(https?:\/\/)?(.*)$/i.exec(rawProxy);
+      form.proxyScheme = (mp?.[1] || 'http://').toLowerCase();
+      form.proxy = mp?.[2] ?? '';
+    }
     form.symlinkPolicy = d.symlinkPolicy ?? '';
     form.cert = d.cert ?? '';
     form.certKey = d.certKey ?? '';
@@ -208,11 +226,18 @@ watch(() => props.open, async (open) => {
     ].filter((r) => r.v);
     raw.value = d.raw ?? '';
   } catch (e) {
+    if (seq !== loadSeq) return;
     error.value = messageOf(e);
   } finally {
-    busy.value = false;
+    if (seq === loadSeq) busy.value = false;
   }
 }, { immediate: true });
+
+function normalizeProxyPass(rawValue: string, scheme: string): string {
+  const peers = rawValue.trim().split(/\s+/).filter(Boolean);
+  if (!peers.length) return '';
+  return peers.map((p) => (/^https?:\/\//i.test(p) ? p : scheme + p)).join(' ');
+}
 
 function buildPayload(): SiteInput {
   const zip: string[] = [];
@@ -227,9 +252,7 @@ function buildPayload(): SiteInput {
     listen: listenText(),
     type: form.type,
     root: form.type === 'local' ? form.root : '',
-    proxyPass: form.type === 'proxy'
-      ? (/^https?:\/\//i.test(form.proxy.trim()) ? form.proxy.trim() : form.proxyScheme + form.proxy.trim())
-      : '',
+    proxyPass: form.type === 'proxy' ? normalizeProxyPass(form.proxy, form.proxyScheme) : '',
     symlinkPolicy: form.type === 'local' ? form.symlinkPolicy : '',
     cert: tls ? form.cert.trim() : '',
     certKey: tls ? form.certKey.trim() : '',
@@ -253,6 +276,7 @@ function buildPayload(): SiteInput {
 }
 
 async function submit(): Promise<void> {
+  if (editing.value && !editable.value) return;
   busy.value = true;
   error.value = '';
   try {
@@ -357,10 +381,16 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
       <div class="fset__row">
         <label class="fset__label"><span>{{ t('dialog.site.type') }}</span></label>
         <div class="fset__ctrl">
-          <select v-model="form.type" class="mid">
-            <option value="local">{{ t('dialog.site.typeLocal') }}</option>
-            <option value="proxy">{{ t('dialog.site.typeProxy') }}</option>
-          </select>
+          <FhSelect
+            :model-value="form.type"
+            :options="[
+              { value: 'local', label: t('dialog.site.typeLocal') },
+              { value: 'proxy', label: t('dialog.site.typeProxy') },
+            ]"
+            :aria-label="t('dialog.site.type')"
+            trigger-class="mid"
+            @update:model-value="(v) => { form.type = v === 'proxy' ? 'proxy' : 'local'; }"
+          />
         </div>
       </div>
 
@@ -384,10 +414,17 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
         </label>
         <div class="fset__ctrl">
           <div class="joined">
-            <select v-model="form.proxyScheme" class="scheme">
-              <option value="http://">http://</option>
-              <option value="https://">https://</option>
-            </select>
+            <FhSelect
+              :model-value="form.proxyScheme"
+              :options="[
+                { value: 'http://', label: 'http://' },
+                { value: 'https://', label: 'https://' },
+              ]"
+              :aria-label="t('dialog.site.proto')"
+              mono
+              trigger-class="scheme"
+              @update:model-value="(v) => { form.proxyScheme = v; }"
+            />
             <input v-model="form.proxy" type="text" placeholder="127.0.0.1:8080" />
           </div>
         </div>
@@ -496,12 +533,18 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
         <div class="adv__block">
           <div class="adv__title">{{ t('dialog.site.symlink') }}</div>
           <label class="stack-field">
-            <select v-model="form.symlinkPolicy">
-              <option value="">{{ t('dialog.site.symlinkDefault') }}</option>
-              <option value="check-at-load">check-at-load</option>
-              <option value="reject">reject</option>
-              <option value="allow">allow</option>
-            </select>
+            <FhSelect
+              :model-value="form.symlinkPolicy"
+              :options="[
+                { value: '', label: t('dialog.site.symlinkDefault') },
+                { value: 'check-at-load', label: 'check-at-load' },
+                { value: 'reject', label: 'reject' },
+                { value: 'allow', label: 'allow' },
+              ]"
+              :aria-label="t('dialog.site.symlink')"
+              full-width
+              @update:model-value="(v) => { form.symlinkPolicy = v; }"
+            />
           </label>
           <small class="field-note">{{ t('dialog.site.symlinkHint') }}</small>
         </div>
@@ -560,12 +603,16 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
           <div class="adv__title">{{ t('dialog.site.cache') }}</div>
           <label class="stack-field">
             <span>{{ t('dialog.site.cacheZone') }}</span>
-            <select v-model="form.cacheZone">
-              <option value="">{{ t('dialog.site.cacheOff') }}</option>
-              <option v-for="z in zones" :key="z.name" :value="z.name">
-                {{ z.name }} · {{ z.path }}
-              </option>
-            </select>
+            <FhSelect
+              :model-value="form.cacheZone"
+              :options="[
+                { value: '', label: t('dialog.site.cacheOff') },
+                ...zones.map((z) => ({ value: z.name, label: `${z.name} · ${z.path}` })),
+              ]"
+              :aria-label="t('dialog.site.cacheZone')"
+              full-width
+              @update:model-value="(v) => { form.cacheZone = v; }"
+            />
           </label>
           <small class="field-note">{{ t('dialog.site.cacheZoneHint') }}</small>
           <small v-if="zones.length === 0" class="field-note">{{ t('dialog.site.cacheNone') }}</small>
@@ -576,10 +623,15 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
           <div v-if="!extraLocations.length" class="field-note">{{ t('dialog.site.pathEmpty') }}</div>
           <div v-for="(loc, i) in extraLocations" :key="i" class="path-rule">
             <input v-model="loc.url" type="text" :placeholder="t('dialog.site.pathUrlPh')" />
-            <select v-model="loc.type">
-              <option value="proxy">{{ t('dialog.site.pathTypeProxy') }}</option>
-              <option value="local">{{ t('dialog.site.pathTypeLocal') }}</option>
-            </select>
+            <FhSelect
+              :model-value="loc.type"
+              :options="[
+                { value: 'proxy', label: t('dialog.site.pathTypeProxy') },
+                { value: 'local', label: t('dialog.site.pathTypeLocal') },
+              ]"
+              :aria-label="t('dialog.site.type')"
+              @update:model-value="(v) => { loc.type = v === 'local' ? 'local' : 'proxy'; }"
+            />
             <div v-if="loc.type === 'local'" class="joined">
               <input v-model="loc.root" type="text" :placeholder="t('dialog.site.pathRootPh')" />
               <FhButton size="small" @click="browseLocationRoot(loc)">{{ t('dialog.site.browse') }}</FhButton>
@@ -610,11 +662,12 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
       </details>
     </details>
 
+    <p v-if="editing && !editable" class="dialog-error">{{ editableNote || t('dialog.site.readonly') }}</p>
     <p v-if="error" class="dialog-error">{{ error }}</p>
 
     <template #footer>
       <FhButton @click="emit('update:open', false)">{{ t('common.cancel') }}</FhButton>
-      <FhButton variant="primary" :loading="busy" @click="submit">
+      <FhButton variant="primary" :loading="busy" :disabled="editing && !editable" @click="submit">
         {{ editing ? t('common.save') : t('dialog.site.titleAdd') }}
       </FhButton>
     </template>

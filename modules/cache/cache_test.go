@@ -35,7 +35,10 @@ func TestWriteThenReadReturnsReplayableEntry(t *testing.T) {
 	}
 }
 
-func TestReadRefreshesExpire(t *testing.T) {
+// TestReadDoesNotRefreshExpire 回归 S-02a / CACHE-004：
+// 缓存按写入时确定的绝对时间过期，命中读取不得顺延 Expire，
+// 且过期条目即使清理协程尚未扫描也必须立即按未命中返回。
+func TestReadDoesNotRefreshExpire(t *testing.T) {
 	key := GetMd5(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
@@ -43,18 +46,28 @@ func TestReadRefreshesExpire(t *testing.T) {
 	GCacheContainer.WriteCache(key, 60, 0, dir, CacheEntry{FirstLine: "HTTP/1.1 200 OK", Status: 200, Data: []byte("x")})
 	waitEntry(t, key)
 
-	node, ok := GCacheContainer.Index.Touch(key)
+	node, ok := GCacheContainer.Index.Get(key)
 	if !ok {
 		t.Fatal("index entry missing")
 	}
-	node.Expire = 1
+	origExpire := int(time.Now().Unix()) + 10
+	node.Expire = origExpire
 
 	if _, ok := GCacheContainer.ReadCache(key); !ok {
-		t.Fatal("expected a cache hit")
+		t.Fatal("expected a cache hit before absolute expire")
 	}
-	refreshed, _ := GCacheContainer.Index.Touch(key)
-	if refreshed.Expire <= 1 {
-		t.Errorf("Expire = %d, want it refreshed past 1", refreshed.Expire)
+	after, ok := GCacheContainer.Index.Get(key)
+	if !ok {
+		t.Fatal("index entry missing after hit")
+	}
+	if after.Expire != origExpire {
+		t.Errorf("Expire changed from %d to %d on read (must stay absolute)", origExpire, after.Expire)
+	}
+
+	// 已过期条目在后台清扫前也必须立即不可读。
+	node.Expire = int(time.Now().Unix()) - 1
+	if _, ok := GCacheContainer.ReadCache(key); ok {
+		t.Error("expired entry must return miss immediately without waiting for sweeper")
 	}
 }
 

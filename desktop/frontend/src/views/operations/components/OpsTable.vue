@@ -59,6 +59,11 @@ function statusClass(op: Op): string {
   if (op.status === 'recovery_required') return 'badge--warn';
   return 'badge--off';
 }
+function onScroll(e: Event): void {
+  const el = e.target as HTMLElement | null;
+  if (!el) return;
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) emit('more');
+}
 </script>
 
 <template>
@@ -73,7 +78,7 @@ function statusClass(op: Op): string {
       <span v-if="mode === 'audit'">{{ t('common.status') }}</span>
       <span>{{ t('ops.colVersion') }}</span><span>{{ t('ops.colActions') }}</span>
     </div>
-    <div class="opstable__body" @scroll.passive="emit('more')">
+    <div class="opstable__body" @scroll.passive="onScroll">
       <div v-if="!rows.length && !loading" class="table__empty">
         {{ mode === 'audit' ? (filtered ? t('audit.emptyFiltered') : t('audit.empty')) : t('ops.empty') }}
       </div>

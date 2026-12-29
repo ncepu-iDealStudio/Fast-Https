@@ -34,17 +34,27 @@ func (idx *CacheIndex) Remove(key string) {
 	idx.mu.Unlock()
 }
 
-// Touch 取出节点并把过期时间顺延一个有效期，实现"读即续期"。
-// 这里必须持写锁：续期修改的是节点字段，用读锁会造成数据竞争。
-func (idx *CacheIndex) Touch(key string) (*CacheNode, bool) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
+// Get 按写入时确定的绝对过期时间查找索引节点，读不续期（S-02a / CACHE-004）。
+// 纯只读操作使用共享读锁，消除高并发缓存读取的互斥写锁竞争；
+// 若条目已过期（后台清理协程尚未扫到），直接按未命中返回。
+func (idx *CacheIndex) Get(key string) (*CacheNode, bool) {
+	idx.mu.RLock()
 	node, found := idx.items[key]
 	if !found {
+		idx.mu.RUnlock()
 		return nil, false
 	}
-	node.Expire = int(time.Now().Unix()) + node.Valid
+	expired := int(time.Now().Unix()) >= node.Expire
+	idx.mu.RUnlock()
+	if expired {
+		return nil, false
+	}
 	return node, true
+}
+
+// Touch 保留兼容签名，语义与 Get 一致：按绝对过期只读查询，不再顺延 Expire。
+func (idx *CacheIndex) Touch(key string) (*CacheNode, bool) {
+	return idx.Get(key)
 }
 
 // TakeExpired 取出并摘除全部已过期节点，供清理协程删除磁盘文件。
@@ -54,7 +64,7 @@ func (idx *CacheIndex) TakeExpired(now int) []*CacheNode {
 
 	var expired []*CacheNode
 	for key, node := range idx.items {
-		if now > node.Expire {
+		if now >= node.Expire {
 			expired = append(expired, node)
 			delete(idx.items, key)
 		}

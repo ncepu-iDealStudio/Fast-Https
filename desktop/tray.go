@@ -64,9 +64,29 @@ func setupTray(app *application.App, window *application.WebviewWindow, svc *Des
 		}()
 	})
 	menu.AddSeparator()
-	menu.Add("退出").OnClick(func(*application.Context) {
-		appQuitting.Store(true)
-		app.Quit()
+	menu.Add("退出并停止本实例").OnClick(func(*application.Context) {
+		dialog := app.Dialog.Question().SetTitle("退出并停止本实例").SetMessage("将依次停止本实例的 Agent、Monitor 和网站服务。确定继续吗？")
+		dialog.AddButton("取消").SetAsCancel().SetAsDefault()
+		dialog.AddButton("退出并停服").OnClick(func() {
+			go func() {
+				if err := svc.QuitApp(true); err != nil {
+					window.Show()
+					app.Dialog.Error().SetTitle("停止未完成，已保留管理界面").SetMessage(err.Error()).Show()
+				}
+			}()
+		})
+		dialog.Show()
+	})
+	// 「退出管理端」只结束桌面端进程，不动服务与 Monitor（站点继续可访问）。
+	// 要一并停服，用上面的「退出并停止本实例」，或在关闭弹窗里勾选
+	// 「同时停止服务与 Monitor」。
+	menu.Add("退出管理端").OnClick(func(*application.Context) {
+		go func() {
+			if err := svc.QuitApp(false); err != nil {
+				window.Show()
+				app.Dialog.Error().SetTitle("退出失败").SetMessage(err.Error()).Show()
+			}
+		}()
 	})
 
 	tray := app.SystemTray.New()

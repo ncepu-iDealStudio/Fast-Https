@@ -38,8 +38,8 @@ func (c *certSet) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		}
 	}
 	c.mu.RLock()
-	defer c.mu.RUnlock()
 	if len(c.certs) == 0 {
+		c.mu.RUnlock()
 		return nil, errors.New("no certificate")
 	}
 	name := ""
@@ -57,16 +57,20 @@ func (c *certSet) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		}
 		if len(matches) > 0 {
 			chosen := *chooseCert(hello, matches)
+			c.mu.RUnlock()
 			return &chosen, nil
 		}
 	}
 	// 未知 SNI（含空 SNI）优先用显式兜底证书，保持握手指向运维指定的证书。
 	if c.defaultCert != nil {
 		chosen := *c.defaultCert
+		c.mu.RUnlock()
 		return &chosen, nil
 	}
-	logUnknownSNI(name, hello)
 	chosen := c.certs[0]
+	c.mu.RUnlock()
+	// 释放读锁后再写磁盘日志，避免未知 SNI 洪泛阻塞证书热重载的写锁。
+	logUnknownSNI(name, hello)
 	return &chosen, nil
 }
 

@@ -61,7 +61,10 @@ const groups = computed(() => {
   if (!form.value) return [] as { name: string; title: string; fields: Field[] }[];
   const map = new Map<string, Field[]>();
   for (const f of form.value.fields) {
-    if (f.path === 'pid' || f.path === 'log_root') continue;
+    if (f.path === 'pid') {
+      if (!map.has(f.group)) map.set(f.group, []);
+      continue;
+    }
     const list = map.get(f.group) ?? [];
     list.push(f);
     map.set(f.group, list);
@@ -137,9 +140,19 @@ async function load(): Promise<void> {
   }
 }
 
-async function browse(path: string): Promise<void> {
+async function browse(path: string, rowIdx?: number): Promise<void> {
   const f = form.value?.fields.find((x) => x.path === path);
   try {
+    if (f?.type === 'pathlist' && typeof rowIdx === 'number') {
+      const list = (values.value[path] ?? '').split('\n');
+      const cur = list[rowIdx] ?? '';
+      const p = await pickAbsPath(f?.browse === 'file' ? 'file' : 'dir', cur);
+      if (p) {
+        list[rowIdx] = p;
+        setValue(path, list.join('\n'));
+      }
+      return;
+    }
     const p = await pickAbsPath(f?.browse === 'file' ? 'file' : 'dir', values.value[path] ?? '');
     if (p) setValue(path, p);
   } catch (e) {
@@ -287,7 +300,7 @@ onMounted(() => { void load(); });
             :value="values[f.path] ?? ''"
             :dirty="changed[f.path] !== undefined"
             @change="setValue(f.path, $event)"
-            @browse="browse(f.path)"
+            @browse="browse(f.path, $event)"
           />
         </section>
       </div>

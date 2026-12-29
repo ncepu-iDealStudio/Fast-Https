@@ -16,6 +16,7 @@ Unicode true
 ; 三个进程都必须在删文件前停掉：服务占着 exe、日志与 pid 文件时
 ; RMDir /r 删不掉它们，就是卸载后最常见的残留。
 !define SERVER_EXE "fast-https.exe"
+!define AGENT_EXE "fast-https-agent.exe"
 !define MONITOR_EXE "fast-https-monitor.exe"
 
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
@@ -109,14 +110,27 @@ Function .onInit
    !insertmacro wails.checkArchitecture
 FunctionEnd
 
+; 仅检查当前目录，已有实例由其管理端完成受控停服。
+!macro RequireIdle target
+  ${If} ${FileExists} "${target}"
+    System::Call 'kernel32::CreateFileW(w "${target}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+    ${If} $0 == -1
+      MessageBox MB_OK|MB_ICONSTOP "文件正在使用或没有写入权限。请先在本实例退出并停服，再重试。$\r$\n${target}" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  ${EndIf}
+!macroend
+
 Section "Fast-Https 桌面管理端（必选）" SEC_CORE
     SectionIn RO
     !insertmacro wails.setShellContext
 
-    ; 升级替换前先停进程，否则被占用的文件替换失败、留下新旧混杂的目录
-    nsExec::ExecToLog 'taskkill /F /IM ${MONITOR_EXE}'
-    nsExec::ExecToLog 'taskkill /F /IM ${PRODUCT_EXECUTABLE}'
-    nsExec::ExecToLog 'taskkill /F /IM ${SERVER_EXE}'
+    !insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"
+    !insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"
+    !insertmacro RequireIdle "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    !insertmacro RequireIdle "$INSTDIR\${SERVER_EXE}"
 
     !insertmacro wails.webview2runtime
 
@@ -140,11 +154,10 @@ SectionEnd
 Section "uninstall"
     !insertmacro wails.setShellContext
 
-    ; 先停进程再删文件（顺序与安装一致，Monitor 先停）：
-    ; 进程占着 exe、日志与 pid 时 RMDir /r 删不干净，会留一地残留
-    nsExec::ExecToLog 'taskkill /F /IM ${MONITOR_EXE}'
-    nsExec::ExecToLog 'taskkill /F /IM ${PRODUCT_EXECUTABLE}'
-    nsExec::ExecToLog 'taskkill /F /IM ${SERVER_EXE}'
+    !insertmacro RequireIdle "$INSTDIR\${AGENT_EXE}"
+    !insertmacro RequireIdle "$INSTDIR\${MONITOR_EXE}"
+    !insertmacro RequireIdle "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    !insertmacro RequireIdle "$INSTDIR\${SERVER_EXE}"
 
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}\*.lnk"

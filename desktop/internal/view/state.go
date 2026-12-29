@@ -5,8 +5,7 @@ package view
 // 证书与日志文件。这里只做两件纯 UI 的事：把命令数据映射成界面视图模型，
 // 以及窗口/托盘相关的本地行为（打开路径、启动/停止转交）。
 //
-// 唯一保留的文件读取是「候选配置树」的搭建（configops）与纯 UI 元数据
-// （stat 大小、修改时间），不读配置内容。
+// 桌面托管另读取 PID、进程归属和文件元数据。监控配置由各自程序解析。
 
 import (
 	"encoding/json"
@@ -14,6 +13,7 @@ import (
 	"fast-https-desktop/internal/cli"
 	"fast-https-desktop/internal/model"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,24 +68,44 @@ func ServerBinary(dir string) string {
 type cacheEntry struct {
 	at   time.Time
 	data any
+}
+
+type inflightCall struct {
+	done chan struct{}
+	data any
 	err  error
 }
 
 var (
-	cacheMu  sync.Mutex
-	cmdCache = map[string]cacheEntry{}
+	cacheMu       sync.Mutex
+	cmdCache      = map[string]cacheEntry{}
+	cacheInflight = map[string]*inflightCall{}
 )
 
 func cached(key string, ttl time.Duration, fn func() (any, error)) (any, error) {
 	cacheMu.Lock()
 	if e, ok := cmdCache[key]; ok && time.Since(e.at) < ttl {
 		cacheMu.Unlock()
-		return e.data, e.err
+		return e.data, nil
 	}
+	if call, ok := cacheInflight[key]; ok {
+		cacheMu.Unlock()
+		<-call.done
+		return call.data, call.err
+	}
+	call := &inflightCall{done: make(chan struct{})}
+	cacheInflight[key] = call
 	cacheMu.Unlock()
+
 	data, err := fn()
+
 	cacheMu.Lock()
-	cmdCache[key] = cacheEntry{at: time.Now(), data: data, err: err}
+	call.data, call.err = data, err
+	if err == nil {
+		cmdCache[key] = cacheEntry{at: time.Now(), data: data}
+	}
+	delete(cacheInflight, key)
+	close(call.done)
 	cacheMu.Unlock()
 	return data, err
 }
@@ -190,6 +210,7 @@ func StartServer(dir string) (string, error) {
 		}
 	}
 	cmd := exec.Command(exe, "start")
+	cmd.Env = append(os.Environ(), "FASTHTTPS_DESKTOP_SERVER=1")
 	cmd.Dir = dir
 	setDetached(cmd)
 	if err := cmd.Start(); err != nil {
@@ -199,34 +220,24 @@ func StartServer(dir string) (string, error) {
 	return "启动指令已发送，状态会在 2 秒后刷新", nil
 }
 
-// StopServer 停止服务，保证「点停止就是真停」：
-//
-//  1. 转交 stop（pid 文件是相对路径 ./fast-https.pid，按 stop 进程的 CWD
-//     解析；桌面端固定 CWD=dir，与 StartServer 一致，正常情况这一步就停掉）
-//  2. 用 service status 复核。仍监听说明 stop 没找到 pid（pid 文件缺失或
-//     指向别的进程，常见于服务不是桌面端启动、或上次异常退出留下错位 pid），
-//     此时按 exe 路径找进程强杀兜底——用户要的是「停」，不是一句「已停止」
-//     而站点仍可访问。
+// StopServer 仅请求 CLI 停止已确认归属的服务，不按进程名或路径批量强杀。
 func StopServer(dir string) (string, error) {
-	// CLI 的 stop 会往 stdout 打 zerolog 的 JSON 行（以及「not running」之类的
-	// 提示），不能直接当文案给用户看。这里只把它当成功/失败信号，结果文案
-	// 由下面按实际复核结果生成。
+	pid, owned := readPID(dir)
+	stamp, err := processStamp(pid, ServerBinary(dir))
+	if !owned || err != nil {
+		return "", fmt.Errorf("无法核实本机服务身份")
+	}
 	if _, err := cli.Run(dir, "stop"); err != nil {
-		return "", fmt.Errorf("停止失败：%v", err)
+		return "", fmt.Errorf("停止失败：%w", err)
 	}
-	time.Sleep(1200 * time.Millisecond)
-	if running, ports := serverStillRunning(dir); running {
-		killed, killErr := killServerProcesses(dir)
-		if killed > 0 && killErr == nil {
-			time.Sleep(800 * time.Millisecond)
-			if still, _ := serverStillRunning(dir); !still {
-				return "服务已停止（stop 未找到 pid，已按进程强停）", nil
-			}
+	for until := time.Now().Add(8 * time.Second); time.Now().Before(until); {
+		time.Sleep(200 * time.Millisecond)
+		current, _ := processStamp(pid, ServerBinary(dir))
+		if current != stamp && !ServerRunning(dir) {
+			return "服务已停止", nil
 		}
-		return "", fmt.Errorf("stop 未能停止服务（pid 文件错位），强杀也失败：%s；请手动结束 fast-https.exe 进程",
-			strings.Join(ports, " "))
 	}
-	return "服务已停止", nil
+	return "", fmt.Errorf("服务停止未确认，请检查进程和监听端口")
 }
 
 // ServerRunning 报告服务当前是否在运行（供 Service 层判断是否需要重载/重启）。
@@ -265,27 +276,6 @@ func serverStillRunning(dir string) (bool, []string) {
 		ports = append(ports, ":"+strconv.Itoa(cli.Int(pm, "port")))
 	}
 	return true, ports
-}
-
-// killServerProcesses 按 exe 路径强杀本实例的 fast-https 进程（兜底路径）。
-// 只杀 exe 路径与本实例安装目录一致的进程，不碰别的实例。
-func killServerProcesses(dir string) (int, error) {
-	exe, err := filepath.Abs(ServerBinary(dir))
-	if err != nil {
-		return 0, err
-	}
-	killed := 0
-	var lastErr error
-	for _, p := range GetProcessesByName(filepath.Base(exe)) {
-		if strings.EqualFold(p.Path, exe) || p.Path == "" { // Path 空时（权限不足）也按名杀
-			if err := KillProcess(int(p.Pid)); err != nil {
-				lastErr = err
-				continue
-			}
-			killed++
-		}
-	}
-	return killed, lastErr
 }
 
 // ------------------------------------------------------------ 站点（site list）
@@ -801,20 +791,59 @@ func WriteNote() string {
 	return "。配置事务已校验并自动重载，无需手动刷新。"
 }
 
-// OpenPath 用系统默认方式打开文件或目录。
+// OpenPath 安全打开本地目录、只读文档文件或 http/https 站点 URL。
+// 拒绝 UNC 网络路径、非 http(s) 协议处理器以及可执行文件，守住前端边界。
 func OpenPath(path string) (string, error) {
+	target := strings.TrimSpace(path)
+	if target == "" || strings.ContainsAny(target, "\r\n\x00") {
+		return "", fmt.Errorf("无效的打开目标")
+	}
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		u, err := url.Parse(target)
+		if err != nil || u.Host == "" {
+			return "", fmt.Errorf("无效的站点链接：%s", target)
+		}
+		return openSafeTarget(target, false)
+	}
+	if strings.HasPrefix(target, `\\`) || strings.HasPrefix(target, "//") {
+		return "", fmt.Errorf("拒绝打开网络路径：%s", target)
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("无效路径 %s：%w", target, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("路径不存在 %s：%w", abs, err)
+	}
+	if !info.IsDir() {
+		switch strings.ToLower(filepath.Ext(abs)) {
+		case ".html", ".htm", ".crt", ".pem", ".json", ".log", ".txt", ".md":
+		default:
+			return "", fmt.Errorf("拒绝直接执行该类型文件：%s", filepath.Base(abs))
+		}
+	}
+	return openSafeTarget(abs, info.IsDir())
+}
+
+func openSafeTarget(target string, isDir bool) (string, error) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
+		if isDir {
+			cmd = exec.Command("explorer.exe", target)
+		} else {
+			cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		}
 	case "darwin":
-		cmd = exec.Command("open", path)
+		cmd = exec.Command("open", target)
 	default:
-		cmd = exec.Command("xdg-open", path)
+		cmd = exec.Command("xdg-open", target)
 	}
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("打开 %s 失败：%w", path, err)
+		return "", fmt.Errorf("打开 %s 失败：%w", target, err)
 	}
 	go func() { _ = cmd.Wait() }()
-	return "已打开 " + path, nil
+	return "已打开 " + target, nil
 }

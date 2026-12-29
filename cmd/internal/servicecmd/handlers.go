@@ -4,6 +4,7 @@ import (
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/logging"
+	initialization "fast-https/init"
 	"fast-https/modules/appfirewall"
 	"fast-https/modules/auth"
 	"fast-https/modules/cache"
@@ -64,6 +65,9 @@ func RegisterServices(stopRenewEndpoint func()) {
 	metrics.RegisterSection("waf", func() (any, bool) {
 		return appfirewall.Snapshot()
 	})
+	metrics.RegisterSection("safe", func() (any, bool) {
+		return safe.RuntimeControlSnapshot(), true
+	})
 }
 
 // rejectWAF 把防火墙的"放行"语义翻译成 Reject 钩子的"拒绝"语义。
@@ -78,23 +82,26 @@ func afterListen() {
 		// 构建失败已保留旧引擎（或空引擎），不阻断 reload
 		logging.ConsoleLog.Error().Msg("waf init kept previous engine")
 	}
-	// 监听已就绪，自签证书也已在位：此时对齐后台申请任务。
+	// 监听已就绪，自签证书也已在位：此时对齐后台申请任务与隔离的主动健康检测任务。
 	// 启动与 reload 走同一条路径——reload 只重建运行期有差异的部分，
 	// 配置没变时不打断 certmagic 的续期调度。
 	certmanager.Reconcile()
+	proxy.SyncActiveProbes(config.Current())
 }
 
 func afterStop() {
+	proxy.StopActiveProbes()
+	initialization.StopCacheManager()
 	certmanager.Stop()
 	appfirewall.ShutdownWAF()
 	logging.CloseLogFiles()
 }
 
 func rejectConn(ev *core.Event) bool {
-	if !safe.Bucket(ev) {
+	if safe.IsInBlacklist(ev) {
 		return true
 	}
-	return safe.IsInBlacklist(ev)
+	return !safe.Bucket(ev)
 }
 
 func handleListen(ev *core.Event) bool {
@@ -105,7 +112,7 @@ func handleListen(ev *core.Event) bool {
 			return true
 		}
 	}
-	if ev.Upgrade == "websocket" {
+	if ev.Upgraded && ev.Upgrade == "websocket" {
 		websocket.WebSocketHandler(ev)
 		return true
 	}
@@ -114,7 +121,7 @@ func handleListen(ev *core.Event) bool {
 
 func rejectLocation(cfg *listener.ListenCfg, ev *core.Event) bool {
 	cl := safe.CountLimitFor(cfg.ID)
-	ip := safe.RemoteIP(ev)
+	ip := safe.ClientIP(ev)
 	if cl != nil && !cl.Insert(ip) {
 		safe.CountHandler(ev.RR)
 		return true

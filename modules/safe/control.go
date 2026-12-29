@@ -39,13 +39,13 @@ var runtimeOverlay = struct {
 }
 
 // AddBlacklist 把 IP/段加入黑名单（控制面入口）。
-// 立即生效，reload 后保留。
+// 立即生效，reload 后保留。在 runtimeOverlay.mu 下串行更新数据面与 overlay，避免并发 reload 丢覆盖。
 func AddBlacklist(entry string) error {
+	runtimeOverlay.mu.Lock()
 	if err := g_list.Add(BlacklistSourceRuntime, entry); err != nil {
+		runtimeOverlay.mu.Unlock()
 		return err
 	}
-
-	runtimeOverlay.mu.Lock()
 	runtimeOverlay.added[entry] = true
 	delete(runtimeOverlay.removed, entry)
 	runtimeOverlay.mu.Unlock()
@@ -57,12 +57,12 @@ func AddBlacklist(entry string) error {
 // RemoveBlacklist 把 IP/段移出黑名单（控制面入口）。
 // 立即生效，reload 后保留。
 func RemoveBlacklist(entry string) error {
+	runtimeOverlay.mu.Lock()
 	raw, err := g_list.removeReturningRaw(entry)
 	if err != nil {
+		runtimeOverlay.mu.Unlock()
 		return err
 	}
-
-	runtimeOverlay.mu.Lock()
 	delete(runtimeOverlay.added, entry)
 	if raw != "" {
 		delete(runtimeOverlay.added, raw)
@@ -92,12 +92,11 @@ func SetGlobalRateLimit(rate, burst int) error {
 	if burst <= 0 {
 		return fmt.Errorf("burst 必须大于 0，得到 %d", burst)
 	}
-	g_ips.setRate(rate, burst)
-
 	runtimeOverlay.mu.Lock()
 	runtimeOverlay.rateSet = true
 	runtimeOverlay.rate = rate
 	runtimeOverlay.burst = burst
+	g_ips.setRate(rate, burst)
 	runtimeOverlay.mu.Unlock()
 
 	logControl("set_rate_limit", fmt.Sprintf("rate=%d burst=%d", rate, burst))

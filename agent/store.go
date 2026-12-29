@@ -25,13 +25,14 @@ VALUES (?, ?, 'PENDING', 0, ?, ?)`, taskID, eventID, at, at)
 
 // Store 是 Agent 自己的 SQLite 文件，不使用 Server 的状态目录。
 type Store struct {
-	history       chan<- historyRecord
-	historyAt     time.Time
-	recovery      *hangController // 只由常驻观测循环持有
-	db            *sql.DB
-	alertTarget   string
-	lastCertErr   string
-	lastCertErrAt time.Time
+	desktopSession bool
+	history        chan<- historyRecord
+	historyAt      time.Time
+	recovery       *hangController // 只由常驻观测循环持有
+	db             *sql.DB
+	alertTarget    string
+	lastCertErr    string
+	lastCertErrAt  time.Time
 }
 
 func OpenStore(dir string) (*Store, error) {
@@ -70,7 +71,7 @@ func OpenStore(dir string) (*Store, error) {
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) migrate() error {
-	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12}
+	steps := []func() error{s.migrateV1, s.migrateV2, s.migrateV3, s.migrateV4, s.migrateV5, s.migrateV6, s.migrateV7, s.migrateV8, s.migrateV9, s.migrateV10, s.migrateV11, s.migrateV12, s.migrateV13, s.migrateV14, s.migrateV15}
 	// 已是最新版本时只读快速返回，避免无谓争抢写锁。
 	var current int
 	if err := s.db.QueryRow(`SELECT version FROM agent_schema WHERE id = 1`).Scan(&current); err == nil && current >= len(steps) {
@@ -135,7 +136,13 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	return nil
+	// 幂等补建高频查询/清理索引，避免大表全表扫描。
+	_, err := s.db.Exec(`
+CREATE INDEX IF NOT EXISTS idx_agent_audit_at ON agent_audit(at);
+CREATE INDEX IF NOT EXISTS idx_agent_alert_event_ms ON agent_alert(event_ms);
+CREATE INDEX IF NOT EXISTS idx_agent_alert_incident_phase ON agent_alert(incident, phase);
+CREATE INDEX IF NOT EXISTS idx_agent_adjustment_lookup ON agent_adjustment(kind, target_scope, detected_site, instance_id, status);`)
+	return err
 }
 
 func (s *Store) migrateV7() error {
@@ -314,25 +321,33 @@ func (s *Store) SetCursor(n int64, prefix string) error {
 	return err
 }
 
+func (s *Store) agentID() string {
+	if s.desktopSession {
+		return "desktop"
+	}
+	return "local"
+}
+
 func (s *Store) Beat(now time.Time, pid int, started, lastEvent, lastErr string) error {
 	at := now.UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(`
 INSERT INTO agent_heartbeat (id, agent_id, pid, started_at, heartbeat_at, last_event_at, last_success_at, last_error)
-VALUES (1, 'local', ?, ?, ?, NULLIF(?, ''), CASE WHEN ? = '' THEN ? ELSE NULL END, ?)
+VALUES (1, ?, ?, ?, ?, NULLIF(?, ''), CASE WHEN ? = '' THEN ? ELSE NULL END, ?)
 ON CONFLICT(id) DO UPDATE SET
+  agent_id = excluded.agent_id,
   pid = excluded.pid,
   started_at = excluded.started_at,
   heartbeat_at = excluded.heartbeat_at,
   last_event_at = COALESCE(excluded.last_event_at, agent_heartbeat.last_event_at),
   last_success_at = CASE WHEN excluded.last_error = '' THEN excluded.heartbeat_at ELSE agent_heartbeat.last_success_at END,
   last_error = excluded.last_error`,
-		pid, started, at, lastEvent, lastErr, at, lastErr)
+		s.agentID(), pid, started, at, lastEvent, lastErr, at, lastErr)
 	return err
 }
 
 const (
-	agentRetentionAge   = 30 * 24 * time.Hour
-	agentMinAuditRows   = 5000
+	agentRetentionAge = 30 * 24 * time.Hour
+	agentMinAuditRows = 5000
 )
 
 // pruneOldRecords 定期清理超过保留期的终态大载荷与历史记录，防止长期运行写满磁盘。
@@ -345,11 +360,11 @@ func (s *Store) pruneOldRecords(now time.Time) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`UPDATE agent_task SET context_json = ''
- WHERE status IN ('COMPLETED', 'CANCELLED', 'IGNORED') AND updated_at < ? AND context_json <> ''`, cutoffISO); err != nil {
+ WHERE status IN ('COMPLETED', 'CANCELLED', 'IGNORED', 'FAILED') AND updated_at < ? AND context_json <> ''`, cutoffISO); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_alert
- WHERE status IN ('sent', 'failed', 'expired', 'superseded', 'unknown') AND event_ms < ?`, cutoffMS); err != nil {
+ WHERE status IN ('sent', 'failed', 'expired', 'superseded', 'unknown', 'suppressed') AND event_ms < ?`, cutoffMS); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_recovery_simulation
@@ -361,7 +376,7 @@ func (s *Store) pruneOldRecords(now time.Time) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM agent_audit
- WHERE at < ? AND id NOT IN (SELECT id FROM agent_audit ORDER BY id DESC LIMIT ?)`, cutoffISO, agentMinAuditRows); err != nil {
+ WHERE at < ? AND id < COALESCE((SELECT MIN(id) FROM (SELECT id FROM agent_audit ORDER BY id DESC LIMIT ?)), 0)`, cutoffISO, agentMinAuditRows); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -441,6 +456,9 @@ VALUES (?, ?, ?, ?, ?, 'fast_https_monitor', ?, ?, ?,?)`,
 	}
 	if n > 0 && (s.alertTarget != "" || ev.Type == "recovered" || ev.Type == "high_load_recovered" || ev.Type == "disk_low_recovered") {
 		if err := queueAlert(tx, s.alertTarget, ev, id, now); err != nil {
+			return false, err
+		}
+		if err := suppressMaintenanceAlerts(tx, s.alertTarget); err != nil {
 			return false, err
 		}
 	}

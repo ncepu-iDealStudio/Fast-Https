@@ -25,6 +25,26 @@
 
 ## 使用
 
+### Windows 桌面首次启用
+
+1. 把同一版本的管理端、Server、Monitor 与 Agent 放到同一个实例目录，在监控中心启动网站。桌面会启动 Monitor，默认不启动 Agent。
+2. 打开「智能运维」。确认三个程序、运行状态和数据目录，选择是否随服务启动。点击「检查环境并预览」核对变更。取消预览不会保存设置。
+3. 确认启用后，等待本机采集、Agent 心跳和当前 Server 样本都通过校验。网站可用与监控就绪分别显示。首次没有心跳时，检查采样目录、状态目录和写权限。
+
+本地采集、历史记录和规则诊断一起启用。桌面会话固定关闭通知、模型调用和卡死自动恢复，保留原有 `agent.json`。单独从命令行或 systemd 启动的 Agent 仍按原配置执行。管理端不会接管它。停服前请先在原托管工具中暂停恢复并停止相关进程。
+
+| 操作 | 影响 |
+| --- | --- |
+| 停用或重启 Agent | 网站与 Monitor 保持运行，保留历史。勾选随服务启动后，下次启动或 Windows 重载会恢复 Agent |
+| 修改采样间隔 | 重启本实例的 Monitor。只改随服务启动开关时保留当前进程 |
+| 隐藏到托盘 | 保留窗口和所有进程。左键托盘图标可恢复窗口 |
+| 仅退出管理界面 | 三个独立进程及样本均核实后提供。下次打开管理端会重新核对归属 |
+| 退出并停服 | 依次确认 Agent、Monitor 和 Server 停止。遇到外部实例或无法确认时保留管理界面 |
+
+桌面只接受本机默认运行接口和实例内匹配的目录。多个站点进程共用一台机器时，只有占用 `127.0.0.1:9088` 且 PID 匹配的实例可以启用。另一个实例的网站仍可独立运行。核实方法见[桌面联调记录](../test/verification/agent-9a-desktop.md)。
+
+### 命令行独立运行
+
 ```powershell
 go run ./agent -once -monitor-dir .\logs\monitor -state-dir .\state\agent
 
@@ -64,7 +84,7 @@ fast-https agent task get t_<event_id> --json
 fast-https agent approvals --json
 ```
 
-库文件不存在或没有心跳时 `agent status` 为 `unknown`，退出码 0。心跳在 30 秒内是 `online`，更旧是 `offline`。
+库文件不存在或没有心跳时 `agent status` 为 `unknown`，退出码 0。心跳在 30 秒内是 `online`，更旧是 `offline`。在线时可返回心跳进程的 `data.pid`。进程刚退出时仍可能留有新鲜心跳，桌面会另行检查进程身份。
 
 ### AI 辅助分析
 
@@ -77,6 +97,35 @@ fast-https agent approvals --json
 模型收到规则分类、校验过的采集与探针状态、进程状态和维护意图。5xx 事件可附事发窗口的请求数与错误数，另列复查时的上游健康计数。不会发送事故编号、时间戳、地址、证书路径、日志或事件原文。模型只能从对应分类的词表中选择代码，每类 1 至 3 项。额外字段、任意文本、未知或重复代码都会使该次结果无效。
 
 `fast-https agent task get <任务编号>` 显示辅助分析，`--json` 在 `data.analysis` 中提供状态。成功时包含 `possible_causes`、`missing_evidence` 和 `checks`，由本机词表生成中文说明。未入队的任务没有此字段。分析中断、超时或返回无效时可继续查看规则结论。任务已关闭时丢弃迟到的分析。审计只记调用元数据，分析结果不进入审批、阈值或重启决策。详见[标注案例回放](../test/verification/agent-analysis-lab.md)。
+
+如需彻底关闭全部模型调用（同时禁止结构化分析与说明改写），在 `agent.json` 中设置 `"model_disabled": true` 或设置环境变量 `FASTHTTPS_AGENT_MODEL_DISABLED=1`。模型客户端支持四种协议：`openai`（OpenAI 兼容 `/chat/completions`，默认）、`openai_responses`（`/responses`）、`anthropic`（`/v1/messages`）与 `gemini`（`:generateContent`），通过 `model_protocol` / `model_external_protocol` 配置。执行 `fast-https agent model status --json` 可只读核对端点、协议、凭据来源与硬关闭状态（绝不输出密钥原文）；`agent model fetch` / `detect` / `test` / `save`（均支持 `--stdin` 传递含密钥 JSON，避免密钥进入进程命令行参数）供 CLI 与桌面端「模型与隐私 → 配置供应商」弹窗共用，保存时以 `0600` 权限原子写回 `agent.json` 并保留其他配置项。
+
+### 可比较历史趋势报告
+
+`fast-https agent reports create`（桌面端「智能运维 → 历史分析」）基于本地 `metrics.db` 独立计算选定时段（`1h` / `6h` / `today` / `7d` 或自定义 `--since`/`--until`）的流量、延迟 P95、5xx 比例与资源统计，对照上周同期（`last_week`）或相邻前一时段（`previous`），并在证据不足时显式标注不可比原因、仅返回单期事实。
+
+- `--preview` 仅输出本地统计与实际将发往模型的脱敏 JSON 载荷（临时代号 `site_1` + 相对时间段，不含真实域名、IP、路径、凭据或事故 ID），不写库且不发起任何模型请求；
+- 不加 `--use-model` 时纯本地运行并落盘至 `agent_report` 表；重复提交同一查询参数自动复用已有 `report_id`，避免重复调用模型；
+- 报告只读供排查，绝不生成已批准的执行计划；模型结论与规则事实分歧时显式提示且不覆盖规则。可通过 `fast-https agent reports list` 与 `fast-https agent reports get <report-id>` 回查历史报告。
+
+### 优化建议、受控人工调节与撤销（9E）
+
+Agent 针对持续资源压力与业务质量同时恶化的场景提供分层建议与受控调节（CLI `fast-https agent adjustments ...` 与桌面端「智能运维 → 优化建议」），遵循以下边界：
+
+- **先验证能力边界**：仅已通过运行中实例本机鉴权控制通道（`127.0.0.1:9089/control/rate-limit`，沿用 `renew.token` 环回 Bearer 鉴权）验证读取、预览、写入、复查与撤销（恢复磁盘配置继承）的**全局 per-IP 限流**（`global_rate_limit`，单位明确标注 `req/s per IP + burst`）开放人工批准；连接数上限（`max_connections`）、内存持续增长（`memory_growth`）与磁盘空间不足（`disk_low`）均保持只读建议模式，绝不自动删除文件。
+- **负向守卫与作用域隔离**：健康高流量、短时突发、单纯上游故障不生成限流建议；缺少可信基线（完成响应 `< 20` 或无有效 QPS）不编造建议数值；默认处于只读模式（`allow_manual_adjustment=false`）。单站点检出的异常强制标记 `scope_mismatch=true` 并禁止直批，如需全局临时限流必须通过 `create-global` 单独生成列出全体受影响站点的待批计划后再确认。来源建议必须仍在有效期内，新计划最长有效 30 分钟，且不会晚于来源建议过期。过期后需重新评估。
+- **前后对照、人工撤销与重启核对**：批准前先持久化操作编号并校验实例 PID/启动时间/配置代次/原值，写入后回读核验；观察期内按同实例前后同口径窗口对比总体及逐站点延迟、完成量、5xx 与拒绝量，出现 CPU 下降但其他站点拒绝激增时显式点名受损站点并提示撤销；撤销前校验当前值与所有者，若管理员已在外部改写则保留管理员新值并转人工复核；Agent 启动或 `reconcile` 时核对未终态记录，跨 Server 重启绝不重放旧计划。
+
+### 维护模式、恢复检查清单与按能力授权（9F）
+
+Agent 在受控自动化前提供按能力授权、计划维护、只读恢复检查清单与紧急停用四重护栏（CLI `fast-https agent permissions|recovery|maintenance|automation` 与桌面端「智能运维 → 维护与权限」）：
+
+- **权限与演练**。默认只读。选用 `controlled_auto` 后可单独开启卡死恢复、临时限流演练和撤销演练。后两项始终仅演练，旧配置中的 `auto_adjustment_dry_run=false` 不会授权写入。常驻 Agent 每约 10 秒检查一次当前建议或生效策略，依据实时值、采样、维护状态和授权边界记录 `auto_adjustment_decision`。相同决策不重复记录。实际应用或撤销需要人工确认。
+- **恢复检查清单与四通道隔离（9F.2 / 9F.4 / 9F.7）**：`fast-https agent recovery check` 只读核查独立静态健康页、本机 `/runtime`、托管身份、主配置校验、双通道健康基线与守卫条件（真实重启次数恒为 `0`），并明确区分崩溃拉起（Windows watchdog / systemd）与卡死重启（需警告断开连接、10 分钟冷却、5 分钟验证超时转人工且绝不重放）。后端主动探测与真实代理请求仅用于业务定位，绝不替代本机探针触发 Server 重启。
+- **桌面托管**：权限页保留已保存的配置。当前心跳标记为 `desktop_session=true` 时，卡死重启、自动限流和撤销演练的能力状态为 `desktop_read_only`，在本会话中均不执行。显式选择只读或人工审批预设时，不能同时开启与之冲突的能力。
+- **计划维护与紧急停用（9F.3 / 9F.6）**：`agent maintenance start|end` 在 `agent_maintenance`（schema v15）记录维护窗口，生效期拦截自动重启与调节并清空健康基线（退出后须重新获取有效样本）；退出维护时核对运行实例与未撤销策略，手动停服绝不会随维护到期自动启动，未通过复核时保持 `pending_recheck` 暂停状态。`agent automation pause --yes` 立即设置 `emergency_paused=true` 阻止后续自动操作，列出未撤销策略与手工恢复步骤且不清除审计。单独暂停不校验无关的限流参数，恢复时会重新校验。环境变量 `FASTHTTPS_AGENT_EMERGENCY_PAUSED=true` 或 `1` 同样会阻止人工调节审批，此时 `paused_by_environment=true`，解除暂停前须清除环境设置并重启受影响的进程。
+
+维护期间，待发送和待重试的通知均按 `notify_scope` 筛选。默认只保留 error 与 critical 级别的投递；`suppress_all` 和 `record_only` 只记录本地状态。已静默的通知标为 `suppressed`，不在退出后补发。进入维护前已发出的请求无法撤回。
 
 ### 无事件时查看运行指标
 
@@ -97,21 +146,30 @@ Monitor 将每轮结果原子写入 `latest.json`。Agent 独立读取，在 SQL
 | `process.cpu_cores` | 同一进程的 CPU 时间增量除以实际秒数。可大于 1，首次或身份不确定时省略 |
 | `system.cpu_busy_ratio`、`system.memory`、`system.disks` | 操作系统 CPU 忙碌比例、内存与卷容量。内存和磁盘包含总量、可用字节及使用比例。详见 [Monitor 口径](21-monitor.md#本机资源) |
 | `go_runtime`、`go_last_success_at`、`gc_window` | goroutine、堆在用量、GC 累计次数和暂停纳秒，最近成功的 Server 快照时间，以及同实例相邻快照间每秒 GC 次数和暂停时间占比。接口失联时仅保留本次 Monitor 运行中最近的成功时间 |
+| `sites` | 多站点实时表现摘要，按本机稳定站点键（`<primary_server_name>:<port>`）归属请求、活跃请求、QPS、P95 耗时桶、5xx 数量/占比、窗口拒绝、缓存命中率与关联上游。最多追踪 256 个配置站点，超出时 `truncated=true`；未知 `Host` 或路由前拒绝记入 `unattributed`，不动态增加统计项。`--site <site_key>` 严格筛选目标站点，不存在时返回空列表而不回退为实例总览 |
 
 进程、系统和 Go 数据分别检查时间戳。顶层监控状态为 `stale` 时隐藏旧业务数据和恢复建议，仍可展示未过期的进程或系统读数。旧版 Server 缺少 Go 指标时省略对应字段，缺失值不能视作 0。
 
 ### 查询历史指标
 
+桌面「监控中心」上方显示整套实例的当前采样。每秒请求、P95 耗时和 5xx 比例来自最近的连续采样窗口。P95 使用所在耗时桶的上界，落到无穷桶时显示大于最大有限值。没有完成响应时，5xx 比例显示为空。页面将进程启动以来的 4xx、5xx 和连接拒绝分开统计。Agent 未启用时仍可查看本机运行快照和 Monitor 事件。
+
+「历史趋势」支持最近 15 分钟、1 小时、6 小时（原始采样 `raw`）、24 小时、7 天（分钟汇总 `1m`）及自定义区间（超过 7 天自动切换小时汇总 `1h`）。预设范围每分钟刷新，手动选择起止时间后点击查询。可以切换每秒请求、P95 耗时、5xx 比例、入站/出站吞吐、系统 CPU、系统内存、进程 CPU 和进程内存；曲线同时叠加 Monitor 事件、管理员操作与 Agent 审计标记，点选可保留来源并跳转核查。在「站点实时表现」中可按 QPS、P95、5xx 数量或 5xx 占比排行，点击站点行即可将趋势图切换为该站点视角（站点视角仅展示可归属的流量、耗时与错误率曲线，CPU/内存/磁盘保持实例与主机口径），或一键跳往该站点的访问日志。
+
+历史曲线依据对应粒度记录绘制，跨实例、身份未知、采集失败及缺口处断线。运行接口失败时，仍能单独取得的资源样本会保留。
+
 ```sh
+fast-https agent metrics --site api.example.com:443 --json
 fast-https agent metrics history --limit 30
-fast-https agent metrics history --since 2026-12-24T06:00:00Z --until 2026-12-24T07:00:00Z --json
+fast-https agent metrics history --granularity 1m --since 2026-12-24T06:00:00Z --until 2026-12-24T07:00:00Z --json
+fast-https agent metrics history --granularity 1m --site api.example.com:443 --json
 ```
 
-`--since` 和 `--until` 接受 RFC3339 时间，含两个端点。返回区间内最近的 N 条，按时间升序输出。`--limit` 默认 100，范围 1–1000。`has_more` 表示区间内还有更早记录。`runtime_samples`、`process_samples`、`system_samples` 分别统计本页中管理接口成功、有进程资源、有系统资源的样本数。
+`--since` 和 `--until` 接受 RFC3339 时间，含两个端点。`--granularity` 支持 `raw`、`1m`、`1h`（默认 `raw`）；`--site` 按站点键严格筛选站点历史（不存在时返回空样本，不回退到实例总览）。返回区间内最近的 N 条，按时间升序输出，并附带 `earliest_at` / `latest_at` 覆盖边界。`--limit` 默认 100，范围 1–1000。`has_more` 表示区间内还有更早记录。`runtime_samples`、`process_samples`、`system_samples` 分别统计本页中管理接口成功、有进程资源、有系统资源的样本数。
 
 相邻记录间隔超过两者较长采样周期的 1.5 倍时，`gap_before` 标明缺口，`gaps` 计数。缺口后的第一个点只展示瞬时值，不插值。缺口、实例变化、身份未知或接口可用性变化时另起一段。`segment` 在每次查询结果中从 1 开始。
 
-Agent 自动在状态目录的 `metrics.db` 异步保存数值摘要，不归档完整快照。查询最多回看 7 天，下一次写入时清理过期记录。上限 16,384 条，超限后批量删除最早记录。连续采样时，5 秒周期最多约 22 小时 45 分，1 秒周期最多约 4 小时 33 分。新建数据库主文件限 32 MiB，另需预留 SQLite 日志空间。Windows 和 Linux 上检测到状态卷可用空间低于 64 MiB 时暂停归档。队列满、锁冲突或写入失败可能产生缺口，后续样本继续尝试。最新观测与事故仍由 `agent.db` 单独处理。同卷实际写满仍会影响两个库。
+Agent 自动在状态目录的 `metrics.db` 异步保存数值摘要，不归档完整快照，按三层存储独立清理：原始点 `points`（上限 16,384 条、最多 7 天）、分钟汇总 `rollups_1m`（上限 10,080 条、7 天）与小时汇总 `rollups_1h`（上限 720 条、30 天），以及对应的站点表 `site_points`、`site_rollups_1m`、`site_rollups_1h`。分钟与小时汇总按有效窗口时长重算速率、用累计 5xx 与完成响应重算错误率、按桶累加耗时直方图后重算 P95，绝不对百分位取平均。新建数据库主文件限 32 MiB，另需预留 SQLite 日志空间。Windows 和 Linux 上检测到状态卷可用空间低于 64 MiB 时暂停归档。队列满、锁冲突或写入失败可能产生缺口，后续样本继续尝试。最新观测与事故仍由 `agent.db` 单独处理。同卷实际写满仍会影响两个库。
 
 ### 异常判断
 
@@ -162,7 +220,7 @@ Agent 自动在状态目录的 `metrics.db` 异步保存数值摘要，不归档
 
 Windows 通过绑定 PID 和进程创建时间的事件通知守护进程，守护进程只终止自己的子进程，沿用 2 秒等待和崩溃重启上限。Linux 仅调用固定单元 `fast-https.service` 的 `systemctl try-restart`，不交互提权，不替换管理员排队中的作业。运行账号需要已有的对应权限，发行包不会自动授予。若无法读取配置或管理单元，先核查权限和审计记录。
 
-SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前先停止 Agent 或将 `auto_restart_hang` 设为 `false` 后重启 Agent，并将 Monitor 的 `service_intent` 设为 `maintenance` 后重启 Monitor。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../test/verification/agent-hang-lab.md)。
+SQLite 在请求前登记，同一状态库和托管范围内每个事故最多一次，冷却 10 分钟。无法证明恢复时，常驻 Agent 在 5 分钟后记录 `unconfirmed`，不会重放。维护前使用 `agent maintenance start`。常驻 Agent 在采样和重启前复核配置与维护状态。单次运行 `-once` 始终只模拟。参见[卡死恢复演练](../test/verification/agent-hang-lab.md)。
 
 ### 受控重启模拟
 
@@ -221,6 +279,16 @@ SQLite 在请求前登记，同一状态库和托管范围内每个事故最多�
 ### 事件审计与人工处理
 
 `agent audit` 按记录 ID 从新到旧返回审计。可按 `--task-id`、`--event-id`、`--kind`、`--resource` 和 `--action` 组合过滤。时间区间按 RFC3339 传入，包含 `--since`，不包含 `--until`。默认取 100 条，`--limit` 允许 1 到 500。将上一页末条记录的 ID 传入 `--before-id` 即可翻页。
+
+为故障任务补充排查说明时，可执行 `fast-https agent note <task-id> --text "<备注>" --yes`（最多 500 字，写入 `agent_audit` 中 `kind=note`，保留全部原始诊断证据，读取时自动脱敏）。执行 `fast-https agent alerts --json` 可只读查看 `agent_alert` 队列的投递与回执状态（`pending`/`sending`/`sent`/`retry`/`failed`/`unknown`/`superseded`/`expired`）。
+
+### 后端主动健康检查与单次手测
+
+反向代理 `location` 支持可选的 `health_check` 配置（默认关闭）：指定无副作用相对路径（`path`）、期望状态码（`expect_status`，默认 `[200]`）、间隔（`interval_seconds`，默认 5 秒）、超时（`timeout_ms`，默认 1000 毫秒）与连续确认阈值（`unhealthy_threshold` 默认 3，`healthy_threshold` 默认 2）。
+
+后台探测随服务监听与重载对齐，不跟随重定向、禁用环境代理、不转发访客凭据、不保存响应正文，沿用该代理组的 Host 与 `proxy_ssl` 校验策略，并发上限为 8 且同一目标不重叠。主动探测摘要独立输出在 `/runtime` 的 `upstream.active_probes` 与 `agent metrics` 中，绝不污染业务流量、缓存或被动健康计数，也不直接修改选路或摘除名单。
+
+单次只读手测可执行 `fast-https upstream probe <address> --path /health --expect 200 --timeout-ms 1000 --json`（桌面「智能运维」概览页亦提供入口），仅返回本次耗时、HTTP 状态码与失败阶段（`ok`/`dial`/`tls`/`http`/`status`/`timeout`），不保存配置、不修改定时计数、不触发告警。
 
 ```powershell
 fast-https agent audit --kind verification --action drain --limit 20 --json

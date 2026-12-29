@@ -6,21 +6,32 @@ package timeutil
 import (
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
-var durationPattern = regexp.MustCompile(`(?:([0-9]+)d)?(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?`)
+var durationPattern = regexp.MustCompile(`^(?:([0-9]+)d)?(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?$`)
 
-// ParseTime 将 "1d20h30m10s" 形式的时长字符串转换为秒数。
+// ParseTime 将 "1d20h30m10s" 形式的时长字符串转换为秒数；非法格式返回 0。
 func ParseTime(timeStr string) int {
+	timeStr = strings.TrimSpace(timeStr)
+	if timeStr == "" {
+		return 0
+	}
 	expect := []time.Duration{24 * time.Hour, time.Hour, time.Minute, time.Second}
 	matches := durationPattern.FindStringSubmatch(timeStr)
+	if len(matches) == 0 {
+		return 0
+	}
 	duration := time.Duration(0)
 	for i, d := range matches {
-		if i == 0 {
+		if i == 0 || d == "" {
 			continue
 		}
-		temp, _ := strconv.Atoi(d)
+		temp, err := strconv.Atoi(d)
+		if err != nil || temp < 0 {
+			return 0
+		}
 		duration += time.Duration(temp) * expect[i-1]
 	}
 	return int(duration.Seconds())

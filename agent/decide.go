@@ -83,6 +83,7 @@ func diagnosePendingStore(ctx context.Context, st *Store, now time.Time, narrato
 		if err := st.saveDiagnosis(task, d, p, decision, status, now, ttl, queue); err != nil {
 			return n, err
 		}
+		st.generateAdjustmentsForTask(task, d, now, ttl)
 		n++
 	}
 	return n, nil

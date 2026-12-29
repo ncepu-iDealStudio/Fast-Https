@@ -39,8 +39,8 @@ func TestParseChunkedDecodesBody(t *testing.T) {
 	if rka.res.GetHeader("Content-Length") != "6" {
 		t.Errorf("Content-Length = %q, want %q", rka.res.GetHeader("Content-Length"), "6")
 	}
-	if !strings.HasSuffix(string(rka.finalStr), "foobar") {
-		t.Errorf("finalStr should end with decoded body, got %q", rka.finalStr)
+	if !strings.HasSuffix(string(rka.res.GenerateResponse()), "foobar") {
+		t.Errorf("res.GenerateResponse() should end with decoded body, got %q", rka.res.GenerateResponse())
 	}
 }
 
@@ -57,5 +57,29 @@ func TestParseChunkedRejectsTruncatedBody(t *testing.T) {
 	rka := newTestReadKeepAlive(client)
 	if err := rka.parseChunked(); err == nil {
 		t.Error("parseChunked() should fail on truncated chunked body")
+	}
+}
+
+// 非 101 上游响应即使客户端发送了 Upgrade: websocket 头，也必须正常读取正文且不得进入隧道模式。
+func TestReadKeepAliveDoesNotTreatNon101UpgradeAsTunnel(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	go func() {
+		_, _ = server.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world"))
+		_ = server.Close()
+	}()
+
+	rka := &ReadKeepAlive{
+		p: &Proxy{
+			ProxyType: config.PROXY_HTTP,
+			ProxyConn: client,
+		},
+	}
+	if err := rka.proxyKeepAlive(); err != nil {
+		t.Fatalf("proxyKeepAlive() error: %v", err)
+	}
+	if string(rka.body) != "hello world" {
+		t.Fatalf("body = %q, want %q", rka.body, "hello world")
 	}
 }

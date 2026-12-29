@@ -22,7 +22,11 @@ func symlinkBlocked(policy, root, full string) bool {
 	}
 	cleanRoot := filepath.Clean(root)
 	rel, err := filepath.Rel(cleanRoot, filepath.Clean(full))
-	if err != nil || rel == "." {
+	if err != nil {
+		// 无法计算相对路径（如跨盘符）时 fail-closed，绝不放行。
+		return true
+	}
+	if rel == "." {
 		return false
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

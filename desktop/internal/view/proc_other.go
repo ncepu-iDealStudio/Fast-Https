@@ -2,12 +2,12 @@
 
 package view
 
-// 非 Windows 平台的进程枚举与强杀桩：StopServer 的兜底路径只在 Windows
-// 上需要（Unix 下 stop 发 SIGTERM 语义完整），这里给最小实现保持编译。
-
 import (
-	"fmt"
+	"golang.org/x/sys/unix"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 )
 
 type ProcessInfo struct {
@@ -15,15 +15,27 @@ type ProcessInfo struct {
 	Path string
 }
 
-func GetProcessesByName(name string) []ProcessInfo { return nil }
+func processPresent(pid int) bool {
+	return pid > 0 && unix.Kill(pid, 0) != unix.ESRCH
+}
 
-func KillProcess(pid int) error {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return err
+func processImagePath(pid uint32) string {
+	path, _ := os.Readlink(filepath.Join("/proc", strconv.FormatUint(uint64(pid), 10), "exe"))
+	return strings.TrimSuffix(path, " (deleted)")
+}
+
+func GetProcessesByName(name string) []ProcessInfo {
+	var result []ProcessInfo
+	dirs, _ := os.ReadDir("/proc")
+	for _, d := range dirs {
+		pid, e := strconv.Atoi(d.Name())
+		if e != nil || pid <= 0 {
+			continue
+		}
+		path, e := os.Readlink(filepath.Join("/proc", d.Name(), "exe"))
+		if e == nil && filepath.Base(path) == name {
+			result = append(result, ProcessInfo{uint32(pid), path})
+		}
 	}
-	if err := p.Kill(); err != nil {
-		return fmt.Errorf("kill %d failed: %w", pid, err)
-	}
-	return nil
+	return result
 }

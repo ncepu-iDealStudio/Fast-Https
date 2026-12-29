@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"fast-https/config"
+	"fast-https/infra/files"
 	"fast-https/infra/logging"
 	"fast-https/management/operation"
 	"fast-https/modules/certmanager"
@@ -76,9 +77,13 @@ func startRenewEndpoint(addr string) error {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/renew", serveRenew)
+	mux.HandleFunc("/control/rate-limit", serveControlRateLimit)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 	renewMu.Lock()
 	if renewSrv != nil {
@@ -125,7 +130,7 @@ func writeRenewToken() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(hex.EncodeToString(buf)+"\n"), 0o600)
+	return files.WriteAtomic(path, []byte(hex.EncodeToString(buf)+"\n"), 0o600)
 }
 
 func readRenewToken() (string, error) {

@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -25,7 +26,26 @@ func main() {
 	cfgPath := flag.String("config", "config/monitor.json", "Monitor 配置文件；不存在时按默认值运行")
 	dir := flag.String("dir", "", "状态与事件目录，覆盖配置文件与环境变量 "+EnvDir)
 	once := flag.Bool("once", false, "只采集一次，便于手工验证")
+	settingsMode := flag.Bool("settings", false, "输出桌面采集设置 JSON / inspect desktop settings")
+	seconds := flag.Int("interval-seconds", 0, "预览采样间隔 / preview interval (1–30s)")
+	auto := flag.String("agent-start", "", "随服务启动 Agent / start Agent with server (true/false)")
+	revision := flag.String("revision", "", "预览返回的版本 / preview revision")
+	save := flag.Bool("yes", false, "保存预览设置 / apply settings")
+	session := flag.String("desktop-session", "", "桌面托管会话 / desktop session")
 	flag.Parse()
+	if *settingsMode {
+		s, err := editSettings(*cfgPath, *seconds, *auto, *save, *revision)
+		if err != nil {
+			logger.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(s); err != nil {
+			logger.Fatal(err)
+		}
+		return
+	}
+	if *save || *seconds != 0 || *auto != "" || *revision != "" {
+		logger.Fatal("use -settings")
+	}
 
 	cfg, err := LoadConfig(*cfgPath)
 	if err != nil {
@@ -40,6 +60,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *session != "" {
+		go watchDesktopStop(ctx, stop, *session)
+	}
 
 	runner := NewRunner(cfg, SystemClock(), logger)
 	if *once {

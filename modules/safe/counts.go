@@ -126,14 +126,11 @@ func (cl *CountLimit) Insert(ipstr string) bool {
 		return flag
 	}
 
-	// S-12a：容量耗尽时先强制清扫过期条目；若仍达到容量上限，
-	// 采用 fail-closed 拒绝新 IP 并计数，避免高基数洪泛绕过限流或撑爆内存。
+	// S-12a：容量耗尽时已在上方按当前秒清扫过过期条目；若仍达到容量上限，
+	// 采用 fail-closed 拒绝新 IP 并计数，避免高基数洪泛触发 O(N) 反复全扫或撑爆内存。
 	if cl.size > 0 && cl.num >= cl.size {
-		cl.sweepExpiredForce(now)
-		if cl.num >= cl.size {
-			stats.locationCapacityRejected.Add(1)
-			return false
-		}
+		stats.locationCapacityRejected.Add(1)
+		return false
 	}
 
 	// 当前请求即计数 1，与 Allow 的"先比较后自增"语义一致

@@ -3,7 +3,7 @@
  * 窗口骨架：顶栏 + 侧栏 + 主区 + 底部状态栏。
  * 状态栏常驻所有页面：左段本机管理（宽=侧栏宽）、右段运行状态。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import TitleBar from './TitleBar.vue';
 import Sidebar from './Sidebar.vue';
 import AccountMenu from '../common/AccountMenu.vue';
@@ -52,7 +52,7 @@ async function toggleServer(): Promise<void> {
   }
 }
 
-onMounted(() => { void overview.refresh(true); });
+// usePolling 已在挂载时立即触发首轮 overview.refresh(true)，避免重复启动子进程。
 
 // 状态栏的 GitHub 入口：只打开系统浏览器，失败时复用状态栏的错误位。
 async function starRepo(): Promise<void> {

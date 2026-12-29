@@ -200,6 +200,7 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 
 	name := file.Name()
 	lastModified := modtime.UTC().Format(http.TimeFormat)
+	etag := buildWeakETag(file_size, modtime)
 
 	// 304/416 无正文：h2 交给协议层统一写出，h1 直接写头返回
 	writeNoBody := func(code int, reason string) int {
@@ -218,21 +219,43 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		return 1
 	}
 
-	// 条件请求：If-Modified-Since 不早于文件修改时间 → 304
-	if ims := rr.Req.HeaderFold("If-Modified-Since"); ims != "" {
-		if t, err := http.ParseTime(ims); err == nil && !modtime.Truncate(time.Second).After(t) {
-			file.Close()
-			writeHeader(&rr, 304, "Not Modified")
-			rr.Res.SetHeader("Last-Modified", lastModified)
-			rr.Res.SetHeader("Connection", connection)
-			return writeNoBody(304, "Not Modified")
+	// 条件请求按 RFC 9110 §13.2.2 优先级判定：
+	// 若携带 If-None-Match，仅以 ETag 弱比较为准并忽略 If-Modified-Since；
+	// 未携带 If-None-Match 时才回退检查 If-Modified-Since。
+	notModified := false
+	if rr.Req != nil {
+		if inm := strings.TrimSpace(rr.Req.HeaderFold("If-None-Match")); inm != "" {
+			notModified = matchIfNoneMatch(inm, etag)
+		} else if ims := strings.TrimSpace(rr.Req.HeaderFold("If-Modified-Since")); ims != "" {
+			if t, err := http.ParseTime(ims); err == nil && !modtime.Truncate(time.Second).After(t) {
+				notModified = true
+			}
 		}
+	}
+	if notModified {
+		file.Close()
+		writeHeader(&rr, 304, "Not Modified")
+		rr.Res.SetHeader("ETag", etag)
+		rr.Res.SetHeader("Last-Modified", lastModified)
+		if lisdata.Zip != config.ZIP_NONE {
+			rr.Res.SetHeader("Vary", "Accept-Encoding")
+		}
+		rr.Res.SetHeader("Connection", connection)
+		return writeNoBody(304, "Not Modified")
 	}
 
 	// Range 只对 GET 生效；存在 Range 时跳过压缩协商（单段范围）。
 	rngStart, rngEnd := int64(-1), int64(-1)
 	if rr.Req != nil && rr.Req.Method == "GET" {
 		if spec := rr.Req.HeaderFold("Range"); spec != "" {
+			// RFC 9110 §13.1.5 要求 If-Range 使用强比较：弱 ETag 不得匹配 If-Range，
+			// 因此这里仅验证 Last-Modified 日期，弱 ETag、无效日期或文件变更均回退完整响应。
+			if validator := rr.Req.HeaderFold("If-Range"); validator != "" {
+				t, err := http.ParseTime(validator)
+				if err != nil || !modtime.Truncate(time.Second).Equal(t) {
+					spec = ""
+				}
+			}
 			s, e, st := parseRange(spec, file_size)
 			if st < 0 {
 				// 416：范围无法满足
@@ -251,14 +274,13 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 
 	contentType := getContentType(name)
 
+	isHead := rr.Req != nil && strings.EqualFold(rr.Req.Method, "HEAD")
+	// 大文件（> 4 MiB）在 HEAD 下禁止全量压缩，避免零带宽内存放大；普通资源保持 HEAD 与 GET 一致。
+	const maxHeadCompressBytes = 4 << 20
 	var payload []byte
 	encoding := ""
 	stream := true
-	// 压缩条件：无 Range（压缩后 Range 语义失效）、文件达到 min_length
-	// 阈值、Content-Type 不在已压缩类型清单里。三条任一不满足就流式
-	// 原样返回，避免为几字节的响应付出压缩成本或把已压缩内容再压一遍。
-	// 跳过原因写 debug 级拒绝日志：不改响应，但在排障时能定位是哪条配置。
-	if rngStart == -1 {
+	if !(isHead && file_size > maxHeadCompressBytes) && rngStart == -1 {
 		if rule := compressibleReason(lisdata, contentType, file_size); rule != "" {
 			if lisdata.Zip != config.ZIP_NONE {
 				logger := logging.RejectDebug("compression_skipped", rule, logging.RemoteIP(ev.Conn))
@@ -304,7 +326,9 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		writeHeader(&rr, 200, "OK")
 	}
 	rr.Res.SetHeader("Content-Type", contentType)
-	rr.Res.SetHeader("Content-Length", strconv.Itoa(int(payloadLen)))
+	rr.Res.SetHeader("Content-Length", strconv.FormatInt(payloadLen, 10))
+	rr.Res.SetHeader("Accept-Ranges", "bytes")
+	rr.Res.SetHeader("ETag", etag)
 	rr.Res.SetHeader("Last-Modified", lastModified)
 	if !stream {
 		rr.Res.SetHeader("Content-Encoding", encoding)
@@ -316,39 +340,40 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	}
 	rr.Res.SetHeader("Connection", connection)
 
-	// HTTP/2 由协议层负责分帧与流控，不能直接写底层连接，
-	// 把响应体交给 Res，由 EventWrite 统一写出。
+	// HTTP/2 由协议层负责分帧与流控，不能直接写底层连接。
+	// 未压缩的静态文件与 Range 响应直接把 *os.File 交给 Res.BodyReader，
+	// 由 H2 写出层通过 io.Copy 流式发送并关闭，避免大文件并发下 OOM（STA-005）。
 	if rr.Req != nil && rr.Req.H2 {
-		var body []byte
+		var loggedSize int64
 		switch {
+		case isHead:
+			if file != nil {
+				file.Close()
+			}
 		case rngStart >= 0:
 			if _, err := file.Seek(rngStart, io.SeekStart); err != nil {
 				file.Close()
 				return -10
 			}
-			var err error
-			body, err = io.ReadAll(io.LimitReader(file, rngEnd-rngStart+1))
-			file.Close()
-			if err != nil {
-				return -10
-			}
+			rr.Res.BodyReader = file
+			rr.Res.BodyLength = rngEnd - rngStart + 1
+			loggedSize = rr.Res.BodyLength
 		case !stream:
-			body = payload
-		default:
-			var err error
-			body, err = io.ReadAll(file)
+			rr.Res.Body = payload
+			loggedSize = int64(len(payload))
+		case file_size == 0:
 			file.Close()
-			if err != nil {
-				return -10
-			}
+		default:
+			rr.Res.BodyReader = file
+			rr.Res.BodyLength = file_size
+			loggedSize = file_size
 		}
-		rr.Res.Body = body
 		if rngStart >= 0 {
 			log.Status(206)
 		} else {
 			log.Status(200)
 		}
-		log.Size(len(body))
+		log.Size(int(loggedSize))
 		return 1
 	}
 
@@ -447,20 +472,22 @@ func parseRange(spec string, size int64) (int64, int64, int) {
 
 // directoryRedirect 判断请求指向一个真实存在的目录却没有结尾斜杠，
 // 返回应当 301 过去的地址（query 原样带上）。
-func directoryRedirect(root, reqPath, filePath string) (string, bool) {
-	if reqPath == "" || strings.HasSuffix(reqPath, "/") {
+// 必须在 os.Stat 之前拦截隐藏目录和违背 symlink_policy 的符号链接，避免 301/404 枚举侧信道。
+func directoryRedirect(cfg *listener.ListenCfg, reqPath, filePath string) (string, bool) {
+	pathOnly, query, _ := strings.Cut(reqPath, "?")
+	if pathOnly == "" || strings.HasSuffix(pathOnly, "/") {
 		return "", false
 	}
-	pathOnly, query, _ := strings.Cut(reqPath, "?")
-	// 末段带 "." 基本是文件请求（css/js/图片/html），跳过这次 Stat，
-	// 不给每个静态资源都多叠一次系统调用。
-	if last := pathOnly[strings.LastIndex(pathOnly, "/")+1:]; last == "" || strings.Contains(last, ".") {
+	if hiddenPathSegment(pathOnly) {
 		return "", false
 	}
 	fsPath, _, _ := strings.Cut(filePath, "?")
 
-	fsPath, inRoot := staticPathInRoot(root, fsPath)
+	fsPath, inRoot := staticPathInRoot(cfg.StaticRoot, fsPath)
 	if !inRoot {
+		return "", false
+	}
+	if symlinkBlocked(cfg.SymlinkPolicy, cfg.StaticRoot, fsPath) {
 		return "", false
 	}
 	info, err := os.Stat(fsPath)
@@ -531,6 +558,14 @@ func windowsPathRejectRule(full string) string {
 // 与站点目录无关。
 func staticPathInRoot(root, rooted string) (string, bool) {
 	rootAbs := filepath.Clean(root)
+	// 非 Windows 平台反斜杠是合法文件名字符，不会作为目录分隔符处理；
+	// 统一拒绝相对路径中的原始反斜杠，保证跨平台路径穿越语义一致（BASE-002）。
+	if runtime.GOOS != "windows" {
+		rel := strings.TrimPrefix(rooted, root)
+		if strings.Contains(rel, `\`) {
+			return "", false
+		}
+	}
 	full := filepath.Clean(rooted)
 	if runtime.GOOS == "windows" {
 		normalized, ok := normalizeWindowsPath(full)
@@ -541,19 +576,26 @@ func staticPathInRoot(root, rooted string) (string, bool) {
 		// 才能做前缀校验。
 		full = filepath.Clean(normalized)
 	}
-	if full != rootAbs && !strings.HasPrefix(full, rootAbs+string(filepath.Separator)) {
+	prefix := rootAbs
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if full != rootAbs && !strings.HasPrefix(full, prefix) {
 		return "", false
 	}
 	return full, true
 }
 
 // normalizeWindowsPath 按 Windows 打开文件时的语义逐段裁剪尾点与尾空格，
-// 并拒绝保留设备名。ok=false 表示该路径命中保留设备名或裁剪后为空。
+// 拒绝保留设备名与卷标之后的冒号（防止 NTFS ADS `::$DATA` 或 `CON:foo` 绕过）。
 func normalizeWindowsPath(full string) (string, bool) {
 	parts := strings.Split(full, string(filepath.Separator))
 	for i, part := range parts {
 		if part == "" || part == "." || part == ".." {
 			continue
+		}
+		if i > 0 && strings.ContainsRune(part, ':') {
+			return "", false
 		}
 		trimmed := strings.TrimRight(part, ". ")
 		if trimmed == "" {
@@ -568,10 +610,10 @@ func normalizeWindowsPath(full string) (string, bool) {
 }
 
 // reservedDeviceName 报告该路径段是否命中 Windows 保留设备名。
-// Windows 只看第一个点之前的部分，因此 CON.txt 同样保留。
+// Windows 只看第一个点或冒号之前的部分，因此 CON.txt / CON:foo 同样保留。
 func reservedDeviceName(segment string) bool {
 	name := segment
-	if i := strings.IndexByte(name, '.'); i >= 0 {
+	if i := strings.IndexAny(name, ".:"); i >= 0 {
 		name = name[:i]
 	}
 	name = strings.ToUpper(name)
@@ -691,8 +733,11 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	// 目录请求缺结尾斜杠：先 301 补齐，再谈取文件。
 	// nginx 的 try_files $uri/ 就是这个行为，缺了它 /about 会直接 404，
 	// 页面里的相对链接也会因为基准路径不同而失效。
-	if target, ok := directoryRedirect(cfg.StaticRoot, rr.Req.Path, path); ok {
+	if target, ok := directoryRedirect(cfg, rr.Req.Path, path); ok {
 		event301(ev, target)
+		log := dynlog.DynLogger{}
+		log.Status(301)
+		dynlog.Log(&log, ev)
 		return
 	}
 
@@ -706,7 +751,10 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		}
 		if res == -10 {
 			ev.Reuse = false
-			if !rr.Req.H2 {
+			if rr.Req.H2 {
+				ev.RR.Res = response.DefaultServerError()
+				_ = ev.WriteResponse(nil)
+			} else {
 				ev.Close()
 			}
 		} else {
@@ -716,6 +764,10 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		res := getResBytes(&log, cfg, path, rr.Req.GetConnection(), ev)
 		if res == -1 {
 			ev.RR.Res = NotFoundResponse(cfg)
+			_ = ev.WriteResponse(nil)
+		}
+		if res == -10 && rr.Req.H2 {
+			ev.RR.Res = response.DefaultServerError()
 			_ = ev.WriteResponse(nil)
 		}
 		if !rr.Req.H2 {

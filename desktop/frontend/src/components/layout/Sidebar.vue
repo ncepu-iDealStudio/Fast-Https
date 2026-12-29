@@ -35,6 +35,7 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex((i) => i.key === app.pane
       <span v-if="activeIndex >= 0" class="nav-glider" aria-hidden="true" />
       <button
         v-for="(item, i) in NAV_ITEMS" :key="item.key"
+        :aria-label="t(item.label)" :aria-current="app.pane === item.key ? 'page' : undefined"
         class="nav-item" :class="{ on: app.pane === item.key }"
         :style="{ '--i': i }"
         :title="app.railCollapsed ? t(item.label) : undefined"
@@ -42,6 +43,11 @@ const activeIndex = computed(() => NAV_ITEMS.findIndex((i) => i.key === app.pane
       >
         <span class="nav-item__tile"><component :is="item.icon" :size="15" class="nav-item__ico" /></span>
         <span v-if="!app.railCollapsed" class="nav-item__txt">{{ t(item.label) }}</span>
+        <span
+          v-if="item.key === 'agent' && app.agentAttentionCount > 0"
+          class="nav-item__badge mono"
+          :aria-label="t('agent.fault.kpiAttention')"
+        >{{ app.agentAttentionCount > 99 ? '99+' : app.agentAttentionCount }}</span>
       </button>
     </nav>
 

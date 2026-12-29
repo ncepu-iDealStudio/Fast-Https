@@ -227,9 +227,9 @@
     `--dry-run` 不需要 `--yes`。不带 `--domain` 进向导时向导末屏自己确认，不再要 `--yes`；
     stdin 非终端且无 `--domain` → `USAGE_ERROR`。
   - 纯 flag 模式 `--root` 与 `--proxy-pass` 至少一个（否则 `USAGE_ERROR`）。
-  - 站点名由域名规范化（小写、trim）得到；同名（含停用）已存在，或 server_name 在**同一监听端口**
-    已被别的站点占用 → `CONFLICT`（10）。同一域名挂在不同端口上是合法的（运行时 HostMap
-    按 `server_name:port` 匹配）。root 落在禁入目录（配置目录、证书目录、状态目录、日志根）→
+  - 站点名默认由域名规范化（小写、trim）得到。若该名称已由同域名的启用站点占用且端口不重叠，
+    自动附加按字符串排序的端口后缀，例如 `example.com-8081-8082`。新增文件的实际名称见 `data.site_name`。
+    同域名端口重叠、其他站点占用文件名或停用文件重名时返回 `CONFLICT`（10）。root 落在禁入目录（配置目录、证书目录、状态目录、日志根）→
     `USAGE_ERROR`（2），且发生在事务外（不产生 uncertain 状态）。
   - `--tls` 语义："至少一个 TLS 监听"，永不给 80 贴 ssl；给了 `--listen` 又 `--tls` 时
     443 升级成 TLS / 非 80 监听升级 / 全是 80 则补 `443 ssl h2`。
@@ -1135,6 +1135,7 @@ systemd 依赖它们的文本输出。
 | runtime status / stats | `runtime.status` / `runtime.stats` | §5.1 / §5.2 |
 | diagnose | `diagnose` | `diagnose.Report` |
 | monitor status / events | `monitor.status` / `monitor.events` | `monview.Status` / `monview.EventsResult` |
+| agent status | `agent.status` | `agentview.Status`，在线心跳可含整数 `pid`，缺库或无心跳返回 `status=unknown` |
 | cert list / check | `cert.list` / `cert.check` | `view.CertListData` / `view.CertCheckData` |
 | acme show | **无 JSON（纯文本）** | — |
 | logs access / error / query | `logs.access` / `logs.error` / `logs.query` | `logquery.Result` |

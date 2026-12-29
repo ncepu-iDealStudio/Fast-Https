@@ -105,6 +105,7 @@ func ValidateWAF(w *WAFConfig) error {
 		}
 	}
 
+	rootExcluded := make(map[string]bool)
 	for i, exc := range w.Exclusions {
 		p := strings.TrimSpace(exc.Path)
 		if p == "" || !strings.HasPrefix(p, "/") {
@@ -120,9 +121,12 @@ func ValidateWAF(w *WAFConfig) error {
 				return fmt.Errorf("waf.exclusions[%d].detectors[%d]: unknown detector %q", i, j, d)
 			}
 			seen[norm] = true
+			if p == "/" {
+				rootExcluded[norm] = true
+			}
 		}
-		// 禁止根路径 "/" 一次性排除全部检测器，防止意外暴露全局免检入口。
-		if p == "/" && len(seen) >= len(wafDetectorNames) {
+		// 禁止根路径 "/" 一次性或跨规则累计排除全部检测器，防止意外暴露全局免检入口。
+		if p == "/" && (len(seen) >= len(wafDetectorNames) || len(rootExcluded) >= len(wafDetectorNames)) {
 			return fmt.Errorf("waf.exclusions[%d]: excluding all detectors on '/' is forbidden; use waf.mode=disabled instead", i)
 		}
 	}

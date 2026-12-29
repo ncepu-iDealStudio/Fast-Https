@@ -67,7 +67,7 @@ var configSpecs = []fieldSpec{
 	{"acme.enabled", "启用自动签发", "acme", "bool", "关闭后走静态证书", nil, ""},
 	{"acme.email", "ACME 邮箱", "acme", "email", "用于注册 ACME 账户", nil, ""},
 	{"acme.staging", "使用 staging 环境", "acme", "bool", "测试时避免触发正式 CA 速率限制", nil, ""},
-	{"acme.challenge", "挑战方式", "acme", "multiselect", "至少选一个；不在列表里的自定义值会保留", []string{"http-01", "tls-alpn-01", "dns-01"}, ""},
+	{"acme.challenge", "挑战方式", "acme", "multiselect", "至少选一个（选 auto 时由系统自动选择）", []string{"auto", "http-01", "tls-alpn-01"}, ""},
 	{"acme.renew_before_days", "提前续期天数", "acme", "number", "0 表示用默认 30 天", nil, ""},
 	{"acme.fallback_self_signed", "证书失败回落自签", "acme", "bool", "默认回落；显式 false 则不回落", nil, ""},
 	{"acme.storage", "ACME 缓存目录", "acme", "text", "留空用默认路径", nil, "dir"},
@@ -232,7 +232,7 @@ func pruneEmptyWAF(root map[string]any) {
 	if isNonZeroNumber(wafMap["block_threshold"]) || isNonZeroNumber(wafMap["log_threshold"]) {
 		return
 	}
-	if len(cli.AsSlice(wafMap["detectors"])) > 0 || len(cli.AsSlice(wafMap["exclusions"])) > 0 {
+	if len(stringSlice(wafMap["detectors"])) > 0 || len(cli.AsSlice(wafMap["exclusions"])) > 0 {
 		return
 	}
 	if mult, ok := wafMap["multipliers"].(map[string]any); ok && len(mult) > 0 {
@@ -356,8 +356,7 @@ func buildCandidate(paths model.RuntimePaths, root map[string]any) (string, erro
 	var includes []string
 	needRewrite := false
 	if http, ok := root["http"].(map[string]any); ok {
-		for _, x := range cli.AsSlice(http["include"]) {
-			s, _ := x.(string)
+		for _, s := range stringSlice(http["include"]) {
 			trimmed := strings.TrimSpace(s)
 			if trimmed == "" {
 				continue
@@ -489,7 +488,28 @@ func formatFieldValue(v any, typ string) string {
 	return fmt.Sprint(v)
 }
 
+func stringSlice(v any) []string {
+	switch xs := v.(type) {
+	case []string:
+		return xs
+	case []any:
+		out := make([]string, 0, len(xs))
+		for _, x := range xs {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 func defaultFieldValue(s fieldSpec) string {
+	switch s.path {
+	case "security.headers.nosniff", "acme.fallback_self_signed", "proxy.preserve_host":
+		return "true"
+	}
 	switch s.typ {
 	case "number":
 		return "0"

@@ -46,8 +46,8 @@
 
 ## 1. 基线红线（CI 当前会失败的问题）
 
-- [ ] **BASE-001** [P0][测试] `runtime/request` 单测在 Linux 失败 — `runtime/request/keepalive_reset_test.go:33`、`runtime/request/testdata/*.http` — 夹具文件在 Linux 检出为 LF，`ParseHeader` 要求 CRLF，返回 `Unknow invalid`；Windows 因 `core.autocrlf` 才能通过 — 在 `.gitattributes` 增加 `*.http -text`（或 `eol=crlf`），并在 `tests/packaging` 的行尾守卫里加反向断言（这些夹具必须是 CRLF）。
-- [ ] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
+- [x] **BASE-001** [P0][测试] `runtime/request` 单测在 Linux 失败 — `runtime/request/keepalive_reset_test.go:33`、`runtime/request/testdata/*.http` — 夹具文件在 Linux 检出为 LF，`ParseHeader` 要求 CRLF，返回 `Unknow invalid`；Windows 因 `core.autocrlf` 才能通过 — 在 `.gitattributes` 增加 `*.http -text`（或 `eol=crlf`），并在 `tests/packaging` 的行尾守卫里加反向断言（这些夹具必须是 CRLF）。
+- [x] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
 - [x] **BASE-003** [P0][缺陷] 代理缓存重启后读到旧条目。请求的 `no-cache` 曾同时阻止读取和刷新缓存。现允许可缓存的 GET 响应更新旧条目，仍禁止 `no-store` 写入。回归测试见 `tests/client_test/cache_zone_e2e_test.go`。
 - [ ] **BASE-004** [P0][测试] `cmd/internal/cachecmd`、`cmd/internal/sitecmd` 单测依赖宿主 80 端口空闲 — `cmd/internal/cachecmd/cache_test.go:64,100,128,163,178`、`cmd/internal/sitecmd/location_test.go:37`、`cmd/internal/sitecmd/site_test.go:114` — 写盘前的端口占用预检直接探测真实 80 端口，开发机或 CI 上只要有其它 Web 服务即失败 — 测试夹具改用随机高位端口，或把端口探测抽成可注入接口，在单测中替换。
 - [ ] **BASE-005** [P1][CI] 流水线未覆盖 Linux 下的上述失败 — `.workflow/go-test.yml:20-24` — 若 CI 只在 Windows 或未跑这些包，会长期带病合入 — CI 增加 `ubuntu-latest` 任务跑全量 `go test ./...`。
@@ -59,7 +59,7 @@
 
 ### 2.1 请求解析（runtime/request）
 
-- [ ] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
+- [x] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
 - [ ] **RT-002** [P2][规范] chunked trailer 只检查冒号，未校验字段名/值语法 — `runtime/request/chunked.go:149` — 非法 trailer 被静默接受 — 复用头字段校验函数，并拒绝 `Content-Length`/`Transfer-Encoding`/`Host` 等禁止出现在 trailer 的字段。
 - [ ] **RT-003** [P2][可靠性] trailer 超限检查可被单次大读取绕过 — `runtime/request/chunked.go:151` — 仅在未遇 CRLF 时检查 `len(buf)` — 每次追加与每行切分后都检查行长与累计长度。
 - [ ] **RT-004** [P2][性能] chunked 解码复制整份初始正文 — `runtime/request/chunked.go:94` — `append([]byte(nil), initial...)` 额外拷贝 — 直接切片消费或使用池化缓冲。
@@ -87,8 +87,8 @@
 
 ### 2.3 HTTP/2（runtime/events/events_h2.go）
 
-- [ ] **RT-040** [P1][依赖] 使用已弃用的 `http2.ConfigureServer`、`http2.Server` 字段 — `runtime/events/events_h2.go:86-91`（staticcheck SA1019） — 未来版本移除后无法编译 — 迁移到 `http.Server.Protocols` 与 `http.HTTP2Config`。
-- [ ] **RT-041** [P1][并发] H2 连接 goroutine 使用 `context.Background()` 而非连接上下文 — `runtime/events/events_h2.go:95`（gosec G118） — 停机时无法传播取消 — 传入监听/连接 ctx。
+- [x] **RT-040** [P1][依赖] 使用已弃用的 `http2.ConfigureServer`、`http2.Server` 字段 — `runtime/events/events_h2.go:86-91`（staticcheck SA1019） — 未来版本移除后无法编译 — 迁移到 `http.Server.Protocols` 与 `http.HTTP2Config`。
+- [x] **RT-041** [P1][并发] H2 连接 goroutine 使用 `context.Background()` 而非连接上下文 — `runtime/events/events_h2.go:95`（gosec G118） — 停机时无法传播取消 — 传入监听/连接 ctx。
 - [ ] **RT-042** [P2][并发] `singleConnListener.Accept` 的 `accepted` 字段无同步 — `runtime/events/events_h2.go:384` — 接口语义上非并发安全 — 用 `sync.Once` 或原子量。
 - [ ] **RT-043** [P2][可靠性] H2 请求头大小累加无上界保护 — `runtime/events/events_h2.go:200` — 极端输入可溢出 — 超过 `max_header_size` 立即返回 431。
 - [ ] **RT-044** [P2][并发] 正文读取超时后读协程依赖 body Close 才能退出 — `runtime/events/events_h2.go:273` — 可能遗留协程（S-22 同源） — 验证并测试 Close 能解除阻塞的 Read，或使用流取消。
@@ -99,17 +99,17 @@
 ### 2.4 监听与 reload（runtime/listener、runtime/server）
 
 - [ ] **RT-060** [P2][可靠性] 启动期监听失败仍走 `Fatal()` 直接退出进程 — `runtime/listener/listener.go:126,519,543` — 热重载路径已改用返回错误的 `tryOpenListener` 并恢复旧监听（`runtime/listener/reload.go:81-101`，S-17 已修）；启动期 `os.Exit` 会跳过 defer 与日志刷写 — 让 `openListener`/`listenSsl` 返回错误，由启动流程统一退出并给出非 0 退出码。
-- [ ] **RT-061** [P1][可靠性] 端口重复时 `Fatal("find current ports error")` — `runtime/listener/listener.go:256` — 防御性检查却用进程退出处理 — 返回错误并记录诊断。
-- [ ] **RT-062** [P1][并发] `context.WithCancel` 返回的 cancel 未调用 — `runtime/listener/reload.go:22,123`、`runtime/listener/listener.go:437`（gosec G118） — 上下文泄漏 — 保存 cancel 并在替换/关闭时调用。
+- [x] **RT-061** [P1][可靠性] 端口重复时 `Fatal("find current ports error")` — `runtime/listener/listener.go:256` — 防御性检查却用进程退出处理 — 返回错误并记录诊断。
+- [x] **RT-062** [P1][并发] `context.WithCancel` 返回的 cancel 未调用 — `runtime/listener/reload.go:22,123`、`runtime/listener/listener.go:437`（gosec G118） — 上下文泄漏 — 保存 cancel 并在替换/关闭时调用。
 - [ ] **RT-063** [P2][可维护性] `listenTcp` 未使用 — `runtime/listener/listener.go:516`（staticcheck U1000） — 死代码且内含 `Fatal` — 删除。
-- [ ] **RT-064** [P1][安全] TLS 配置显式设置已弃用的 `tls.Config.Rand` — `runtime/listener/listener.go:561`（SA1019） — 生产中应保持 nil — 删除该赋值，测试改用 `testing/cryptotest.SetGlobalRandom`。
+- [x] **RT-064** [P1][安全] TLS 配置显式设置已弃用的 `tls.Config.Rand` — `runtime/listener/listener.go:561`（SA1019） — 生产中应保持 nil — 删除该赋值，测试改用 `testing/cryptotest.SetGlobalRandom`。
 - [ ] **RT-065** [P2][可靠性] reload 时 `SetsockoptInt`/关闭错误被忽略 — `runtime/listener/reload.go:80,98`、`runtime/listener/linux_unix.go:16-17`（G104） — `SO_REUSEPORT` 设置失败时无提示 — 记录错误并在不支持时降级。
 - [ ] **RT-066** [P2][安全] 默认绑定所有网卡 — `runtime/server/server.go:113`（G102） — 若此处为内部端点则不应对外 — 核对用途；内部端点只绑定回环。
 - [ ] **RT-067** [P2][功能缺失] 优雅停机等待时间写死 5 秒 — 见 `docs/nginx-core-gap.md` 第 4 节 — 长连接/大文件下载会被截断 — 增加 `shutdown_timeout` 配置项（CLI + 桌面 + 文档三端同步）。
 
 ### 2.5 init（启动编排、自签证书）
 
-- [ ] **RT-080** [P1][并发] 缓存过期清理协程无退出条件 — `init/init.go:41` — `for { ...; time.Sleep }`，停机无法回收，测试中会泄漏 — 绑定 ctx，使用 `time.Ticker`，停机时等待退出。
+- [x] **RT-080** [P1][并发] 缓存过期清理协程无退出条件 — `init/init.go:41` — `for { ...; time.Sleep }`，停机无法回收，测试中会泄漏 — 绑定 ctx，使用 `time.Ticker`，停机时等待退出。
 - [ ] **RT-081** [P2][可靠性] `InitSystem` 忽略 `logging.Open` 错误 — `init/init.go:23` — 无日志静默运行 — 返回错误或明确降级并告警。
 - [ ] **RT-082** [P2][可靠性] 证书序列号随机数失败仍返回 nil — `init/autocert.go:113` — 后续用 nil 序列号签发 — 改签名为 `(*big.Int, error)` 并传播。
 - [ ] **RT-083** [P2][安全] CA 私钥与证书非原子写入 — `init/autocert.go:178-188` — key 写成功、crt 失败会留下不成对文件 — 临时文件 + fsync + rename，失败清理。
@@ -131,8 +131,8 @@
 
 ## 3. 反向代理（modules/proxy、websocket、proxy_tcp）
 
-- [ ] **PRX-001** [P0][可靠性] 拨号上游无超时 — `modules/proxy/event_proxy.go:86`、`modules/proxy_tcp/event_proxy_tcp.go:14` — `net.Dial` 受 OS TCP 超时约束（可达数分钟），上游黑洞时请求协程大量堆积；`nginx-core-gap.md` 已认定为缺陷 — 改为 `net.Dialer{Timeout: ...}.DialContext`，默认 5s，可按 location 配置。
-- [ ] **PRX-002** [P1][缺陷] 上游地址用“是否含冒号”判断端口 — `modules/proxy/event_proxy.go:129` — IPv6 字面量被误判 — 用 `net.SplitHostPort` / `net.JoinHostPort`。
+- [x] **PRX-001** [P0][可靠性] 拨号上游无超时 — `modules/proxy/event_proxy.go:86`、`modules/proxy_tcp/event_proxy_tcp.go:14` — `net.Dial` 受 OS TCP 超时约束（可达数分钟），上游黑洞时请求协程大量堆积；`nginx-core-gap.md` 已认定为缺陷 — 改为 `net.Dialer{Timeout: ...}.DialContext`，默认 5s，可按 location 配置。
+- [x] **PRX-002** [P1][缺陷] 上游地址用“是否含冒号”判断端口 — `modules/proxy/event_proxy.go:129` — IPv6 字面量被误判 — 用 `net.SplitHostPort` / `net.JoinHostPort`。
 - [ ] **PRX-003** [P2][可靠性] 代理连接 `SetDeadline` 错误未检查 — `modules/proxy/event_proxy.go:99` — 无超时保护的连接继续读写 — 检查并关闭。
 - [ ] **PRX-004** [P2][缺陷] 复用连接失败重拨后的池键正确性无测试 — `modules/proxy/event_proxy.go:343` — 归还到错误的池分组会串上游 — 增加断言与回归测试。
 - [ ] **PRX-005** [P2][可靠性] 代理路径大量 Close/Write 错误被忽略 — `modules/proxy/event_proxy.go:202,220,223,234,370,374,393,416,438,462,484,498,502`（G104） — 资源与错误状态不可观测 — 逐一处理或显式 `_ =` 并注释原因。
@@ -142,11 +142,11 @@
 - [ ] **PRX-009** [P2][性能] 连接池容量写死 `newConnPool(8, 30*time.Second)` — `modules/proxy/pool.go:17` — 高并发下池过小，空闲时间不可调 — 增加 `upstream_keepalive`/`keepalive_timeout` 配置。
 - [ ] **PRX-010** [P3][可维护性] `ProxyAddr string // TODO: upstream` — `modules/proxy/event_proxy.go:23` — 多上游未实现的占位注释 — 随 FEAT-001（多上游）一并处理。
 - [ ] **PRX-011** [P2][安全] `InsecureSkipVerify` 配置项可被打开 — `modules/proxy/tls.go:58`（G402） — 需审计日志与醒目告警 — 开启时启动日志 WARN，并在 `diagnose` 中列为风险项。
-- [ ] **PRX-012** [P1][依赖] GO-2026-7051 可达：`ReadKeepAlive.Read → tls.Conn.Read → idna.ToASCII` — `modules/proxy/proxy_read.go:229` — 构造的主机名可导致 CPU 耗尽 — 升级 `golang.org/x/net` 至 ≥ v0.64.0（见 DEP-001）。
+- [x] **PRX-012** [P1][依赖] GO-2026-7051 可达：`ReadKeepAlive.Read → tls.Conn.Read → idna.ToASCII` — `modules/proxy/proxy_read.go:229` — 构造的主机名可导致 CPU 耗尽 — 升级 `golang.org/x/net` 至 ≥ v0.64.0（见 DEP-001）。
 
 ### 3.1 WebSocket / TCP 代理
 
-- [ ] **PRX-020** [P1][缺陷] WebSocket 双向转发忽略短写 — `modules/websocket/websocket.go:67,107` — 短写时帧数据丢失 — 用 `io.Copy` 或完整写循环。
+- [x] **PRX-020** [P1][缺陷] WebSocket 双向转发忽略短写 — `modules/websocket/websocket.go:67,107` — 短写时帧数据丢失 — 用 `io.Copy` 或完整写循环。
 - [ ] **PRX-021** [P2][可靠性] 只在 EOF 时半关闭，其他错误直接关闭且另一方向可能仍阻塞 — `modules/websocket/websocket.go:47` — 协程与 FD 泄漏风险 — 用 errgroup/ctx 协调两方向退出。
 - [ ] **PRX-022** [P2][性能] 转发缓冲仅 1 KiB — `modules/websocket/websocket.go:39` — 系统调用多 — 32 KiB 池化缓冲。
 - [ ] **PRX-023** [P2][可靠性] WebSocket 错误被忽略 — `modules/websocket/websocket.go:43,85`（G104）。
@@ -159,15 +159,15 @@
 
 ## 4. 缓存（modules/cache、modules/proxy/cache.go）
 
-- [ ] **CACHE-001** [P0][安全] 缓存键未纳入 `Vary` — `modules/proxy/cache.go:49` — 按 `Accept-Language`/`Accept-Encoding` 变化的响应会串给其他客户端 — 解析 `Vary`，把对应请求头纳入键；无法支持的 Vary 不缓存。
-- [ ] **CACHE-002** [P1][缺陷] 命中缓存时忽略 `If-None-Match`/`If-Modified-Since` — `modules/proxy/cache.go:109` — 浪费带宽，语义不完整 — 命中时做条件判断，满足则 304。
-- [ ] **CACHE-003** [P2][缺陷] 剔除响应头按大小写敏感 map 匹配 — `modules/proxy/cache.go:157` — 非规范大小写的 `Set-Cookie` 可能被缓存 — 先 `CanonicalHeaderKey`。
-- [ ] **CACHE-004** [P1][可靠性] 读即续期导致活跃内容永不过期 — `modules/cache/cache_index.go:39` — 过时内容无限期驻留（S-02 同源） — 写入时确定绝对过期时间，读不续期。
+- [x] **CACHE-001** [P0][安全] 缓存键未纳入 `Vary` — `modules/proxy/cache.go:49` — 按 `Accept-Language`/`Accept-Encoding` 变化的响应会串给其他客户端 — 解析 `Vary`，把对应请求头纳入键；无法支持的 Vary 不缓存。
+- [x] **CACHE-002** [P1][缺陷] 命中缓存时忽略 `If-None-Match`/`If-Modified-Since` — `modules/proxy/cache.go:109` — 浪费带宽，语义不完整 — 命中时做条件判断，满足则 304。
+- [x] **CACHE-003** [P2][缺陷] 剔除响应头按大小写敏感 map 匹配 — `modules/proxy/cache.go:157` — 非规范大小写的 `Set-Cookie` 可能被缓存 — 先 `CanonicalHeaderKey`。
+- [x] **CACHE-004** [P1][可靠性] 读即续期导致活跃内容永不过期 — `modules/cache/cache_index.go:39` — 过时内容无限期驻留（S-02 同源） — 写入时确定绝对过期时间，读不续期。
 - [ ] **CACHE-005** [P2][可靠性] 容量上限是软上限，无主动淘汰 — `modules/cache/cache.go:217` — 满后新条目长期无法进入 — 实现 LRU/LFU 淘汰与按区磁盘统计。
 - [ ] **CACHE-006** [P2][并发] 同键并发写入时容量记账回滚可能错配 — `modules/cache/cache.go:245` — 记账漂移 — 写入版本号或同键串行化。
 - [ ] **CACHE-007** [P2][安全] 缓存键哈希使用 MD5 — `modules/cache/cache.go:8,114`（G401/G501） — 非安全用途但持续告警，且碰撞可被构造用于缓存投毒 — 改用 SHA-256 或 BLAKE3（已在依赖图中）。
 - [ ] **CACHE-008** [P2][安全] 缓存目录权限 0755 — `modules/cache/cache.go:139,205`（G301） — 缓存可能含鉴权后内容 — 0750 或 0700。
-- [ ] **CACHE-009** [P1][功能缺失] 缺少 `proxy_cache_lock` 请求合并 — `docs/nginx-core-gap.md` 代理缓存行 — 缓存失效瞬间击穿上游 — 使用 `singleflight` 按键合并回源。
+- [x] **CACHE-009** [P1][功能缺失] 缺少 `proxy_cache_lock` 请求合并 — `docs/nginx-core-gap.md` 代理缓存行 — 缓存失效瞬间击穿上游 — 使用 `singleflight` 按键合并回源。
 - [ ] **CACHE-010** [P2][功能缺失] 缺少按键/前缀 purge 接口 — 同上 — 只能整区删除 — 增加 `cache purge --key/--prefix`（CLI + 桌面 + 文档）。
 - [ ] **CACHE-011** [P2][功能缺失] 不支持 `stale-while-revalidate`/`stale-if-error` — 同上 — 上游故障时无法降级 — 按 RFC 5861 实现。
 - [ ] **CACHE-012** [P2][可观测性] 缺少命中率、字节数、淘汰次数指标 — `modules/cache` — 无法评估缓存效果 — 接入 runtime metrics 与 `/runtime` 快照。
@@ -177,19 +177,19 @@
 
 ## 5. 静态文件与压缩（modules/static、modules/compress、rewrite）
 
-- [ ] **STA-001** [P1][缺陷] 静态文件无 ETag，`If-None-Match` 不支持 — `modules/static/static.go:221,307` — 仅靠秒级 `Last-Modified` 验证 — 生成弱 ETag（size+mtime），实现 RFC 9110 §13.2.2 条件优先级。
-- [ ] **STA-002** [P1][缺陷] Range 不支持 `If-Range` — `modules/static/static.go:229` — 客户端可能拼接出损坏文件 — 校验 `If-Range`，不匹配返回 200 完整内容。
+- [x] **STA-001** [P1][缺陷] 静态文件无 ETag，`If-None-Match` 不支持 — `modules/static/static.go:221,307` — 仅靠秒级 `Last-Modified` 验证 — 生成弱 ETag（size+mtime），实现 RFC 9110 §13.2.2 条件优先级。
+- [x] **STA-002** 静态文件按秒校验 If-Range，验证失败返回完整响应。
 - [ ] **STA-003** [P2][缺陷] 多段 Range 被静默忽略 — `modules/static/static.go:410` — 行为未定义 — 实现 `multipart/byteranges` 或明确返回整文件并记录。
 - [ ] **STA-004** [P2][缺陷] `int(payloadLen)` 在 32 位平台超大文件溢出 — `modules/static/static.go:307` — 错误的 `Content-Length` — 使用 `strconv.FormatInt(int64)`。
-- [ ] **STA-005** [P1][性能] HTTP/2 静态响应把整个文件读入内存 — `modules/static/static.go:338` — 大文件并发下内存暴涨 — 流式写出（`io.Copy` 到 ResponseWriter）。
+- [x] **STA-005** [P1][性能] HTTP/2 静态响应把整个文件读入内存 — `modules/static/static.go:338` — 大文件并发下内存暴涨 — 流式写出（`io.Copy` 到 ResponseWriter）。
 - [ ] **STA-006** [P2][性能] 压缩完整缓冲输出 — `modules/compress/compress.go:32` — 大文件压缩占用双倍内存 — 流式压缩或设置压缩大小上限 `gzip_max_size`。
 - [ ] **STA-007** [P2][可维护性] `getResBytes` 268 行（全仓最长） — `modules/static/static.go:131` — 条件请求、Range、压缩、HEAD、日志混在一起 — 拆为 `resolveFile`/`evalConditional`/`evalRange`/`writeBody`。
 - [ ] **STA-008** [P2][可靠性] 静态写出路径 15 处错误被忽略 — `modules/static/static.go:41,46,73,76,224,239,273,326,331,340,360,369,373,376,387`（G104） — 客户端断开等错误不可见 — 统一处理并计数。
 - [ ] **STA-009** [P2][性能] 每请求 `strings.Split` 查 MIME — performance-followup PERF-033 — 预建扩展名表。
 - [ ] **STA-010** [P2][功能缺失] 未使用预压缩文件（`.gz`/`.br` 旁路文件，即 nginx `gzip_static`） — `modules/static` — 每次实时压缩浪费 CPU — 存在同名预压缩文件且客户端接受时直接发送。
-- [ ] **STA-011** [P3][文档] `nginx-core-gap.md` 仍称“brotli 库仍在，响应路径不使用” — `docs/nginx-core-gap.md` 第 4 节第 5 条 — 实际 br 已接入静态与代理协商（`modules/static/static.go:268-272`、`modules/proxy/compress.go:57-62`）— 更新该文档（与 DOC-002 合并处理）。
+- [x] **STA-011** 已合并到 DOC-002。
 - [ ] **STA-012** [P2][安全] 压缩已压缩类型/含秘密页面的 BREACH 风险未评估 — `modules/compress` — 已有 `zip_skip_types` 跳过列表（`modules/static/compression.go:18`、`modules/proxy/compress.go:53`），但对含 CSRF token 的动态 HTML 压缩有 BREACH 风险且无最小长度阈值 — 评估默认跳过列表是否覆盖常见已压缩类型，增加最小压缩长度，并在文档中说明 BREACH 风险。
-- [ ] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
+- [x] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
 - [ ] **STA-014** [P2][可观测性] `rewrite`、`dev_mod` 响应漏记访问日志（S-29） — `modules/rewrite/rewrite.go:15-40`、`modules/dev_mod/dev_mod.go:15-20` — 补访问日志。
 
 ---
@@ -201,7 +201,7 @@
 - [ ] **SAFE-003** [P2][安全] 单条黑名单录入展开总量无上限 — `modules/safe/blacklist.go:157` — 多段范围可累积成巨大列表，耗尽内存 — 对整条与全表设置上限，改存 CIDR 不展开。
 - [ ] **SAFE-004** [P2][并发] WAF 引擎原子替换后立即关闭旧引擎 — `modules/appfirewall/waf.go:34` — 在途请求可能使用已关闭的引擎 — 引用计数或延迟关闭。
 - [ ] **SAFE-005** [P2][测试] `modules/safe/counts_test.go:54` 存在 `x || x` 恒等表达式 — staticcheck SA4000 — 断言写错导致测试无效 — 修正断言。
-- [ ] **SAFE-006** [P1][功能缺失] 无“可信代理下的真实 IP”用于限流/黑名单 — `docs/nginx-core-gap.md` 第 3 节 — `trusted_proxies` 只用于 XFF 转发（`config/internal/loader/convert.go:158`），限流与黑名单仍用连接地址；挂 CDN 时全部客户端被视为同一 IP — 实现 `real_ip_header` + `set_real_ip_from`，在安全模块统一取 `ClientIP`。
+- [x] **SAFE-006** [P1][功能缺失] 无“可信代理下的真实 IP”用于限流/黑名单 — `docs/nginx-core-gap.md` 第 3 节 — `trusted_proxies` 只用于 XFF 转发（`config/internal/loader/convert.go:158`），限流与黑名单仍用连接地址；挂 CDN 时全部客户端被视为同一 IP — 实现 `real_ip_header` + `set_real_ip_from`，在安全模块统一取 `ClientIP`。
 - [ ] **SAFE-007** [P2][功能缺失] `Snapshot.LocationRejected` 无写入点，恒为 0 — `docs/product-design-latest.md` 第 8 节 — 对外暴露误导性数据 — 在 location 级拒绝处计数，并补测试。
 - [ ] **SAFE-008** [P2][安全] 站点写入固定 `.tmp` 文件名 — `modules/site/site.go:99,165` — 并发写互相覆盖、可被 symlink 抢占 — `os.CreateTemp` 同目录生成。
 - [ ] **SAFE-009** [P2][并发] 站点更新读-改-写无锁 — `modules/site/site.go:140` — 并发修改丢失更新 — 串行化或乐观版本检查。
@@ -232,7 +232,7 @@
 - [ ] **CFG-012** [P2][可维护性] `validateServerWith` 127 行、`validateConfigAt` 92 行 — `config/internal/validate/validate.go:394,94` — 拆分为按字段的小校验器。
 - [ ] **CFG-013** [P2][缺陷] 主配置与 include 的重复 `server_name`/监听冲突需在合并视图上统一检测 — `config/internal/validate/validate.go:125-143,255-281` — 交叉冲突可能漏检 — 在合并后统一检查并补用例。
 - [ ] **CFG-014** [P2][安全] TLS 只校验文件存在，不校验证书/私钥配对与私钥权限 — `config/internal/validate/validate.go:326-345` — `tls.LoadX509KeyPair` 验证配对，私钥权限过宽告警。
-- [ ] **CFG-015** [P1][安全] 无法配置 TLS 最低版本与密码套件 — `config/internal/schema/schema.go:200-213` — 合规场景（等保、PCI）需要禁 TLS1.0/1.1 与弱套件 — 增加 `ssl_protocols`、`ssl_ciphers`、`ssl_prefer_server_ciphers`（三端同步）。
+- [x] **CFG-015** [P1][安全] 无法配置 TLS 最低版本与密码套件 — `config/internal/schema/schema.go:200-213` — 合规场景（等保、PCI）需要禁 TLS1.0/1.1 与弱套件 — 增加 `ssl_protocols`、`ssl_ciphers`、`ssl_prefer_server_ciphers`（三端同步）。
 - [ ] **CFG-016** [P2][功能缺失] 无 HSTS、OCSP Stapling 配置 — `config/internal/schema` — HTTPS 站点基础能力 — 增加 `hsts` 与 OCSP stapling。
 - [ ] **CFG-017** [P2][测试] `config/internal/schema` 覆盖率 0%，`config/internal/source` 0%，`config` 15.4%，`config/internal/paths` 35.7% — 关键解析层无直接单测 — 补表驱动与 fuzz 测试。
 - [ ] **CFG-018** [P2][测试] `config/internal/sitefile/sitefile_test.go:136` 赋值未使用 — staticcheck SA4006 — 测试意图失效 — 修正断言。
@@ -333,7 +333,7 @@
 - [ ] **MGT-002** [P2][并发] 锁释放只按 PID 校验 — `management/state/dir.go:157-168` — 每次加锁生成 token，释放时核验。
 - [ ] **MGT-003** [P2][并发] 同进程无条件可重入 — `management/state/dir.go:139-143` — 同进程并发操作不互斥。
 - [ ] **MGT-004** [P2][可靠性] 锁记录写入非原子 — `management/state/dir.go:100,116-129`（G302）。
-- [ ] **MGT-005** [P2][可维护性] `writeJSON` 未使用 — `management/state/atomic.go:46`（U1000） — 删除。
+- [x] **MGT-005** 移除 management/state 中无调用方的 writeJSON。
 - [ ] **MGT-006** [P1][可靠性] 配置版本快照无保留策略 — `management/cfgver/cfgver.go:145-196` — 状态目录无限增长 — 增加 `max_versions`/容量上限与清理命令。
 - [ ] **MGT-007** [P2][安全] 删除版本未校验版本名合法 — `management/cfgver/cfgver.go:613-645` — 要求 `IsVersionName`。
 - [ ] **MGT-008** [P2][安全] 恢复证书不校验快照哈希 — `management/cfgver/cfgver.go:240-263` — 先校验再原子替换。
@@ -373,7 +373,7 @@
 
 ### 9.4 CLI 命令与体验
 
-- [ ] **CLI-030** [P2][可维护性] 未使用函数 `resolveDiffCandidate`、`siteFlagChanged`、`fillSiteCerts` — `cmd/internal/configcmd/cmd.go:319`、`cmd/internal/sitecmd/site.go:44,152`（U1000） — 删除（`fillSiteCerts` 还是 S-11 含空格文件名问题来源）。
+- [x] **CLI-030** 移除 resolveDiffCandidate、siteFlagChanged 和 fillSiteCerts。
 - [ ] **CLI-031** [P3][可维护性] 测试中未使用的 `contains`、`seedSite` — `cmd/internal/acmecmd/acme_test.go:581`、`cmd/internal/sitecmd/site_test.go:340`。
 - [ ] **CLI-032** [P2][可维护性] `addSiteWriteCommands` 139 行、`RunUpdate` 96 行、`collectAddInput` 89 行、`promptSite` 86 行 — `cmd/internal/sitecmd/site_write.go:15,278,187`、`cmd/internal/sitecmd/site.go:434`。
 - [ ] **CLI-033** [P2][可维护性] `promptACME` 101 行 — `cmd/internal/acmecmd/acme.go:226`。
@@ -408,7 +408,7 @@
 - [ ] **DSK-014** [P2][缺陷] reload 等待超时仍报告“正在启动” — `desktop/service.go:275-294`。
 - [ ] **DSK-015** [P2][可靠性] `QuitApp` 忽略停止错误，且遗留 monitor 孤儿进程（S-28） — `desktop/service.go:63-79`、`desktop/tray.go:67-70`。
 - [ ] **DSK-016** [P2][并发] `mainWindow` 包级变量无同步 — `desktop/service.go:24-31`。
-- [ ] **DSK-017** [P2][可维护性] `advancedArgs` 未使用 — `desktop/internal/siteops/editor.go:509`（U1000）。
+- [x] **DSK-017** 移除未使用的 advancedArgs，保留新建和差异更新路径。
 - [ ] **DSK-018** [P2][可维护性] `FriendlyMessage` 84 行字符串匹配错误翻译 — `desktop/internal/cli/friendly.go:62` — CLI 输出结构化错误码后按码映射。
 - [ ] **DSK-019** [P2][可维护性] `view/state.go` 820 行、`siteops/editor.go` 868 行 — 拆文件。
 
@@ -481,7 +481,7 @@
 
 ### 11.4 依赖
 
-- [ ] **DEP-001** [P0][安全] `golang.org/x/net v0.61.0` 存在可达漏洞 GO-2026-7051 — `go.mod` — 升级至 ≥ v0.64.0（最新 v0.65.0）。
+- [x] **DEP-001** [P0][安全] `golang.org/x/net v0.61.0` 存在可达漏洞 GO-2026-7051 — `go.mod` — 升级至 ≥ v0.64.0（最新 v0.65.0）。
 - [ ] **DEP-002** [P1][依赖] `github.com/guardianwaf/guardianwaf v0.6.0 → v1.0.0`（主版本稳定） — `go.mod` — 评估 API 变化后升级（与 SAFE-004 关闭语义一起验证）。
 - [ ] **DEP-003** [P2][依赖] `github.com/klauspost/compress v1.17.2 → v1.21.0` — 落后多个小版本，含性能与安全修复。
 - [ ] **DEP-004** [P2][依赖] `github.com/mholt/acmez/v3 v3.1.7 → v3.2.0`。
@@ -499,7 +499,7 @@
 
 ### 12.1 测试缺口
 
-- [ ] **QA-001** [P1][测试] 关键协议解析缺 fuzz 测试 — `runtime/request`（`ParseHeader`、`ReadChunked`、`NormalizePath`）、`infra/jsonc` — 增加 `go test -fuzz` 目标，并把语料加入 `testdata/fuzz`。
+- [x] **QA-001** [P1][测试] 关键协议解析缺 fuzz 测试 — `runtime/request`（`ParseHeader`、`ReadChunked`、`NormalizePath`）、`infra/jsonc` — 增加 `go test -fuzz` 目标，并把语料加入 `testdata/fuzz`。
 - [ ] **QA-002** [P1][测试] 缺请求走私差分测试 — S-01 — 用多种 CL/TE 组合对比 fast-https 与上游的边界解析。
 - [ ] **QA-003** [P2][测试] 缺性能基准基线（M0） — performance-followup PERF-001/002 — 建立 Header 解析、静态、代理、gzip 的 benchmark 与 `wrk` 基线。
 - [ ] **QA-004** [P2][测试] 全量 `-race` 从未跑过（V2） — `cli-monitor-followup.md:34` — 纳入 CI。
@@ -522,14 +522,14 @@
 
 ### 12.3 必须实现 / 补齐的功能
 
-- [ ] **FEAT-001** [P1][功能缺失] 多上游 + 拨号失败切换（R8） — `docs/develop/plans/upstream-failover-plan.md` — 按该计划实施；先做“拨号失败试下一个”，再做被动健康检查与权重。
+- [x] **FEAT-001** [P1][功能缺失] 多上游 + 拨号失败切换（R8） — `docs/develop/plans/upstream-failover-plan.md` — 按该计划实施；先做“拨号失败试下一个”，再做被动健康检查与权重。
 - [ ] **FEAT-002** [P1][功能缺失] 可配置的代理超时：`proxy_connect_timeout`/`proxy_read_timeout`/`proxy_send_timeout` — `docs/nginx-core-gap.md` 第 3 节（当前读写固定 20 秒） — 按 location 配置（三端同步）。
-- [ ] **FEAT-003** [P1][功能缺失] 真实客户端 IP（`real_ip`） — 同 SAFE-006。
+- [x] **FEAT-003** [P1][功能缺失] 真实客户端 IP（`real_ip`） — 同 SAFE-006。
 - [ ] **FEAT-004** [P1][功能缺失] TLS 协议/套件/HSTS/OCSP — 同 CFG-015、CFG-016。
 - [ ] **FEAT-005** [P1][功能缺失] 内置日志轮转 + reopen — 同 INF-020、CLI-039。
 - [ ] **FEAT-006** [P2][功能缺失] 运行计数对外接口（连接数、状态码分布、上游耗时），可选 Prometheus `/metrics` — `docs/nginx-core-gap.md` “运行计数”行 — 当前只在进程内 `Snapshot`；至少在 `/runtime` 暴露，并评估 Prometheus 文本格式。
 - [ ] **FEAT-007** [P2][功能缺失] `proxy_cache_lock`、purge、stale — 同 CACHE-009/010/011。
-- [ ] **FEAT-008** [P2][功能缺失] 静态 ETag/If-Range/多段 Range/gzip_static — 同 STA-001~003、STA-010。
+- [ ] **FEAT-008** [P2][功能缺失] 静态 ETag/多段 Range/gzip_static — 同 STA-001、STA-003、STA-010。
 - [ ] **FEAT-009** [P2][功能缺失] 可配置重定向状态码 — 同 STA-013。
 - [ ] **FEAT-010** [P2][功能缺失] 可配置优雅停机时间 — 同 RT-067。
 - [ ] **FEAT-011** [P2][功能缺失] `cert renew` — 同 CLI-036。
@@ -547,9 +547,9 @@
 ### 12.4 文档
 
 - [x] **DOC-001** [P1][文档] `security-and-bugfix-plan.md` 状态与代码不符 — 已归档原计划并拆出 `security-and-bugfix-followup.md`（2026-12-23）。
-- [ ] **DOC-002** [P2][文档] `product-design-latest.md` 第 5 节与 `nginx-core-gap.md` 对 brotli 描述不一致 — 代码已支持 br 协商，以 `product-design-latest.md` 为准，更新 `nginx-core-gap.md` 第 2、4 节。
-- [ ] **DOC-003** [P1][文档] `AGENT.md` 硬规则 2 的路径与命令失效 — `AGENT.md:28,31` — `base_dir*.go` 实际在 `config/internal/model/`；要求执行的 `go test -tags=rpm -run TestPackageLayoutPaths ./config/` 在 `./config` 包里**匹配不到任何测试**（该测试位于 `config/internal/model/paths_layout_rpm_test.go:9`），守卫静默“通过” — 修正为 `go test -tags=rpm -run TestPackageLayoutPaths ./config/internal/model/`，并同步 `docs/develop/` 中相同命令。
-- [ ] **DOC-007** [P1][测试] 归档布局的逐字锁定测试不存在 — `AGENT.md:31` 声称 `config/paths_layout_test.go` 锁住归档布局，仓库中只有 rpm 版本 `config/internal/model/paths_layout_rpm_test.go` — 补一个 `!rpm` 布局的逐字断言测试，否则归档/Docker/Windows 路径变更无守卫。
+- [x] **DOC-002** 已按静态与代理实现核对 gzip 和 brotli 协商说明。
+- [x] **DOC-003** 已修正 AGENT.md 中的布局源码位置和测试命令。
+- [x] **DOC-007** 现有 config/internal/model/model_test.go 中的 TestArchiveLayoutPaths 已覆盖归档布局。
 - [x] **DOC-004** [P2][文档] `performance-slimming-plan.md` 中多项已修复未回写 — 已归档原计划并拆出 `performance-followup.md`（2026-12-23）。
 - [ ] **DOC-005** [P2][文档] 开发文档未说明 Linux 上测试需要 80 端口空闲（BASE-004 修复前） — `docs/develop/1-testing.md`。
 - [ ] **DOC-006** [P3][文档] 本文档每完成一批需同步 `docs/develop/README.md` 计划索引。

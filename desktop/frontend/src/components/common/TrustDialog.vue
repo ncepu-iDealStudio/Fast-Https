@@ -13,7 +13,7 @@ const { t } = useI18n();
 
 interface Guide {
   platform?: string; platformLabel?: string; risk?: string;
-  certPath?: string; keyPath?: string; exists?: boolean;
+  certPath?: string; keyPath?: string; dirPath?: string; exists?: boolean;
   steps?: string[]; command?: string;
 }
 
@@ -46,8 +46,9 @@ async function doImport(): Promise<void> {
 }
 
 async function openDir(): Promise<void> {
-  if (guide.value.certPath) {
-    try { await openConfigDir(guide.value.certPath); } catch (e) { error.value = messageOf(e); }
+  const target = guide.value.dirPath || guide.value.certPath;
+  if (target) {
+    try { await openConfigDir(target); } catch (e) { error.value = messageOf(e); }
   }
 }
 
@@ -71,6 +72,10 @@ async function copyCmd(): Promise<void> {
       <span class="badge" :class="guide.exists ? 'badge--ok' : 'badge--off'">
         {{ guide.exists ? t('dialog.trust.exists') : t('dialog.trust.missing') }}
       </span>
+    </div>
+
+    <div v-if="guide.keyPath" class="trust-path">
+      <span class="mono">{{ guide.keyPath }}</span>
     </div>
 
     <p class="field-note" v-html="t('dialog.trust.hint')" />

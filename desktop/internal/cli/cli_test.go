@@ -2,12 +2,29 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestDesktopRuntimeAlwaysLocal(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FASTHTTPS_RUNTIME_URL", "https://remote.invalid/runtime")
+	if err := os.WriteFile(Binary(dir), []byte("placeholder"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := command(context.Background(), dir, []string{"runtime", "status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := strings.Join(cmd.Environ(), "\n")
+	if strings.Contains(env, "remote.invalid") || !strings.Contains(env, "FASTHTTPS_RUNTIME_URL=http://127.0.0.1:9088/runtime") {
+		t.Fatal("desktop runtime URL is not local")
+	}
+}
 
 // TestEnvelopeVectors 用 testdata/envelopes.jsonl 逐条验证 --json 封套解析。
 //

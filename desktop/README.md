@@ -1,10 +1,10 @@
 # Fast-Https Desktop（Wails v3）
 
-本机图形化管理端。**单窗口 + 后台托盘**：从 Windows 开始菜单或 Linux 应用菜单点开；点窗口关闭按钮会弹窗询问「隐藏到后台 / 直接退出 / 取消」，隐藏后程序继续在托盘运行，左键单击托盘图标可显示／隐藏主界面，托盘右键菜单里的「退出」等同于「直接退出」。桌面端始终不接管 fast-https 服务进程。
+本机图形化管理端。**单窗口 + 后台托盘**：从 Windows 开始菜单或 Linux 应用菜单点开；点窗口关闭按钮会弹窗询问「隐藏到后台 / 直接退出 / 取消」，隐藏后程序继续在托盘运行，左键单击托盘图标可显示／隐藏主界面。弹窗里的「直接退出」默认只结束管理端进程，不停止服务与 Monitor；需要一并停服时勾选弹窗里的「同时停止 fast-https 服务与 Monitor」（默认不勾，停止失败会留在弹窗提示且不退出）。托盘菜单同时提供「退出管理端」（不停服）与「退出并停止本实例」（确认后依次停止 Agent、Monitor 和网站服务）。Windows 下从监控中心启动网站后，进入「智能运维」检查程序和采集状态，预览并启用本机只读诊断；只停 Agent 会保留网站和 Monitor，归属不明时请先通过原托管工具处理。详见[首次启用与退出](../docs/feature/22-ai-agent.md#windows-桌面首次启用)。
 
 - Wails v3 CLI：`v3.1.0`（`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`，`@latest` 指向周更稳定版，不跟 nightly）
 - 独立 Go module `fast-https-desktop`，**不 import 主项目的 `config` 包**，主项目 `go.mod` 不受影响
-- 前端：Vanilla JS + Vite，产物编译期 embed 进单文件可执行程序
+- 前端：Vue 3 + TypeScript + Pinia + Reka UI + Vite（`frontend/src`），产物编译期 embed 进单文件可执行程序
 - 视觉：亮色是文档式「运行报告」，暗色是深石墨「值班台」；导航只保留左侧一列，按钮为克制圆角，选中态用中性淡灰。侧边栏／顶栏与工作区靠底色差区分（无边框线），滚动条弱化为几乎不可见，日志列表占满剩余高度
 
 ## 环境
@@ -23,17 +23,18 @@
 
 如果窗口里看不到最新改动，先确认只有一份 Vite 在 9245，关掉旧窗口再重跑 `wails3 dev`。加 `-port 9246` 可以换端口另起一个实例。
 
-## 前端点击测试台（devtest/）
+## 前端验证
 
-改完前端想快速过一遍交互而不想起 Wails 窗口时，用 `frontend/devtest/` 的点击测试台：它把 `DesktopService` 换成 mock（`mock-service.js`，字段与 `internal/model` 的契约一致），用 Playwright（无头 Edge）把所有页面、弹窗与关键交互点一遍，逐屏截图到 `devtest/shots/`，并收集控制台错误与关键断言（如协议/端口联动生成 listen）。
+改完前端不启 Wails 窗口也能过一遍静态守卫（都已串进 `npm run build`）：
 
 ```powershell
-cd desktop\frontend\devtest
-npm install          # 只装 playwright，浏览器用本机 Edge，不下载
-node run.mjs         # 遍历 + 截图 + 断言，末尾打印通过汇总
+cd desktop\frontend
+npm run typecheck    # vue-tsc 零错误
+npm run i18n:check   # 两份字典 key 一致 + 代码引用全覆盖
+npm run build        # 上述两项 + Vite 生产构建
 ```
 
-`vite.config.mjs` 会劫持 `bindings/fast-https-desktop` 的导入指向 mock，所以跑的是真实前端代码。改了 DTO 契约（`internal/model`）要同步 `mock-service.js` 的样例数据。
+`frontend/devtest/` 目前只剩说明：mock `DesktopService` 的点击测试台（`run.mjs`）是 vanilla 前端时代的产物，已随旧代码删除；Vue 版本要补的是 Vitest 组件测试与 Playwright 关键路径用例，覆盖清单见 [REFACTOR-BASELINE.md](frontend/REFACTOR-BASELINE.md) 与 [devtest/README.md](frontend/devtest/README.md)。窗口交互、主题与 Wails GUI 本身仍需在桌面实机点一次。
 
 ## 构建
 
@@ -72,7 +73,7 @@ go build -tags production -trimpath -ldflags="-w -s -H windowsgui" -o bin/fast-h
 - **中英双语**：向导文案按系统语言切换。
 - **调样式工具**：`wizard.ps1 -SelfTest` 无头自检（XAML 与命名元素可加载）；`-PreviewPng x.png [-PreviewScreen welcome|working|done|error] [-Uninstall]` 把界面无头渲染成 PNG，改样式后截图留档，不用手点安装包。
 - **品牌图**：欢迎/完成页侧边图（164×314）与页眉图（150×57）由应用图标生成（`desktop/build/windows/nsis/gen-wizard-bitmaps.ps1`），供残留的 MUI 卸载页等场景使用。
-- **干净卸载**：先 taskkill 掉 `fast-https-monitor.exe` / `fast-https-desktop.exe` / `fast-https.exe` 三个进程（服务占着 exe、日志与 pid 时删不干净），再回收桌面/开始菜单快捷方式（含用户后加的 `*.lnk`）、注册表卸载项、WebView2 配置目录 `%APPDATA%\fast-https-desktop.exe`，最后删程序目录（连同 `config` / `logs` / `state`）。Linux 全量包共用主包脚本：`preremove.sh` 停进程，`postremove.sh` 仅在 `purge` / `rpm -e` 时清数据，`/etc/fast-https` 只删空目录（用户的 `.bak` 备份保留）。
+- **干净卸载**：安装器只检查目标目录的程序占用情况。先退出并停服，卸载时会回收桌面/开始菜单快捷方式（含用户后加的 `*.lnk`）、注册表卸载项、WebView2 配置目录 `%APPDATA%\fast-https-desktop.exe`，最后删程序目录（连同 `config` / `logs` / `state`）。Linux 全量包共用主包脚本：`preremove.sh` 停进程，`postremove.sh` 仅在 `purge` / `rpm -e` 时清数据，`/etc/fast-https` 只删空目录（用户的 `.bak` 备份保留）。
 
 这些语义由 `tests/packaging/desktop_nsi_test.go` 与 `postremove_test.go` 锁定。`wails3 task windows:create:nsis:installer` 产出的桌面端独立安装器（`desktop/build/windows/nsis/project.nsi`）暂仍是品牌化 MUI 向导，后续可平移到同一套自绘向导。
 
@@ -103,6 +104,8 @@ Win11 的圆角与阴影保留（`DisableFramelessWindowDecorations` 保持默�
 | 历史时间线 / 当前版本 / 差异 / 回滚 | `operation list` / `config versions`（只读当前 active）/ `config diff` / `config rollback`（`--version` 或 `--operation`） |
 | 运行概况 / 状态栏 / 启停重载 | `service status` / `start` / `stop` / `service reload` / `status` |
 | 运行快照卡片 | `runtime status` / `runtime stats` |
+| 监控中心窗口指标和主机资源 | `agent metrics --json`，通过智能运维核实当前实例和状态目录 |
+| 历史趋势 | `agent metrics history --since ... --until ... --limit 1000 --json`，跨页保留原始时间精度 |
 | 健康检查弹窗 | `diagnose` |
 | Monitor 卡片 | `monitor status` / `monitor events` |
 | 证书列表 / 检查 / ACME 设置 | `cert list` / `cert check` / `acme show` |
@@ -155,37 +158,41 @@ Win11 的圆角与阴影保留（`DisableFramelessWindowDecorations` 保持默�
 
 ```
 src/
-  main.js           入口：initI18n → 注入弹窗模板 → 各模块 init → 导航/动作/日志/窗口绑定 → 定时刷新
-  api.js            DesktopService 统一出口 + msgOf 错误提取
-  i18n.js           多语言机制：t() / applyStatic() / LANGS 注册表 / setLang()
-  locales/          zh-CN.js、en.js 两份字典（437 key，一一对应）；加语言 = 加一份字典 + 注册表一行
-  help-content.js   帮助文档内容（中英双语分节，命令输出实测）
-  state.js          跨模块共享状态（当前日志、日志游标、配置脏标记等）
-  theme.js          亮暗主题与五档中性色
-  router.js         工作区切换与按需加载（操作记录页拉当前版本、矩阵页刷新面板、证书页拉 ACME）
-  refresh.js        概览 2s / 明细 15s 拉取编排
-  actions.js        data-action 按钮统一入口
-  account-menu.js   左下角账户菜单（外观、语言、设置、托盘、帮助）
-  ui/dom.js         $ / $$ / bind / esc / toast / localStorage
-  ui/icons.js       统一线性图标集（24×24 描边 SVG，一处维护；静态页挂 data-ic，动态渲染调 iconSVG）
-  ui/events.js      概览「最近事件」：操作记录（operation list/get）+ 本机动态时间线
-  pages/            overview / details / config / logs / panels 五个页面模块
-                    （panels.js = 运行快照、Monitor、ACME 三块卡片，手动刷新）
-  dialogs/          close / confirm / site / trust / diagnose / certcheck / help 七个弹窗
-  styles/           base / layout / components / pages（变量、骨架、组件、页面）
+  main.ts                 入口：createApp + Pinia + i18n，挂载 App.vue
+  App.vue                 页面编排：按 pane 切换视图，各视图自行取数与轮询
+  components/layout/      AppLayout（顶栏 + 侧栏 + 状态栏）、Sidebar、TitleBar、navItems
+  components/common/      AccountMenu、CloseDialog、ConfirmDialog、SiteDialog、HelpDialog、
+                          DiagnoseDialog、CertCheckDialog、TrustDialog、SplashCurtain、PhilosophyWhisper
+  components/ui/          FhButton / FhDialog / FhField（ReKa UI 原语 + 自定义样式）
+  views/monitor/          监控中心（HeroCard、MetricCards、HealthPanel、EventPanel、DetailPanel）
+  views/sites/            站点列表与详情弹窗
+  views/cache/            缓存区增删改
+  views/certs/            证书列表与检查
+  views/logs/             日志查询（筛选工具栏 + 表格）
+  views/operations/       操作记录、版本对比与回滚
+  views/audit/            只读操作审计
+  views/settings/         主配置表单（ConfigField 分组渲染）
+  composables/            useI18n、usePolling、commandLabel
+  content/                philosophy / quips 装饰文案
+  i18n/                   config.ts（LANGS 注册表）、index.ts、locales/zh-CN.ts、en-US.ts
+  services/api/           base.ts（bindings 唯一入口）+ app / site / cache / cert / log / overview / command
+  stores/                 Pinia：app（外观/页面）、overview、sites、certs
+  types/                  model / config / i18n 契约类型
+  utils/format.ts         时间、大小等展示格式化
+  assets/styles/          base / layout / components / views 分层样式（组件内不写 <style>）
 scripts/
-  i18n-check.mjs    字典一致性 / key 覆盖 / 裸中文 / 语言切换冒烟自查（npm run i18n:check）
+  i18n-check.mjs          字典一致性 / key 覆盖自查（npm run i18n:check）
 ```
 
-弹窗与账户菜单的 HTML 不再写在根 `index.html` 里，而是由各自模块导出 `template`，入口在挂载时注入 `body` 末尾；事件绑定与业务逻辑仍留在对应模块。这样单文件不会随功能增加而膨胀，改某个页面或弹窗只需看一个文件。
+弹窗都是 Vue 单文件组件，由父组件按需挂载，没有「往根 `index.html` 注入模板」的步骤；各视图自己持有筛选、分页与轮询状态，跨页共享的只有 `stores/` 下的偏好与概览数据。
 
 普通页面的数据走 `DesktopService` 的专用方法（映射成对应 CLI 命令）；补充面板（运行快照、Monitor、操作记录、健康检查、证书检查、ACME、配置历史/差异/回滚）直接走 `RunCommand(args)` 通用转交，按命令渲染 CLI 的 data 原样 JSON，桌面端不再为每个命令定义一份结构体。
 
 ## 多语言
 
-界面文案全部走 `t('key')`（静态 HTML 挂 `data-i18n` 系列属性，动态渲染在函数里调 `t()`），字典在 `src/locales/`，中英各一份、key 一一对应，`npm run i18n:check` 自查一致性与覆盖率（已串进 `npm run build`）。切换语言在左下角「本机管理」→「语言」，写入 `localStorage` 后**原地重渲染**（`applyStatic` 重刷静态文案 + `onLangChange` 回调让各模块用缓存数据重绘），不整窗重载、不闪屏。
+界面文案全部走 Vue I18n 的 `t('key')`，字典在 `src/i18n/locales/`（`zh-CN.ts` / `en-US.ts`），两份 key 一一对应，`npm run i18n:check` 校验一致性与代码引用覆盖（已串进 `npm run build`）。语言清单由 `src/i18n/config.ts` 的 `LANGS` 注册表声明；切换语言在左下角「本机管理」→「语言」，写入 `localStorage` 后**原地重渲染**（`switchLang` 触发响应式刷新），不整窗重载、不闪屏，同时通过 `SetLanguage` 通知 Go 侧错误翻译跟随界面语言。
 
-**加一种语言只加一个文件**：复制 `locales/zh-CN.js` 翻译成 `locales/ja.js`，在 `i18n.js` 的 `LANGS` 注册表加一行即可，业务代码零改动；缺 key 时回落中文再回落 key 原文。帮助文档内容（`help-content.js`）按语言分节数组，同样加一份即可。语言无关的内容（CLI 命令、JSON 字段、路径、mono 块）不进字典；Go 后端返回的数据文本由后端文案负责，前端不二次翻译。
+**加一种语言**：复制一份 TS 字典 + 在 `LANGS` 注册表与 `Lang` 类型里各加一行即可，业务代码零改动；缺 key 时回落中文再回落 key 原文。帮助文档内容内嵌在 `components/common/HelpDialog.vue` 的分节数组里，按语言各写一份。语言无关的内容（CLI 命令、JSON 字段、路径、mono 块）不进字典；Go 后端返回的数据文本由后端文案负责，前端不二次翻译。
 
 ## 主题
 
@@ -193,8 +200,8 @@ scripts/
 
 「开机自启动」是菜单里的勾选项，状态直接读注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（不落 `localStorage`，每次打开菜单刷新）；勾选写入当前用户自启项，值为桌面端自身路径加 `--tray`，登录后只驻留托盘、不弹主窗口。写入失败时菜单底部回显系统错误，勾选态保持原样。
 
-「帮助文档」在**应用内弹窗**展示（左目录 + 右正文，中英双语，内容在 `src/help-content.js`，命令输出都是实测过的），不再跳浏览器；弹窗底部的「完整命令参考…」才用系统浏览器打开发行包里的 `docs/usage.html`。顶部工具按钮与左侧「设置」导航项已移除，统一从本机管理菜单进入。
+「帮助文档」在**应用内弹窗**展示（左目录 + 右正文，中英双语，内容内嵌在 `src/components/common/HelpDialog.vue`，命令输出都是实测过的），不再跳浏览器；弹窗底部的「完整命令参考…」才用系统浏览器打开发行包里的 `docs/usage.html`。顶部工具按钮与左侧「设置」导航项已移除，统一从本机管理菜单进入。
 
-「启动／停止服务」与「重载配置」（`service reload` 受控重载）在概览页「运行概况」卡片右上；底部状态栏固定在窗口下沿，只放运行状态、pid、监听探测结果、刷新时间与两个图标按钮。版本号只在侧边栏显示一次，不在状态栏或账户菜单里重复。站点／证书／日志页不再重复页面标题，说明文字直接铺在卡片里；窗口不显示页面大标题，内容直接从顶部铺满。站点页的启停、删除与编辑都走 `site` 命令的配置事务（可回滚、自动 reload），主配置内联站点不在列表里。
+「启动／停止服务」与「重载配置」（`service reload` 受控重载）在监控中心的服务卡右上；底部状态栏固定在窗口下沿，只放运行状态、pid、监听探测结果、刷新时间与两个图标按钮。版本号只在侧边栏显示一次，不在状态栏或账户菜单里重复。站点／证书／日志页不再重复页面标题，说明文字直接铺在卡片里；窗口不显示页面大标题，内容直接从顶部铺满。站点页的启停、删除与编辑都走 `site` 命令的配置事务（可回滚、自动 reload），主配置内联站点不在列表里。
 
 **选中／激活态一律用中性色**：亮色是淡淡的灰，暗色是略亮的灰。正常、告警、危险三种语义色独立，不随主题变化。

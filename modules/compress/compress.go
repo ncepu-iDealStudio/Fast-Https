@@ -17,6 +17,10 @@ var gzipWriterPool = sync.Pool{
 	New: func() interface{} { return gzip.NewWriter(io.Discard) },
 }
 
+var brotliWriterPool = sync.Pool{
+	New: func() interface{} { return brotli.NewWriterLevel(io.Discard, brotliLevel) },
+}
+
 // brotliLevel 是在线压缩的质量级别：体积比 gzip 默认级别更小，
 // 又不落到 9-11 级那种只适合离线预压缩的 CPU 成本。
 const brotliLevel = 4
@@ -33,7 +37,12 @@ func CompressReader(r io.Reader, encoding string) ([]byte, error) {
 	var b bytes.Buffer
 	switch encoding {
 	case "br":
-		w := brotli.NewWriterLevel(&b, brotliLevel)
+		w := brotliWriterPool.Get().(*brotli.Writer)
+		w.Reset(&b)
+		defer func() {
+			w.Reset(io.Discard)
+			brotliWriterPool.Put(w)
+		}()
 		if _, err := io.Copy(w, r); err != nil {
 			_ = w.Close()
 			return nil, err
@@ -43,8 +52,11 @@ func CompressReader(r io.Reader, encoding string) ([]byte, error) {
 		}
 	case "gzip":
 		gz := gzipWriterPool.Get().(*gzip.Writer)
-		defer gzipWriterPool.Put(gz)
 		gz.Reset(&b)
+		defer func() {
+			gz.Reset(io.Discard)
+			gzipWriterPool.Put(gz)
+		}()
 		if _, err := io.Copy(gz, r); err != nil {
 			_ = gz.Close()
 			return nil, err

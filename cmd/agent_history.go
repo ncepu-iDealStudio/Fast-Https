@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fast-https/cmd/internal/cli"
 	"fast-https/management/agentview"
@@ -153,6 +155,99 @@ func resolveTask(dir, taskID, outcome string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func newAgentAlertsCmd() *cobra.Command {
+	var limit int
+	c := &cobra.Command{
+		Use:          "alerts",
+		Short:        cli.T("查看告警通知投递队列与状态", "list alert delivery records and statuses"),
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir, _ := cmd.Flags().GetString("state-dir")
+			rows, err := agentview.ListAlerts(agentview.ResolveDir(dir), limit)
+			if errors.Is(err, agentview.ErrFilter) {
+				return cli.UsageError(errors.New("--limit must be 1..200"))
+			}
+			if err != nil {
+				return err
+			}
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.alerts", map[string]any{"alerts": rows}, nil)
+			}
+			for _, a := range rows {
+				fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.EventAt, a.Incident, a.Phase, a.Kind, a.Status)
+			}
+			return nil
+		},
+	}
+	c.Flags().IntVar(&limit, "limit", 50, cli.T("返回条数，1 到 200", "result limit, 1 to 200"))
+	return c
+}
+
+func newAgentNoteCmd() *cobra.Command {
+	var yes bool
+	var text string
+	c := &cobra.Command{
+		Use:          "note <task-id>",
+		Short:        cli.T("为指定故障任务追加一条人工备注（保留原始证据）", "append a manual note to an incident task without modifying evidence"),
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			clean := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(text))
+			if !yes || clean == "" || utf8.RuneCountInString(clean) > 500 {
+				return cli.UsageError(errors.New("--yes and non-empty --text (<= 500 chars) are required"))
+			}
+			dir, _ := cmd.Flags().GetString("state-dir")
+			id, at, err := appendTaskNote(agentview.ResolveDir(dir), args[0], clean)
+			if err != nil {
+				return err
+			}
+			if cli.JSONMode(cmd) {
+				return cli.EmitOK(cmd, "agent.note", map[string]any{"id": id, "task_id": args[0], "at": at, "actor": "local"}, nil)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\n", id, at, args[0])
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&yes, "yes", false, cli.T("确认写入人工备注", "confirm appending the manual note"))
+	c.Flags().StringVar(&text, "text", "", cli.T("备注内容（最多 500 字）", "note text (max 500 chars)"))
+	return c
+}
+
+func appendTaskNote(dir, taskID, note string) (int64, string, error) {
+	path := filepath.Join(dir, "agent.db")
+	if _, err := os.Stat(path); err != nil {
+		if os.IsNotExist(err) {
+			return 0, "", &cli.CLIError{Command: "agent.note", Code: cli.CodeNotFound, Message: "agent state not found"}
+		}
+		return 0, "", err
+	}
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()+"?mode=rw")
+	if err != nil {
+		return 0, "", err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err = db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return 0, "", err
+	}
+	var exists int
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_task WHERE task_id=?", taskID).Scan(&exists); err != nil {
+		return 0, "", err
+	}
+	if exists == 0 {
+		return 0, "", &cli.CLIError{Command: "agent.note", Code: cli.CodeNotFound, Message: "task not found"}
+	}
+	at := time.Now().UTC().Format(time.RFC3339)
+	payload, _ := json.Marshal(map[string]string{"actor": "local", "note": note})
+	res, err := db.Exec("INSERT INTO agent_audit(at,task_id,kind,payload_json) VALUES(?,?,'note',?)", at, taskID, string(payload))
+	if err != nil {
+		return 0, "", err
+	}
+	id, _ := res.LastInsertId()
+	return id, at, nil
 }
 
 // Operation records retain their own lifecycle. The audit links them to the

@@ -9,6 +9,7 @@ import (
 )
 
 func newAgentMetricsCmd() *cobra.Command {
+	var siteFilter string
 	c := &cobra.Command{
 		Use:          "metrics",
 		Short:        cli.T("查看 Agent 最新运行指标和采样状态", "show the latest agent metrics and sample freshness"),
@@ -19,6 +20,23 @@ func newAgentMetricsCmd() *cobra.Command {
 			m, err := agentview.ReadMetrics(agentview.ResolveDir(dir))
 			if err != nil {
 				return &cli.CLIError{Command: "agent.metrics", Code: cli.CodeInternal, Message: err.Error(), Cause: err}
+			}
+			// 按 --site 筛选时，严格匹配站点键，找不到时返回空站点集合，绝不回退成整套实例指标。
+			if siteFilter != "" {
+				matched := make([]agentview.SiteMetricsView, 0, 1)
+				if m.ServiceMetrics != nil && m.Sites != nil {
+					for _, s := range m.Sites.Sites {
+						if s.SiteKey == siteFilter {
+							matched = append(matched, s)
+							break
+						}
+					}
+					m.Sites = &agentview.SitesMetrics{
+						ConfigGeneration: m.Sites.ConfigGeneration,
+						Truncated:        m.Sites.Truncated,
+						Sites:            matched,
+					}
+				}
 			}
 			if cli.JSONMode(cmd) {
 				return cli.EmitOK(cmd, "agent.metrics", m, nil)
@@ -90,10 +108,27 @@ func newAgentMetricsCmd() *cobra.Command {
 						fmt.Fprintf(w, "latency (n=%d): P50 %s  P95 %s  P99 %s\n", h.Samples, value(h.P50), value(h.P95), value(h.P99))
 					}
 				}
+				if m.Sites != nil {
+					if len(m.Sites.Sites) == 0 && siteFilter != "" {
+						fmt.Fprintf(w, "site: %s (not found)\n", siteFilter)
+					}
+					for _, s := range m.Sites.Sites {
+						qps := "-"
+						if s.QPS != nil {
+							qps = fmt.Sprintf("%.2f", *s.QPS)
+						}
+						errPct := "-"
+						if s.ErrorRatio != nil {
+							errPct = fmt.Sprintf("%.2f%% (%d/%d)", 100**s.ErrorRatio, s.Responses5xx, s.Completed)
+						}
+						fmt.Fprintf(w, "site %s: active=%d  total=%d  qps=%s  5xx=%s\n", s.SiteKey, s.ActiveRequests, s.RequestsTotal, qps, errPct)
+					}
+				}
 			}
 			return nil
 		},
 	}
+	c.Flags().StringVar(&siteFilter, "site", "", cli.T("按站点键筛选实时指标（如 api.example.com:443）", "filter live metrics by site key"))
 	c.AddCommand(newMetricsHistoryCmd())
 	return c
 }

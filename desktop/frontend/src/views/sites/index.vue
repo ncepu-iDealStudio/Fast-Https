@@ -6,10 +6,15 @@ import { useI18n } from '../../composables/useI18n';
 import { usePolling } from '../../composables/usePolling';
 import { useSitesStore } from '../../stores/sites';
 import { useOverviewStore } from '../../stores/overview';
+import { useAppStore } from '../../stores/app';
+import { agentControl } from '../../services/api/agent';
+import { runCommand } from '../../services/api/command';
+import type { Metrics, SitesSummary } from '../monitor/metrics';
 import FhButton from '../../components/ui/FhButton.vue';
 import PageTitle from '../../components/common/PageTitle.vue';
 import SiteDialog from '../../components/common/SiteDialog.vue';
 import SiteList from './components/SiteList.vue';
+import SiteMetrics from '../monitor/components/SiteMetrics.vue';
 import ConfirmDialog from '../../components/common/ConfirmDialog.vue';
 import { openConfigDir } from '../../services/api/app';
 import { messageOf } from '../../services/api/base';
@@ -17,6 +22,8 @@ import { messageOf } from '../../services/api/base';
 const { t } = useI18n();
 const sites = useSitesStore();
 const overview = useOverviewStore();
+const app = useAppStore();
+const liveSites = ref<SitesSummary | undefined>(undefined);
 const busyIds = ref<string[]>([]);
 function setBusy(id: string, on: boolean): void {
   busyIds.value = on ? [...busyIds.value, id] : busyIds.value.filter((x) => x !== id);
@@ -41,8 +48,39 @@ const filteredSites = computed(() => {
 /** 服务是否在运行：停止时链接灰化。 */
 const serverUp = computed(() => overview.data?.running ?? false);
 
+const filteredLiveSites = computed<SitesSummary | undefined>(() => {
+  const summary = liveSites.value;
+  if (!summary) return undefined;
+  const q = query.value.trim().toLowerCase();
+  if (!q) return summary;
+  return {
+    ...summary,
+    sites: summary.sites.filter((s) =>
+      [s.site_key, s.server_name, s.port, ...(s.upstreams ?? [])].join(' ').toLowerCase().includes(q)),
+  };
+});
+
+async function refreshLiveSites(): Promise<void> {
+  try {
+    const p = await agentControl('inspect').catch(() => undefined);
+    if (!p?.Verified || p.Agent !== 'managed' || p.Heartbeat !== 'online' || !p.StateDir) {
+      liveSites.value = undefined;
+      return;
+    }
+    const res = await runCommand(['agent', 'metrics', '--state-dir', p.StateDir]).catch(() => null);
+    const m = res?.data as Metrics | undefined;
+    if (m?.monitor_status === 'fresh' && m.collection === 'ok' && m.server?.pid === overview.data?.pid) {
+      liveSites.value = m.sites;
+    } else {
+      liveSites.value = undefined;
+    }
+  } catch {
+    liveSites.value = undefined;
+  }
+}
+
 // 站点列表随配置事务变化，15 秒刷新一次；窗口隐藏时自动暂停。
-usePolling(() => { void sites.refresh(); }, 15000, computed(() => true));
+usePolling(() => { void sites.refresh(); void refreshLiveSites(); }, 15000, computed(() => true));
 
 function openAdd(): void {
   editingId.value = undefined;
@@ -136,6 +174,15 @@ async function onOpen(url: string): Promise<void> {
       :items="filteredSites" :loading="sites.loading" :server-up="serverUp" :busy-ids="busyIds"
       :filtered="query.trim().length > 0"
       @edit="openEdit" @toggle="onToggle" @delete="askDelete" @copy="onCopy" @open="onOpen"
+    />
+
+    <SiteMetrics
+      v-if="filteredLiveSites && filteredLiveSites.sites.length"
+      :summary="filteredLiveSites"
+      :compact="true"
+      :title="t('metrics.sites.liveRuntime')"
+      @select-site="(key) => key && app.openMonitorForSite(key)"
+      @open-logs="(host) => app.openLogsForHost(host)"
     />
 
     <SiteDialog v-model:open="dialogOpen" :editing-id="editingId" @saved="onSaved" />

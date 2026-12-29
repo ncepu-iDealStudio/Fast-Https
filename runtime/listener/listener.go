@@ -3,7 +3,6 @@ package listener
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
 	"fast-https/config"
 	"fast-https/infra/logging"
@@ -54,9 +53,11 @@ type ListenCfg struct {
 	ProxyPeers     []string
 	ProxySetHeader []config.Header
 	ProxySSL       config.ProxySSL
+	ProxyUpstream  config.ProxyUpstream
 	ProxyCache     string
 	AppFireWall    []string
 	ReWrite        string
+	ReWriteStatus  int
 
 	Limit config.PathLimit
 	Auth  config.PathAuth
@@ -195,11 +196,16 @@ func (l *Listener) Cfgs() []ListenCfg {
 // default_server：Host 不匹配任何 server_name 时用它，否则用 IP 或
 // 别名访问会整站 404。Cfg 按配置顺序追加，首项即第一个 server 块。
 func (l *Listener) DefaultHosts() []ListenCfg {
-	cfgs := l.Cfgs()
-	if len(cfgs) == 0 {
+	if s := l.cur.Load(); s != nil {
+		if len(s.Cfg) == 0 {
+			return nil
+		}
+		return s.HostMap[s.Cfg[0].ServerName]
+	}
+	if len(l.Cfg) == 0 {
 		return nil
 	}
-	return l.Hosts()[cfgs[0].ServerName]
+	return l.HostMap[l.Cfg[0].ServerName]
 }
 
 // BeginRequest 标记该端口上一条请求开始处理。
@@ -252,10 +258,9 @@ func FindOldPorts() []string {
 	// 这里与证书热替换等读取方并发，不能读半截切片。
 	for _, item := range SnapshotListeners() {
 		if !slices.Contains(Ports, item.Port) {
-			// always true
 			Ports = append(Ports, item.Port)
 		} else {
-			logging.ConsoleLog.Fatal().Msg("find current ports error")
+			logging.ConsoleLog.Error().Str("port", item.Port).Msg("duplicate active listener port detected; deduplicating")
 		}
 	}
 	return Ports
@@ -355,15 +360,16 @@ func processListenData(lisInfos *[]*Listener) {
 				if len(names) == 0 {
 					names = []string{""}
 				}
-				data.ServerName = names[0] + ":" + eachlisten.Port
+				data.ServerName = strings.ToLower(names[0]) + ":" + eachlisten.Port
 				for _, alias := range names[1:] {
-					data.Aliases = append(data.Aliases, alias+":"+eachlisten.Port)
+					data.Aliases = append(data.Aliases, strings.ToLower(alias)+":"+eachlisten.Port)
 				}
 				data.Type = paths.PathType
 				data.ProxyAddr = paths.ProxyData
 				data.ProxyPassPath = paths.ProxyPassPath
 				data.ProxySetHeader = paths.ProxySetHeader
 				data.ProxySSL = paths.ProxySSL
+				data.ProxyUpstream = paths.ProxyUpstream
 				data.ProxyPeers = append([]string(nil), paths.ProxyPeers...)
 				data.AppFireWall = paths.AppFireWall
 				data.Limit = paths.Limit
@@ -373,7 +379,15 @@ func processListenData(lisInfos *[]*Listener) {
 				data.StaticIndex = paths.Index
 				data.ErrorNotFound = paths.ErrorNotFound
 				data.ErrorProxy = paths.ErrorProxy
-				data.SSL = SSLkv{server.SSLCertificate, server.SSLCertificateKey}
+				sslCert, sslKey := server.SSLCertificate, server.SSLCertificateKey
+				if sslCert == "" && sslKey == "" && (eachlisten.LisType == 1 || eachlisten.LisType == 10) {
+					normPrimary := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(names[0]), "."))
+					if normPrimary != "" {
+						sslCert = filepath.Join(config.CERT_DIR, normPrimary) + ".pem"
+						sslKey = filepath.Join(config.CERT_DIR, normPrimary) + "-key.pem"
+					}
+				}
+				data.SSL = SSLkv{sslCert, sslKey}
 				// 多域名：其余域名的证书按 config/cert/<domain>.pem 兜底路径加载，
 				// ACME 每个域名分别申请一张证书，certPaths 也按此路径落盘。
 				for _, alias := range names[1:] {
@@ -390,6 +404,7 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ZipMinLength = paths.ZipMinLength
 				data.ZipSkipTypes = paths.ZipSkipTypes
 				data.ReWrite = paths.Rewrite
+				data.ReWriteStatus = paths.RewriteStatus
 				data.ProxyCache = paths.ProxyCache
 				data.AllowMethods = paths.AllowMethods
 				data.ForwardedForMaxHops = proxy.ForwardedForMaxHops
@@ -441,11 +456,8 @@ func ListenWithCfg() []*Listener {
 	processHostMap(&CurrLisinfos)
 
 	for _, each := range CurrLisinfos {
-		ctx, cancel := context.WithCancel(context.Background())
-		each.Ctx = ctx
-		each.Cancel = cancel
 		each.openListener()
-		each.publish()
+		each.replaceCtx()
 	}
 
 	setListeners(CurrLisinfos)
@@ -564,16 +576,16 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 		certs = newCertSet()
 	}
 	if err := certs.replace(lisdata); err != nil {
-		logging.ConsoleLog.Debug().Msgf("Error load cert: %s", err.Error())
-	} else {
-		logging.ConsoleLog.Info().Msgf("Automatically load certificate for %s", laddr)
+		logging.ConsoleLog.Error().Msgf("Error load cert for %s: %s", laddr, err.Error())
+		return nil, err
 	}
+	logging.ConsoleLog.Info().Msgf("Automatically load certificate for %s", laddr)
 
 	tlsConfig := &tls.Config{
 		GetCertificate: certs.get,
 		Time:           time.Now,
-		Rand:           rand.Reader,
 	}
+	config.Current().TLS.ApplyToTLSConfig(tlsConfig)
 	if h2 {
 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 	}

@@ -39,7 +39,7 @@ type parsedSite struct {
 	certKey string
 }
 
-// parseSiteInput 做快速校验并归一化。域名即 CLI 的站点名（文件名主干），
+// parseSiteInput 做快速校验并归一化。站点名以创建事务返回的文件名为准，
 // 多域名时空格分隔（nginx 风格），第一个是主域名。
 func parseSiteInput(in SiteInput) (parsedSite, error) {
 	var p parsedSite
@@ -128,7 +128,7 @@ var (
 
 const defaultZipMinLength = 1024
 
-// planAdd 把弹窗输入翻译成 CLI 参数：site add 建站（域名即文件名），
+// planAdd 把弹窗输入翻译成 CLI 参数：site add 建站，
 // 多域名时再用 site update --server-name 补全 server_name。
 func planAdd(in SiteInput) ([][]string, error) {
 	p, err := parseSiteInput(in)
@@ -209,9 +209,12 @@ func AddSite(dir string, in SiteInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	primary := strings.Fields(in.Name)[0]
+	primary := strings.ToLower(strings.Fields(in.Name)[0])
 	var msgs []string
-	for _, args := range plan {
+	for i, args := range plan {
+		if i > 0 && args[1] == "update" {
+			args[2] = primary
+		}
 		data, err := runSite(dir, args...)
 		if err != nil {
 			if len(msgs) > 0 {
@@ -219,6 +222,12 @@ func AddSite(dir string, in SiteInput) (string, error) {
 				return "", fmt.Errorf("补充站点配置失败（已回滚新建站点）：%w", err)
 			}
 			return "", err
+		}
+		// 同域名跨端口时返回的名称带端口后缀。补写和回滚都只能作用于新文件。
+		if i == 0 {
+			if name := cli.Str(cli.AsMap(data), "site_name"); name != "" {
+				primary = name
+			}
 		}
 		msgs = append(msgs, txnMessage(data, "创建", primary))
 	}
@@ -502,29 +511,6 @@ func planAdvanced(cur SiteDetail, in SiteInput) ([]string, bool) {
 	return args, changed
 }
 
-// advancedArgs 把高级配置**全部**翻成参数，不做「和当前值比」的过滤。
-//
-// 编辑站点用它：没有「当前详情」可比时，传什么就该写什么。
-// 新建站点不走这里——压缩已随 site add 写入，其余字段由 nonZipAdvancedArgs 补齐。
-func advancedArgs(in SiteInput) []string {
-	var args []string
-	args = append(args, zipArgs(in.Zip)...)
-	if in.ZipMinLength > 0 {
-		args = append(args, "--zip-min-length", strconv.Itoa(in.ZipMinLength))
-	}
-	if len(in.ZipSkipTypes) > 0 {
-		args = append(args, zipSkipTypesArgs(in.ZipSkipTypes)...)
-	}
-	if p := strings.TrimSpace(in.SymlinkPolicy); p != "" {
-		args = append(args, "--symlink-policy="+p)
-	}
-	args = append(args, limitArgs(in)...)
-	args = append(args, authArgs(in)...)
-	args = append(args, cacheZoneArgs(in)...)
-	return args
-}
-
-// nonZipAdvancedArgs 是 advancedArgs 里除压缩与缓存区以外的部分。
 // 新建站点时压缩与缓存区直接随 site add 写入，剩下的字段才需要补 site update。
 func nonZipAdvancedArgs(in SiteInput) []string {
 	var args []string

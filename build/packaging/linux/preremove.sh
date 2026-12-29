@@ -28,7 +28,7 @@ is_our_process() {
     # /proc/PID/exe 读不到时（容器、权限受限）退回比对 argv[0]。
     _cmd=$(tr '\0' ' ' <"/proc/$_pid/cmdline" 2>/dev/null) || _cmd=""
     case "$_cmd" in
-        "$BIN " | "$BIN" | "$MON " | "$MON" | "$AGT " | "$AGT") return 0 ;;
+        "$BIN "* | "$BIN" | "$MON "* | "$MON" | "$AGT "* | "$AGT") return 0 ;;
     esac
     return 1
 }

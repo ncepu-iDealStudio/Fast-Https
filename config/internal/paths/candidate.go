@@ -49,6 +49,11 @@ func ResolveCandidateRoot(path string) (string, error) {
 }
 
 func containsDotDot(path string) bool {
+	for _, seg := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
 	cleaned := filepath.ToSlash(filepath.Clean(path))
 	for _, part := range strings.Split(cleaned, "/") {
 		if part == ".." {
@@ -58,7 +63,7 @@ func containsDotDot(path string) bool {
 	return false
 }
 
-// WithinRoot 要求 target 解析后仍落在 root 内。符号链接指向目录外时失败。
+// WithinRoot 要求 target 解析后仍落在 root 内。符号链接（含悬空链接）指向目录外时失败。
 func WithinRoot(root, target string) error {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -68,8 +73,14 @@ func WithinRoot(root, target string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrCandidatePath, err)
 	}
-	rootEval := evalExisting(rootAbs)
-	targetEval := evalExisting(targetAbs)
+	rootEval, err := evalExistingStrict(rootAbs)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCandidatePath, err)
+	}
+	targetEval, err := evalExistingStrict(targetAbs)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCandidatePath, err)
+	}
 	rel, err := filepath.Rel(rootEval, targetEval)
 	if err != nil {
 		return fmt.Errorf("%w: %s is outside candidate tree", ErrCandidatePath, target)
@@ -81,13 +92,29 @@ func WithinRoot(root, target string) error {
 	return nil
 }
 
-func evalExisting(p string) string {
+// evalExistingStrict 展开已存在路径的符号链接；若遇到悬空符号链接则解析其 link target
+// 而非静默退回表面路径，防止悬空链接绕过 WithinRoot 检查。
+func evalExistingStrict(p string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		return resolved
+		return resolved, nil
+	}
+	if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		linkTarget, rerr := os.Readlink(p)
+		if rerr != nil {
+			return "", rerr
+		}
+		if !filepath.IsAbs(linkTarget) {
+			linkTarget = filepath.Join(filepath.Dir(p), linkTarget)
+		}
+		return filepath.Clean(linkTarget), nil
 	}
 	dir := filepath.Dir(p)
 	if dir == p {
-		return filepath.Clean(p)
+		return filepath.Clean(p), nil
 	}
-	return filepath.Join(evalExisting(dir), filepath.Base(p))
+	parentEval, err := evalExistingStrict(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parentEval, filepath.Base(p)), nil
 }

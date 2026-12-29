@@ -2,6 +2,7 @@
 /** 单个配置字段：按 fieldSpec.type 选控件，值由父级 values 驱动。 */
 import { computed, ref, watch } from 'vue';
 import { Plus, Minus, X, FolderOpen, CircleAlert } from '@lucide/vue';
+import FhSelect from '../../../components/ui/FhSelect.vue';
 import { useI18n } from '../../../composables/useI18n';
 import type { ConfigField as Field } from '../../../types/config';
 
@@ -12,7 +13,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   change: [v: string];
-  browse: [];
+  browse: [rowIdx?: number];
 }>();
 const { t } = useI18n();
 
@@ -132,18 +133,20 @@ function delRow(i: number): void {
         <span>{{ t('settings.formOn') }}</span>
       </label>
       <!-- 下拉 -->
-      <select v-else-if="field.type === 'select'" :value="value"
-              @change="emit('change', ($event.target as HTMLSelectElement).value)">
-        <option v-for="o in (field.options ?? [])" :key="o" :value="o">
-          {{ o === '' ? t('settings.formUnset') : o }}
-        </option>
-      </select>
+      <FhSelect
+        v-else-if="field.type === 'select'"
+        :model-value="value"
+        :options="(field.options ?? []).map((o) => ({ value: o, label: o === '' ? t('settings.formUnset') : o }))"
+        :aria-label="field.label"
+        full-width
+        @update:model-value="(v) => emit('change', v)"
+      />
       <!-- 路径列表 -->
       <div v-else-if="field.type === 'pathlist'" class="path-list">
         <div v-for="(row, i) in rows" :key="i" class="path-row">
           <input type="text" :value="row" spellcheck="false" :placeholder="placeholder"
                  @input="setRow(i, ($event.target as HTMLInputElement).value)" />
-          <button class="icon-btn" :title="t('settings.browse')" :aria-label="t('settings.browse')" @click="emit('browse')"><FolderOpen :size="13" /></button>
+          <button class="icon-btn" :title="t('settings.browse')" :aria-label="t('settings.browse')" @click="emit('browse', i)"><FolderOpen :size="13" /></button>
           <button class="icon-btn" :title="t('common.delete')" :aria-label="t('common.delete')" @click="delRow(i)"><X :size="13" /></button>
         </div>
         <button class="icon-btn" :title="t('settings.pathAdd')" :aria-label="t('settings.pathAdd')" @click="addRow"><Plus :size="13" /></button>

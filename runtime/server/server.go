@@ -17,7 +17,10 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -36,6 +39,7 @@ type Server struct {
 	Listens []*listener.Listener
 
 	connWg   sync.WaitGroup
+	wgAdded  atomic.Bool
 	mu       sync.Mutex
 	stopping bool
 	stopOnce sync.Once
@@ -65,10 +69,31 @@ func initModules() {
 //   - *Server: The initialized server instance
 //
 // 初始化并返回一个新的服务器实例
+func (s *Server) ensureWg() {
+	if s.wgAdded.CompareAndSwap(false, true) {
+		s.Wg.Add(1)
+	}
+}
+
 // 设置信号处理，初始化监听器和其他模块
 func ServerInit() *Server {
 	s := Server{}
 	metrics.RecordProcessStart()
+
+	if err := core.MissingHandlers(config.Current().Servers); err != nil {
+		logging.ConsoleLog.Fatal().Msgf("refuse to listen: %s", err.Error())
+	}
+
+	// 端口横幅由组合根打印，调度层不依赖展示层。
+	s.Listens = listener.ListenWithCfg()
+	publishListeners(s.Listens)
+
+	initModules()
+	metrics.MarkRunning()
+
+	// 在监听器与模块全部初始化完毕且 Wg 已置位后再注册信号监听，
+	// 避免启动中途收到 SIGTERM 触发 WaitGroup 负数 panic 或 SIGINT 与初始化竞态。
+	s.ensureWg()
 	sigchnl := make(chan os.Signal, 4)
 	sigDone := make(chan struct{})
 	signal.Notify(sigchnl, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGINT)
@@ -86,18 +111,6 @@ func ServerInit() *Server {
 			}
 		}
 	}(&s)
-	//  to do : ScanPorts
-
-	if err := core.MissingHandlers(config.Current().Servers); err != nil {
-		logging.ConsoleLog.Fatal().Msgf("refuse to listen: %s", err.Error())
-	}
-
-	// 端口横幅由组合根打印，调度层不依赖展示层。
-	s.Listens = listener.ListenWithCfg()
-	publishListeners(s.Listens)
-
-	initModules()
-	metrics.MarkRunning()
 
 	return &s
 }
@@ -402,9 +415,57 @@ func publishListeners(listens []*listener.Listener) {
 		out = append(out, info)
 	}
 	metrics.ReplaceListeners(out)
+	metrics.SyncConfiguredSites(collectSiteMetas(listens))
 	// /runtime 的 listeners[].in_flight_requests 需要实时取值：注册一个读
 	// 监听器表的函数，metrics 不用反向 import runtime/listener。
 	metrics.SetListenerInFlightSource(listenerInFlight)
+}
+
+// collectSiteMetas 从当前监听器配置中提取稳定的站点清单（主域名:端口）及关联后端。
+func collectSiteMetas(listens []*listener.Listener) []metrics.SiteMeta {
+	byKey := make(map[string]*metrics.SiteMeta)
+	upSeen := make(map[string]map[string]bool)
+	for _, lis := range listens {
+		if lis == nil {
+			continue
+		}
+		for _, cfg := range lis.Cfgs() {
+			key := strings.TrimSpace(cfg.ServerName)
+			if key == "" {
+				continue
+			}
+			m, ok := byKey[key]
+			if !ok {
+				serverName := strings.TrimSuffix(key, ":"+lis.Port)
+				m = &metrics.SiteMeta{
+					SiteKey:    key,
+					ServerName: serverName,
+					Port:       lis.Port,
+				}
+				byKey[key] = m
+				upSeen[key] = make(map[string]bool)
+			}
+			addUpstream := func(addr string) {
+				addr = strings.TrimSpace(addr)
+				if addr == "" || upSeen[key][addr] {
+					return
+				}
+				upSeen[key][addr] = true
+				m.Upstreams = append(m.Upstreams, addr)
+			}
+			addUpstream(cfg.ProxyAddr)
+			for _, peer := range cfg.ProxyPeers {
+				addUpstream(peer)
+			}
+		}
+	}
+	metas := make([]metrics.SiteMeta, 0, len(byKey))
+	for _, m := range byKey {
+		sort.Strings(m.Upstreams)
+		metas = append(metas, *m)
+	}
+	sort.Slice(metas, func(i, j int) bool { return metas[i].SiteKey < metas[j].SiteKey })
+	return metas
 }
 
 // listenerInFlight 汇总当前监听器表的在途请求数，供 /runtime 快照读取。
@@ -450,6 +511,6 @@ func (s *Server) Run() {
 		go s.serveListener(lis)
 	}
 
-	s.Wg.Add(1)
+	s.ensureWg()
 	s.Wg.Wait()
 }

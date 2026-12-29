@@ -3,6 +3,8 @@
 package model
 
 import (
+	"crypto/tls"
+	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -115,6 +117,44 @@ type Try struct {
 	Next  string   `json:"next"`
 }
 
+// ProxyUpstream 配置多上游负载均衡策略与被动熔断（P2-1/P2-2）。
+type ProxyUpstream struct {
+	Policy      string `json:"policy,omitempty"`       // round_robin / weighted_rr / least_conn / ip_hash
+	Weights     []int  `json:"weights,omitempty"`      // 各上游权重，默认 1
+	MaxFails    int    `json:"max_fails,omitempty"`    // 连续失败阈值，0 表示关闭被动熔断
+	FailTimeout int    `json:"fail_timeout,omitempty"` // 熔断冷却秒数，默认 10s
+}
+
+func (u ProxyUpstream) IsZero() bool {
+	return strings.TrimSpace(u.Policy) == "" && len(u.Weights) == 0 && u.MaxFails == 0 && u.FailTimeout == 0
+}
+
+// ProxyHealthCheck 配置反向代理上游的隔离主动健康检测。
+// 默认关闭（Enabled=false）；开启后只发只读相对路径 GET，不改变选路与摘除名单，
+// 也不计入业务流量、缓存或被动健康计数。
+type ProxyHealthCheck struct {
+	Enabled            bool   `json:"enabled,omitempty"`
+	Path               string `json:"path,omitempty"`
+	Host               string `json:"host,omitempty"`
+	ExpectStatus       []int  `json:"expect_status,omitempty"`
+	IntervalSec        int    `json:"interval_seconds,omitempty"`
+	TimeoutMS          int    `json:"timeout_ms,omitempty"`
+	UnhealthyThreshold int    `json:"unhealthy_threshold,omitempty"`
+	HealthyThreshold   int    `json:"healthy_threshold,omitempty"`
+}
+
+// IsZero 报告是否完全未配置主动健康检查。
+func (h ProxyHealthCheck) IsZero() bool {
+	return !h.Enabled &&
+		strings.TrimSpace(h.Path) == "" &&
+		strings.TrimSpace(h.Host) == "" &&
+		len(h.ExpectStatus) == 0 &&
+		h.IntervalSec == 0 &&
+		h.TimeoutMS == 0 &&
+		h.UnhealthyThreshold == 0 &&
+		h.HealthyThreshold == 0
+}
+
 // ProxySSL 配置反向代理连接 HTTPS 上游时的 TLS 校验策略。
 // 零值代表默认开启严格校验（系统根 CA + 从 proxy_pass 拆出的主机名）。
 type ProxySSL struct {
@@ -143,6 +183,7 @@ type Path struct {
 	SymlinkPolicy string
 	Index         []string
 	Rewrite       string
+	RewriteStatus int
 	Trys          []Try
 	ProxyData     string
 	ProxyPeers    []string
@@ -151,6 +192,8 @@ type Path struct {
 	ProxyPassPath  string
 	ProxySetHeader []Header
 	ProxySSL       ProxySSL
+	ProxyUpstream  ProxyUpstream
+	HealthCheck    ProxyHealthCheck
 	AppFireWall    []string
 	ProxyCache     string
 	Limit          PathLimit
@@ -266,6 +309,8 @@ type ForwardedForConfig struct {
 // PreserveHost 用指针区分「没写」（默认 true）与显式 false。
 type ProxyConfig struct {
 	TrustedProxies    []string           `json:"trusted_proxies"`
+	RealIPHeader      string             `json:"real_ip_header,omitempty"`
+	SetRealIPFrom     []string           `json:"set_real_ip_from,omitempty"`
 	ForwardedFor      ForwardedForConfig `json:"forwarded_for"`
 	PreserveHost      *bool              `json:"preserve_host"`
 	UpstreamTimeout   int                `json:"upstream_timeout"`
@@ -281,11 +326,62 @@ func (p ProxyConfig) PreserveHostEnabled() bool {
 // 网段列表，只在进程内使用，不参与 JSON 序列化。
 type Proxy struct {
 	TrustedProxies      []string
+	RealIPHeader        string
+	SetRealIPFrom       []string
 	ForwardedForMaxHops int
 	PreserveHost        bool
 	UpstreamTimeout     int
 	TunnelIdleTimeout   int
 	TrustedPrefixes     []netip.Prefix
+	RealIPPrefixes      []netip.Prefix
+}
+
+// EffectiveRealIPPrefixes 返回用于提取真实客户端 IP 的受信代理网段列表：
+// 优先使用 set_real_ip_from；若显式配置了 real_ip_header 且未单设 set_real_ip_from，则复用 trusted_proxies。
+func (p Proxy) EffectiveRealIPPrefixes() []netip.Prefix {
+	if len(p.RealIPPrefixes) > 0 {
+		return p.RealIPPrefixes
+	}
+	if strings.TrimSpace(p.RealIPHeader) != "" {
+		return p.TrustedPrefixes
+	}
+	return nil
+}
+
+// EffectiveRealIPHeader 返回提取真实客户端 IP 所用的请求头名（未配置 set_real_ip_from/real_ip_header 时为空）。
+func (p Proxy) EffectiveRealIPHeader() string {
+	if len(p.EffectiveRealIPPrefixes()) == 0 {
+		return ""
+	}
+	if h := strings.TrimSpace(p.RealIPHeader); h != "" {
+		return h
+	}
+	return "X-Forwarded-For"
+}
+
+// IsRealIPTrusted 报告给定的 TCP 对端地址（可含端口）是否落在真实 IP 受信代理网段内。
+func (p Proxy) IsRealIPTrusted(remoteAddr string) bool {
+	prefixes := p.EffectiveRealIPPrefixes()
+	if len(prefixes) == 0 || remoteAddr == "" {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(remoteAddr, "[]")
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, prefix := range prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // UpstreamTimeoutDuration 返回代理到上游的整体超时；未配置时为 20s。
@@ -307,8 +403,77 @@ func (p Proxy) TunnelIdleTimeoutDuration() time.Duration {
 
 // TLSConfig 是全局 TLS 段。DefaultCertificate 只在 SNI 未命中任何站点
 // 证书时兜底；未配置时沿用历史行为（回落证书列表第一张）。
+// SSLProtocols 与 SSLCiphers 用于合规场景限制 TLS 最低/最高版本与允许的密码套件（CFG-015）。
 type TLSConfig struct {
 	DefaultCertificate Certificate `json:"default_certificate"`
+	SSLProtocols       []string    `json:"ssl_protocols,omitempty"`
+	SSLCiphers         []string    `json:"ssl_ciphers,omitempty"`
+}
+
+// ParseTLSProtocol 把配置里的 TLS 协议名解析为 crypto/tls 版本常量。
+// 仅允许安全版本 TLSv1.2 与 TLSv1.3，拒绝已弃用的 TLSv1.0/TLSv1.1/SSLv3。
+func ParseTLSProtocol(name string) (uint16, bool) {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "TLSV1.2", "TLS1.2":
+		return tls.VersionTLS12, true
+	case "TLSV1.3", "TLS1.3":
+		return tls.VersionTLS13, true
+	default:
+		return 0, false
+	}
+}
+
+// ParseTLSCipherSuite 按 IANA 名称查找 Go 标准库认可的安全密码套件 ID。
+func ParseTLSCipherSuite(name string) (uint16, bool) {
+	target := strings.ToUpper(strings.TrimSpace(name))
+	for _, suite := range tls.CipherSuites() {
+		if strings.EqualFold(suite.Name, target) {
+			return suite.ID, true
+		}
+	}
+	return 0, false
+}
+
+// ApplyToTLSConfig 把配置的协议版本范围与密码套件应用到 *tls.Config。
+// 未配置 ssl_protocols 时默认最低 TLS 1.2。
+func (t TLSConfig) ApplyToTLSConfig(dst *tls.Config) {
+	if dst == nil {
+		return
+	}
+	minVer := uint16(tls.VersionTLS12)
+	maxVer := uint16(0)
+	if len(t.SSLProtocols) > 0 {
+		minVer = 0
+		for _, raw := range t.SSLProtocols {
+			v, ok := ParseTLSProtocol(raw)
+			if !ok {
+				continue
+			}
+			if minVer == 0 || v < minVer {
+				minVer = v
+			}
+			if v > maxVer {
+				maxVer = v
+			}
+		}
+		if minVer == 0 {
+			minVer = tls.VersionTLS12
+		}
+	}
+	dst.MinVersion = minVer
+	dst.MaxVersion = maxVer
+
+	if len(t.SSLCiphers) > 0 {
+		suites := make([]uint16, 0, len(t.SSLCiphers))
+		for _, raw := range t.SSLCiphers {
+			if id, ok := ParseTLSCipherSuite(raw); ok {
+				suites = append(suites, id)
+			}
+		}
+		if len(suites) > 0 {
+			dst.CipherSuites = suites
+		}
+	}
 }
 
 // Certificate 是一对证书文件路径。

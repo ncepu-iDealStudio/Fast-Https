@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/net/http2"
-
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/logging"
@@ -45,7 +43,7 @@ var (
 // H2HandleEvent 接管一条已完成 TCP 接入的 HTTP/2 连接。
 //
 // 协议栈（分帧、HPACK、流状态机、流量控制、CONTINUATION、PING/GOAWAY）
-// 全部由 golang.org/x/net/http2 负责；本函数只保留两件事：
+// 全部由标准库 net/http 内置 HTTP/2 负责；本函数只保留两件事：
 //  1. 用一个只吐一条连接的 net.Listener 把连接喂给 http.Server，
 //     这样 TLS 握手与 ALPN 协商由标准库完成，Shutdown 也能发出 GOAWAY；
 //  2. 把请求转交给既有的 core.Event / filters / 模块管线。
@@ -70,12 +68,23 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 	ln := newSingleConnListener(conn)
 	headerLimit := maxHeaderSize()
 	readTimeout := config.Current().Limit.ReadTimeoutDuration()
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: readTimeout,
-		MaxHeaderBytes:    headerLimit + h2HeaderStackSlack,
-		ErrorLog:          log.New(h2LogWriter{}, "", 0),
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		// 没有活动流时按 keep-alive 空闲超时关闭，与 h1 的读空闲保持一致。
+		IdleTimeout:    readTimeout,
+		MaxHeaderBytes: headerLimit + h2HeaderStackSlack,
+		Protocols:      protocols,
+		HTTP2: &http.HTTP2Config{
+			MaxConcurrentStreams: h2MaxConcurrentStreams,
+			// 每次写没有任何进展超过 write_timeout 就断开，避免对端不收导致挂死。
+			WriteByteTimeout: config.Current().Limit.WriteTimeoutDuration(),
+		},
+		ErrorLog:    log.New(h2LogWriter{}, "", 0),
+		BaseContext: func(net.Listener) context.Context { return ctx },
 		ConnState: func(_ net.Conn, state http.ConnState) {
 			// 单连接监听器在连接结束后必须放行 Accept，
 			// 否则 Serve 会一直阻塞在 Accept 上导致协程泄漏。
@@ -84,20 +93,15 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 			}
 		},
 	}
-	http2.ConfigureServer(srv, &http2.Server{
-		MaxConcurrentStreams: h2MaxConcurrentStreams,
-		// 没有活动流时按 keep-alive 空闲超时关闭，与 h1 的读空闲保持一致。
-		IdleTimeout: readTimeout,
-		// 每次写没有任何进展超过 write_timeout 就断开，避免对端不收导致挂死。
-		WriteByteTimeout: config.Current().Limit.WriteTimeoutDuration(),
-	})
 
 	stopped := make(chan struct{})
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		select {
 		case <-ctx.Done():
 			logging.ConsoleLog.Debug().Msg("H2 connection shutting down (reload/stop), starting graceful close")
-			sctx, cancel := context.WithTimeout(context.Background(), H2GracefulShutdownPeriod)
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), H2GracefulShutdownPeriod)
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 		case <-stopped:
@@ -106,10 +110,15 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 
 	err := srv.Serve(ln)
 	close(stopped)
+	// 等待 srv.Shutdown 优雅排空在途 HTTP/2 流后再强制 Close，避免一收到关闭信号就掐断活跃流。
+	<-shutdownDone
 	if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 		logging.ConsoleLog.Debug().Msgf("HTTP/2 connection closed: %v", err)
 	}
 	_ = srv.Close()
+	if !ln.wasAccepted() {
+		_ = conn.Close()
+	}
 }
 
 // h2Handler 把 http.Request 翻译成既有的 core.Event，并把模块写出的
@@ -127,7 +136,18 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev := core.NewEvent(h.lis, h.conn)
 	ev.RR.Req = request.RequestInit(true) // h2 = true
 	ev.RR.Res = response.ResponseInit()
-	ev.RR.ReqBuf = make([]byte, core.READ_BODY_BUF_LEN)
+
+	out := &h2ResponseWriter{w: w, req: r}
+	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
+
+	// S-12b：HTTP/2 单连接多路复用，非受信直连的第 2 个及后续流先于 431/413/400 校验复检黑名单与全局限流；
+	// SAFE-006：来自受信代理的流在 fillRequest 拿到 X-Forwarded-For / X-Real-IP 后再按真实客户端 IP 统一检查。
+	trustedPeer := h.conn != nil && h.conn.RemoteAddr() != nil &&
+		config.Current().Proxy.IsRealIPTrusted(h.conn.RemoteAddr().String())
+	if !trustedPeer && h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
+		metrics.NoteRejected()
+		return
+	}
 
 	// 头上限：协议栈按 MaxHeaderBytes 设置的列表上限只是 DoS 兜底，
 	// 真正的 431 在这里按同一份配置判定，保证 h2 与 h1 的状态码一致。
@@ -168,20 +188,24 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 转发给上游前去掉，避免上游再回一个 100。
 	ev.RR.Req.DelHeader("Expect")
 
-	out := &h2ResponseWriter{w: w, req: r}
-	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
-
-	// S-12b：HTTP/2 单连接多路复用，第 2 个及后续流复检黑名单与全局限流，
-	// 避免封禁/超限客户端在已有连接上持续发送请求。
-	if h.reqCount.Add(1) > 1 && !h.fif.Fif.ConnFilter(ev) {
+	if trustedPeer && !h.fif.Fif.ConnFilter(ev) {
 		metrics.NoteRejected()
 		return
 	}
 
 	EventHandler(ev, h.fif)
+	defer func() {
+		if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+			_ = ev.RR.Res.BodyReader.Close()
+			ev.RR.Res.BodyReader = nil
+		}
+	}()
 
-	// 有模块（如 websocket 升级）可能不写响应，h2 下不能挂住客户端。
+	// 有模块异常未写响应或未填状态行时，h2 下不得静默回 200 挂住或误导客户端。
 	if !out.written {
+		if ev.RR.Res == nil || strings.TrimSpace(ev.RR.Res.FirstLine) == "" {
+			ev.RR.Res = response.DefaultServerError()
+		}
 		if err := out.write(ev); err != nil {
 			logging.ConsoleLog.Debug().Msgf("h2 write response: %v", err)
 		}
@@ -360,6 +384,12 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	if res == nil {
 		return nil
 	}
+	if res.BodyReader != nil {
+		defer func() {
+			_ = res.BodyReader.Close()
+			res.BodyReader = nil
+		}()
+	}
 	// 与 HTTP/1.1 写出路径保持一致，统一补齐 security.headers 安全响应头。
 	response.ApplySecurityHeaders(res)
 
@@ -367,8 +397,8 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 		if isHopByHopHeader(k) {
 			continue
 		}
-		// HEAD 保留模块给出的 Content-Length；其余交给标准库按实际写出的字节数计算。
-		if strings.EqualFold(k, "Content-Length") && s.req.Method != http.MethodHead {
+		// HEAD 以及流式文件响应保留模块给出的 Content-Length；其余交给标准库按实际写出的字节数计算。
+		if strings.EqualFold(k, "Content-Length") && s.req.Method != http.MethodHead && res.BodyReader == nil {
 			continue
 		}
 		if strings.EqualFold(k, "Set-Cookie") && len(res.SetCookies) > 1 {
@@ -383,7 +413,18 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	// HTTP/2 流级错误（RST_STREAM 等）目前还分不清，不单独计数，留给后续步骤。
 	s.w.WriteHeader(statusFromFirstLine(res.FirstLine))
 
-	if s.req.Method == http.MethodHead || len(res.Body) == 0 {
+	if s.req.Method == http.MethodHead {
+		return nil
+	}
+	if res.BodyReader != nil {
+		if res.BodyLength > 0 {
+			_, err := io.Copy(s.w, io.LimitReader(res.BodyReader, res.BodyLength))
+			return err
+		}
+		_, err := io.Copy(s.w, res.BodyReader)
+		return err
+	}
+	if len(res.Body) == 0 {
 		return nil
 	}
 	_, err := s.w.Write(res.Body)
@@ -416,9 +457,13 @@ func isHopByHopHeader(key string) bool {
 type singleConnListener struct {
 	addr     net.Addr
 	conn     net.Conn
-	accepted bool
+	accepted atomic.Bool
 	once     sync.Once
 	done     chan struct{}
+}
+
+func (l *singleConnListener) wasAccepted() bool {
+	return l.accepted.Load()
 }
 
 func newSingleConnListener(conn net.Conn) *singleConnListener {
@@ -426,8 +471,7 @@ func newSingleConnListener(conn net.Conn) *singleConnListener {
 }
 
 func (l *singleConnListener) Accept() (net.Conn, error) {
-	if !l.accepted {
-		l.accepted = true
+	if l.accepted.CompareAndSwap(false, true) {
 		return l.conn, nil
 	}
 	<-l.done

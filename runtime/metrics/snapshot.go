@@ -92,6 +92,7 @@ type Snapshot struct {
 	Responses504     uint64            `json:"responses_504_total"`
 	ResponsesUnknown uint64            `json:"responses_unknown_total"`
 	RequestDuration  DurationHistogram `json:"request_duration"`
+	Sites            *SitesSummary     `json:"sites,omitempty"`
 	extra            map[string]any    `json:"-"`
 }
 
@@ -168,6 +169,7 @@ func TakeSnapshot() Snapshot {
 		Responses504:     Responses504(),
 		ResponsesUnknown: ResponsesUnknown(),
 		RequestDuration:  DurationSnapshot(),
+		Sites:            SitesSnapshot(),
 	}
 
 	sectionMu.Lock()

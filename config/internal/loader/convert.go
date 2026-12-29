@@ -120,10 +120,14 @@ func ProcessRoot(configPath string) (model.Fast_Https, error) {
 	cfg.Acme = jc.Acme
 	cfg.Security = jc.Security
 	cfg.Cache = convertCacheZones(jc.Cache)
-	cfg.TLS = model.TLSConfig{DefaultCertificate: model.Certificate{
-		Certificate: jc.TLS.DefaultCertificate.Certificate,
-		Key:         jc.TLS.DefaultCertificate.Key,
-	}}
+	cfg.TLS = model.TLSConfig{
+		DefaultCertificate: model.Certificate{
+			Certificate: jc.TLS.DefaultCertificate.Certificate,
+			Key:         jc.TLS.DefaultCertificate.Key,
+		},
+		SSLProtocols: append([]string(nil), jc.TLS.SSLProtocols...),
+		SSLCiphers:   append([]string(nil), jc.TLS.SSLCiphers...),
+	}
 	proxy, err := convertProxy(jc.Proxy)
 	if err != nil {
 		return cfg, err
@@ -159,6 +163,7 @@ func convertCacheZones(zones []schema.CacheZone) []model.CacheZone {
 // trusted_proxies 在这里编译成网段，运行期不再解析字符串。
 func convertProxy(jp schema.Proxy) (model.Proxy, error) {
 	proxy := model.Proxy{
+		RealIPHeader:        strings.TrimSpace(jp.RealIPHeader),
 		ForwardedForMaxHops: jp.ForwardedFor.MaxHops,
 		PreserveHost:        jp.PreserveHost == nil || *jp.PreserveHost,
 		UpstreamTimeout:     jp.UpstreamTimeout,
@@ -172,6 +177,15 @@ func convertProxy(jp schema.Proxy) (model.Proxy, error) {
 		}
 		proxy.TrustedProxies = append(proxy.TrustedProxies, item)
 		proxy.TrustedPrefixes = append(proxy.TrustedPrefixes, prefix)
+	}
+	for i, raw := range jp.SetRealIPFrom {
+		item := strings.TrimSpace(raw)
+		prefix, err := parseTrustedProxy(item)
+		if err != nil {
+			return proxy, fmt.Errorf("proxy.set_real_ip_from[%d]: %w", i, err)
+		}
+		proxy.SetRealIPFrom = append(proxy.SetRealIPFrom, item)
+		proxy.RealIPPrefixes = append(proxy.RealIPPrefixes, prefix)
 	}
 	return proxy, nil
 }
@@ -277,6 +291,7 @@ func convertPath(jl schema.Path) model.Path {
 		SymlinkPolicy:  model.NormalizeSymlinkPolicy(jl.SymlinkPolicy),
 		Index:          jl.Index,
 		Rewrite:        jl.Rewrite,
+		RewriteStatus:  jl.RewriteStatus,
 		Trys:           jl.Try,
 		ProxyData:      proxyAddr,
 		ProxyPeers:     peers,
@@ -286,6 +301,22 @@ func convertPath(jl schema.Path) model.Path {
 			CA:                 strings.TrimSpace(jl.ProxySSL.CA),
 			ServerName:         strings.TrimSpace(jl.ProxySSL.ServerName),
 			InsecureSkipVerify: jl.ProxySSL.InsecureSkipVerify,
+		},
+		ProxyUpstream: model.ProxyUpstream{
+			Policy:      strings.ToLower(strings.TrimSpace(jl.ProxyUpstream.Policy)),
+			Weights:     append([]int(nil), jl.ProxyUpstream.Weights...),
+			MaxFails:    jl.ProxyUpstream.MaxFails,
+			FailTimeout: jl.ProxyUpstream.FailTimeout,
+		},
+		HealthCheck: model.ProxyHealthCheck{
+			Enabled:            jl.HealthCheck.Enabled,
+			Path:               strings.TrimSpace(jl.HealthCheck.Path),
+			Host:               strings.TrimSpace(jl.HealthCheck.Host),
+			ExpectStatus:       append([]int(nil), jl.HealthCheck.ExpectStatus...),
+			IntervalSec:        jl.HealthCheck.IntervalSec,
+			TimeoutMS:          jl.HealthCheck.TimeoutMS,
+			UnhealthyThreshold: jl.HealthCheck.UnhealthyThreshold,
+			HealthyThreshold:   jl.HealthCheck.HealthyThreshold,
 		},
 		AppFireWall:   jl.AppFireWall,
 		ProxyCache:    string(jl.ProxyCache),
