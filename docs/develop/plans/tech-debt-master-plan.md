@@ -60,10 +60,10 @@
 ### 2.1 请求解析（runtime/request）
 
 - [x] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
-- [ ] **RT-002** [P2][规范] chunked trailer 只检查冒号，未校验字段名/值语法 — `runtime/request/chunked.go:149` — 非法 trailer 被静默接受 — 复用头字段校验函数，并拒绝 `Content-Length`/`Transfer-Encoding`/`Host` 等禁止出现在 trailer 的字段。
-- [ ] **RT-003** [P2][可靠性] trailer 超限检查可被单次大读取绕过 — `runtime/request/chunked.go:151` — 仅在未遇 CRLF 时检查 `len(buf)` — 每次追加与每行切分后都检查行长与累计长度。
+- [x] **RT-002** [P2][规范] chunked trailer 只检查冒号，未校验字段名/值语法 — `runtime/request/chunked.go:149` — 非法 trailer 被静默接受 — 复用头字段校验函数，并拒绝 `Content-Length`/`Transfer-Encoding`/`Host` 等禁止出现在 trailer 的字段。
+- [x] **RT-003** [P2][可靠性] trailer 超限检查可被单次大读取绕过 — `runtime/request/chunked.go:151` — 仅在未遇 CRLF 时检查 `len(buf)` — 每次追加与每行切分后都检查行长与累计长度。
 - [ ] **RT-004** [P2][性能] chunked 解码复制整份初始正文 — `runtime/request/chunked.go:94` — `append([]byte(nil), initial...)` 额外拷贝 — 直接切片消费或使用池化缓冲。
-- [ ] **RT-005** [P2][规范] `QValue` 未限制 q 值范围 — `runtime/request/chunked.go:32` — `q=5`、`q=-1` 均被接受 — 按 RFC 9110 §12.4.2 校验 `0..1` 且最多 3 位小数。
+- [x] **RT-005** [P2][规范] `QValue` 未限制 q 值范围 — `runtime/request/chunked.go:32` — `q=5`、`q=-1` 均被接受 — 按 RFC 9110 §12.4.2 校验 `0..1` 且最多 3 位小数。
 - [ ] **RT-006** [P2][规范] 查询串解析不做百分号解码、重复键覆盖 — `runtime/request/parse.go:82` — 与标准 URL 语义不一致，影响缓存键与路由 — 改用 `url.ParseQuery`，明确多值策略。
 - [ ] **RT-007** [P2][性能] 头部重建使用 `rowStr = rowStr + ...` 循环拼接 — `runtime/request/parse.go:252` — O(n²) 分配 — 预分配 `bytes.Buffer`/`strings.Builder`。
 - [ ] **RT-008** [P1][可靠性] multipart 缺终止 boundary 时可持续读到超时 — `runtime/request/parse.go:390` — 长期占用连接，构成慢速攻击面 — 有 `Content-Length` 时按长度判定，无长度时按 `max_body_size` 截止并 400。
