@@ -36,6 +36,8 @@ go tool pprof -top cpu.out
 go tool pprof -top mem.out
 ```
 
+真实二进制的 static/proxy/mixed 对照与 PGO 构建统一走 `tests/perf/pgo.ps1`（Unix 用 `pgo.sh`）；不为性能测试在生产进程开放 pprof 端口。
+
 关注点：每请求分配（heap/alloc_objects）、goroutine 数量（连接数基线）、CPU 火焰（压缩/解析）。
 
 ## 常见问题

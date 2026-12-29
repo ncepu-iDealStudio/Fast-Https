@@ -12,6 +12,7 @@
 | 3 | [3-config-development.md](3-config-development.md) | 如何新增一个配置项（schema 到验收） |
 | 4 | [4-debugging.md](4-debugging.md) | 日志五路、性能剖析、常见问题排查 |
 | 5 | [5-release.md](5-release.md) | 发布流程：GoReleaser/RPM/Docker 与发布前清单 |
+| 6 | [6-hardening-impact.md](6-hardening-impact.md) | 边界加固与性能基线的修复清单、对既有部署的影响、升级检查清单 |
 
 ## 过程与规划文档
 
