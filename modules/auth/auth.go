@@ -12,9 +12,22 @@ import (
 	"strings"
 )
 
+// maxBasicAuthHeaderBytes 限制单条 Authorization 请求头允许解析的最大字节数，
+// 防止未认证请求利用超大头部触发无界切分、base64 解码内存分配与哈希放大。
+const maxBasicAuthHeaderBytes = 4096
+
+// minBasicAuthTokenBytes 是最短合法 Basic base64 凭据（":" -> "Og=="）的长度。
+const minBasicAuthTokenBytes = 4
+
 func AuthHandler(cfg *listener.ListenCfg, ev *core.Event) bool {
 	if !AuthExists(cfg) {
 		return true
+	}
+	if ev == nil || ev.RR.Req == nil {
+		if ev != nil {
+			unauthorized(cfg, ev)
+		}
+		return false
 	}
 	// 配置校验已经拒绝写不全的凭据，这里再兜一层：空口令等于没有口令，
 	// "Basic Og=="（即 ":"）不能被当成合法登录。
@@ -31,17 +44,20 @@ func AuthHandler(cfg *listener.ListenCfg, ev *core.Event) bool {
 }
 
 // parseBasicAuth 解析 "Basic base64(user:pswd)"。
-// 任何格式问题都返回 ok=false：此前对畸形 Authorization 头直接取
-// result[1] 或 Split(":")[1] 会越界 panic，单个请求即可打死进程。
+// 任何长度超限、截断或格式问题都直接返回 ok=false，防止越界 panic 或内存放大。
 func parseBasicAuth(basic string) (string, string, bool) {
-	if basic == "" {
+	if basic == "" || len(basic) > maxBasicAuthHeaderBytes {
 		return "", "", false
 	}
 	fields := strings.Fields(basic)
 	if len(fields) != 2 || !strings.EqualFold(fields[0], "Basic") {
 		return "", "", false
 	}
-	decoded, err := base64.StdEncoding.DecodeString(fields[1])
+	token := fields[1]
+	if len(token) < minBasicAuthTokenBytes || len(token)%4 != 0 {
+		return "", "", false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(token)
 	if err != nil {
 		logging.PrintWarn(err.Error())
 		return "", "", false

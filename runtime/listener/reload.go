@@ -61,7 +61,7 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 				CurrLisinfoCommon[index] = old
 				old.updateCfg(each.Cfg, each.HostMap)
 
-				if (each.LisType == 1 || each.LisType == 10) && old.certs != nil {
+				if (each.LisType == LisTypeTLS || each.LisType == LisTypeH2) && old.certs != nil {
 					if err := old.certs.replace(each.Cfg); err != nil {
 						logging.ConsoleLog.Error().Msgf("reload kept previous certificate: %s", err.Error())
 					}
@@ -166,7 +166,7 @@ func ReloadCerts() error {
 		if lis == nil || lis.certs == nil {
 			continue
 		}
-		if lis.LisType != 1 && lis.LisType != 10 {
+		if lis.LisType != LisTypeTLS && lis.LisType != LisTypeH2 {
 			continue
 		}
 		cfgs := lis.Cfgs()

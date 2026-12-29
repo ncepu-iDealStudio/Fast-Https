@@ -218,7 +218,7 @@ func (s *Server) drainConnections(timeout time.Duration) {
 var serveConnHandler = dispatchConn
 
 func dispatchConn(lis *listener.Listener, conn net.Conn, ctx context.Context) {
-	if lis.LisType == 10 {
+	if lis.LisType == listener.LisTypeH2 {
 		if tc, ok := conn.(*tls.Conn); ok {
 			_ = tc.SetDeadline(time.Now().Add(config.Current().Limit.ReadTimeoutDuration()))
 			err := tc.HandshakeContext(ctx)
@@ -397,7 +397,7 @@ func (s *Server) Reload() {
 }
 
 // publishListeners 把当前监听器写成原子副本。快照读这份副本，不读 Server.Listens。
-// LisType：0 HTTP，1 TLS，2 TCP 代理，10 HTTP/2。
+// LisType：LisTypeHTTP(0) HTTP，LisTypeTLS(1) TLS，LisTypeTCP(2) TCP 代理，LisTypeH2(10) HTTP/2。
 func publishListeners(listens []*listener.Listener) {
 	out := make([]metrics.ListenerInfo, 0, len(listens))
 	for _, lis := range listens {
@@ -406,10 +406,10 @@ func publishListeners(listens []*listener.Listener) {
 		}
 		info := metrics.ListenerInfo{Port: lis.Port}
 		switch lis.LisType {
-		case 10:
+		case listener.LisTypeH2:
 			info.SSL = true
 			info.H2 = true
-		case 1:
+		case listener.LisTypeTLS:
 			info.SSL = true
 		}
 		out = append(out, info)

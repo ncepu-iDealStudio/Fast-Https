@@ -34,7 +34,7 @@
 
 ### P0 遗留
 
-- [ ] **PERF-010** `LogRegister` 是否已彻底消除 reload 后字段重复未验证 — `runtime/dynlog/dynlog.go:53-55` — 补“多次 reload 后访问日志字段数不变”的用例。
+- [x] **PERF-010** `LogRegister` 是否已彻底消除 reload 后字段重复未验证 — `runtime/dynlog/dynlog.go:53-55` — 补“多次 reload 后访问日志字段数不变”的用例。
 
 ### P1 日志降本
 

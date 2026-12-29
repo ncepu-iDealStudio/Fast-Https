@@ -92,6 +92,14 @@ type listenerSnapshot struct {
 	Cfg     []ListenCfg
 }
 
+// LisType 标识端口级监听协议模式（注意与 location 级 config.PROXY_TCP 等 PathType 区分）。
+const (
+	LisTypeHTTP uint8 = 0
+	LisTypeTLS  uint8 = 1
+	LisTypeTCP  uint8 = 2
+	LisTypeH2   uint8 = 10
+)
+
 // one listen port arg
 type Listener struct {
 	// HostMap/Cfg 是构造期工作字段，由启动与 reload 协程填写；
@@ -133,10 +141,10 @@ func (l *Listener) openListener() {
 // tryOpenListener 尝试建立该端口的 socket，失败时返回 error 而不退出进程，
 // 供 reload 热更新路径保持旧监听器不断服。
 func (l *Listener) tryOpenListener() error {
-	if l.LisType == 1 || l.LisType == 10 {
+	if l.LisType == LisTypeTLS || l.LisType == LisTypeH2 {
 		l.certs = newCertSet()
 		l.alpnACMESnapshot = TLSALPNEnabled()
-		lfd, err := tryListenSsl(BindHost+":"+l.Port, l.certs, l.Cfg, l.LisType == 10, true)
+		lfd, err := tryListenSsl(BindHost+":"+l.Port, l.certs, l.Cfg, l.LisType == LisTypeH2, true)
 		if err != nil {
 			return err
 		}
@@ -161,7 +169,7 @@ func (l *Listener) needsRebuild(next *Listener) bool {
 	}
 	// 纯 HTTP/TCP 端口的 NextProtos 不受 acme-tls/1 影响，
 	// 不能因为 ACME 打开了 tls-alpn-01 就把 80 端口也重建一遍。
-	if l.LisType != 1 && l.LisType != 10 {
+	if l.LisType != LisTypeTLS && l.LisType != LisTypeH2 {
 		return false
 	}
 	return l.alpnACMESnapshot != TLSALPNEnabled()
@@ -276,8 +284,8 @@ func SortByPort(lisInfos *[]*Listener) {
 		lisType := listenTypeOf(each.Listen)
 		if existing, ok := byPort[port]; ok {
 			// 同端口多 server 块：任一 ssl 站点启用 h2 时升级端口为 h2。
-			if existing.LisType == 1 && lisType == 10 {
-				existing.LisType = 10
+			if existing.LisType == LisTypeTLS && lisType == LisTypeH2 {
+				existing.LisType = LisTypeH2
 			}
 			continue
 		}
@@ -306,24 +314,38 @@ func SortBySpecificPorts(ports []string, lisInfos *[]*Listener) {
 					LisType: lisType,
 				}
 				*lisInfos = append(*lisInfos, lis)
-			} else if lis.LisType == 1 && lisType == 10 {
-				lis.LisType = 10
+			} else if lis.LisType == LisTypeTLS && lisType == LisTypeH2 {
+				lis.LisType = LisTypeH2
 			}
 		}
 	}
 }
 
 func listenTypeOf(listen string) uint8 {
-	if strings.Contains(listen, "ssl") {
-		if strings.Contains(listen, "h2") {
-			return 10
+	var hasSSL, hasH2, hasTCP bool
+	fields := strings.Fields(listen)
+	if len(fields) > 1 {
+		for _, tok := range fields[1:] {
+			switch strings.ToLower(tok) {
+			case "ssl":
+				hasSSL = true
+			case "h2":
+				hasH2 = true
+			case "tcp":
+				hasTCP = true
+			}
 		}
-		return 1
 	}
-	if strings.Contains(listen, "tcp") {
-		return 2
+	if hasSSL {
+		if hasH2 {
+			return LisTypeH2
+		}
+		return LisTypeTLS
 	}
-	return 0
+	if hasTCP {
+		return LisTypeTCP
+	}
+	return LisTypeHTTP
 }
 
 // sort configure from "path"
@@ -380,7 +402,7 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ErrorNotFound = paths.ErrorNotFound
 				data.ErrorProxy = paths.ErrorProxy
 				sslCert, sslKey := server.SSLCertificate, server.SSLCertificateKey
-				if sslCert == "" && sslKey == "" && (eachlisten.LisType == 1 || eachlisten.LisType == 10) {
+				if sslCert == "" && sslKey == "" && (eachlisten.LisType == LisTypeTLS || eachlisten.LisType == LisTypeH2) {
 					normPrimary := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(names[0]), "."))
 					if normPrimary != "" {
 						sslCert = filepath.Join(config.CERT_DIR, normPrimary) + ".pem"
@@ -586,13 +608,16 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 		Time:           time.Now,
 	}
 	config.Current().TLS.ApplyToTLSConfig(tlsConfig)
-	if h2 {
+	// 只在启用 h2 的端口通告 "h2"；纯 ssl（非 h2）端口绝不能把 "h2" 放进 NextProtos。
+	// 同时：只要注册了 ACME TLS-ALPN-01 挑战证书来源，纯 ssl 端口也必须并列通告 "http/1.1"，
+	// 否则服务端 NextProtos 仅含 "acme-tls/1"（非空），会导致携带 ["h2", "http/1.1"] 的普通客户端因无交集握手失败。
+	switch {
+	case h2 && TLSALPNEnabled():
+		tlsConfig.NextProtos = []string{"h2", "http/1.1", ACMEALPNProto}
+	case h2:
 		tlsConfig.NextProtos = []string{"h2", "http/1.1"}
-	}
-	// 只有控制面注册了 TLS-ALPN-01 挑战证书来源时才通告 acme-tls/1，
-	// 未启用 ACME 的进程握手表与之前完全一致。
-	if TLSALPNEnabled() {
-		tlsConfig.NextProtos = append(tlsConfig.NextProtos, ACMEALPNProto)
+	case TLSALPNEnabled():
+		tlsConfig.NextProtos = []string{"http/1.1", ACMEALPNProto}
 	}
 
 	tcpListener, err := tryListenTcp(laddr, reuse)

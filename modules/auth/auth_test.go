@@ -19,20 +19,31 @@ func basic(user, pswd string) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pswd))
 }
 
-// 畸形 Authorization 头必须安全拒绝，不允许任何 panic/越界路径
+// 畸形或超长 Authorization 头必须安全拒绝，不允许任何 panic/越界或无界分配
 func TestParseBasicAuthMalformed(t *testing.T) {
+	oversized := basic(strings.Repeat("a", maxBasicAuthHeaderBytes), "pswd")
 	cases := []string{
 		"",
 		"Basic",
+		"Basic ",
+		"Basic ab",
+		"Basic abc",
 		basic("u", "p") + " extra",
 		"Bearer " + base64.StdEncoding.EncodeToString([]byte("u:p")),
 		"Basic !!!not-base64!!!",
 		"Basic " + base64.StdEncoding.EncodeToString([]byte("no-colon-here")),
+		oversized,
 	}
 	for _, c := range cases {
 		if _, _, ok := parseBasicAuth(c); ok {
-			t.Errorf("parseBasicAuth(%q) accepted, want rejected", c)
+			t.Errorf("parseBasicAuth(len=%d) accepted, want rejected", len(c))
 		}
+	}
+
+	// 空 Event / 空 Req 防御不得 panic
+	cfg := &listener.ListenCfg{Auth: config.PathAuth{AuthType: "Basic", User: "alice", Pswd: "s3cret"}}
+	if AuthHandler(cfg, nil) {
+		t.Fatal("nil event must be rejected")
 	}
 }
 

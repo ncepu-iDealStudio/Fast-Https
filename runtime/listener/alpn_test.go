@@ -89,6 +89,15 @@ func TestTLSALPNChallengeCertServedForACMEProto(t *testing.T) {
 		t.Fatalf("normal certificate = %q, want site.example", got)
 	}
 
+	// 携带浏览器标准 ALPN ["h2", "http/1.1"] 的普通客户端在纯 ssl + ACME 端口上
+	// 必须正常完成握手并协商为 "http/1.1"（不得失败，也不得协商出 "h2"）。
+	if got := peerCNWithProtos(t, ln.Addr().String(), "site.example", []string{"h2", "http/1.1"}); got != "site.example" {
+		t.Fatalf("browser ALPN certificate = %q, want site.example", got)
+	}
+	if proto := negotiateProto(t, ln.Addr().String(), []string{"h2", "http/1.1"}); proto != "http/1.1" {
+		t.Fatalf("browser ALPN on non-h2 ssl with ACME negotiated %q, want http/1.1", proto)
+	}
+
 	// 客户端没带 acme-tls/1 时，即使 SNI 命中挑战域名也回落站点证书。
 	if got := peerCN(t, ln.Addr().String(), "challenge.example"); got != "site.example" {
 		t.Fatalf("fallback certificate = %q, want site.example", got)

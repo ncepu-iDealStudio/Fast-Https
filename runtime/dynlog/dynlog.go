@@ -51,15 +51,20 @@ var fieldFuncs = map[string]fieldFunc{
 }
 
 // LogRegister 按 http.log_format 重建字段函数表。
-// 重复调用（例如 reload）整体替换，不会重复追加字段。
+// 重复调用（例如 reload）整体替换且对同名字段去重，不会重复追加字段。
 func LogRegister() {
 	format := config.Current().LogFormat
-	if format == nil {
+	if len(format) == 0 {
 		format = defaultLogFormat
 	}
 	fields := make([]fieldFunc, 0, len(format))
+	seen := make(map[string]struct{}, len(format))
 	for _, name := range format {
+		if _, dup := seen[name]; dup {
+			continue
+		}
 		if fn, ok := fieldFuncs[name]; ok {
+			seen[name] = struct{}{}
 			fields = append(fields, fn)
 		}
 	}
