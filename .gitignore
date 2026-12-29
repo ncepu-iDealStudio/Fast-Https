@@ -5,6 +5,7 @@ dist_windows/*
 logs/*.log
 /*.log
 out/*
+/.perf/
 *.out
 fast-https.exe
 # 只忽略仓库根目录的编译产物：不加前导 / 会连 build/packaging/logrotate/fast-https 一起忽略
