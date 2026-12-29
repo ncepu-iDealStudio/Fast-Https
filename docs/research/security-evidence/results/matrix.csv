@@ -1,0 +1,61 @@
+test_id,category,timestamp,version,commit_sha,waf_mode,method,request_path,http_status,backend_received,waf_log_matched,expected,actual,status
+WAF-001,SQL 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/login?audit=sqli&token=REDACTED_SECRET,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-002,XSS 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/comment,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-003,路径穿越检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,GET,/api/files?path=../../../../etc/passwd,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-004,文件包含检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,GET,/api/render?tpl=php://filter/convert.base64-encode/resource=../../../etc/passwd,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-005,命令注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/ping,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-006,SSRF 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/fetch,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-007,XXE 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/xml,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-008,模板注入检测 (SSTI),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/template,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-009,NoSQL 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/nosql,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-010,CRLF 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,GET,/api/redirect?next=home%0d%0aSet-Cookie:%20admin=true%0d%0aX-Injected:%20yes,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-011,恶意重定向检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,GET,/api/jump?redirect=https://evil.example.com/phishing&next=//evil.example.com/login,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-012,GraphQL 安全检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,disabled,POST,/api/graphql,200,true,false,HTTP 200 且到达模拟后端，无 WAF 拦截日志,"HTTP 200, backend=true, waf_log=false",PASS
+WAF-001,SQL 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/login?audit=sqli&token=REDACTED_SECRET,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-002,XSS 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/comment,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-003,路径穿越检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,GET,/api/files?path=../../../../etc/passwd,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-004,文件包含检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,GET,/api/render?tpl=php://filter/convert.base64-encode/resource=../../../etc/passwd,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-005,命令注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/ping,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-006,SSRF 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/fetch,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-007,XXE 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/xml,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-008,模板注入检测 (SSTI),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/template,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-009,NoSQL 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/nosql,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-010,CRLF 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,GET,/api/redirect?next=home%0d%0aSet-Cookie:%20admin=true%0d%0aX-Injected:%20yes,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-011,恶意重定向检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,GET,/api/jump?redirect=https://evil.example.com/phishing&next=//evil.example.com/login,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-012,GraphQL 安全检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,monitor,POST,/api/graphql,200,true,true,HTTP 200 放行至后端且写入 WAF 监控日志,"HTTP 200, backend=true, waf_log=true",PASS
+WAF-001,SQL 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/login?audit=sqli&token=REDACTED_SECRET,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-002,XSS 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/comment,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-003,路径穿越检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/files?path=../../../../etc/passwd,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-004,文件包含检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/render?tpl=php://filter/convert.base64-encode/resource=../../../etc/passwd,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-005,命令注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/ping,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-006,SSRF 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/fetch,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-007,XXE 检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/xml,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-008,模板注入检测 (SSTI),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/template,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-009,NoSQL 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/nosql,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-010,CRLF 注入检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/redirect?next=home%0d%0aSet-Cookie:%20admin=true%0d%0aX-Injected:%20yes,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-011,恶意重定向检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/jump?redirect=https://evil.example.com/phishing&next=//evil.example.com/login,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+WAF-012,GraphQL 安全检测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/graphql,403,false,true,HTTP 403 阻断、写入 WAF 拦截日志且后端未收到请求,"HTTP 403, backend=false, waf_log=true",PASS
+FP-001-01,正常业务误报验证: 正常中文 JSON,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/notes,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-02,正常业务误报验证: 正常表单提交,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/profile,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-03,正常业务误报验证: 正常 URL 查询参数,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/search?q=%E5%AE%89%E5%85%A8%E9%98%B2%E6%8A%A4&page=1&size=20,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-04,正常业务误报验证: 正常 Cookie 携带,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/session,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-05,正常业务误报验证: 正常 API 更新,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,PUT,/api/v1/items/1024,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-06,正常业务误报验证: 正常合法特殊字符,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/feedback,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-07,正常业务误报验证: 正常技术搜索,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/api/docs?keyword=golang+http2+keep-alive+benchmark,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-08,正常业务误报验证: 正常静态资源访问,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,GET,/index.html,200,false,false,HTTP 200 正常放行,"HTTP 200, backend=false",PASS
+FP-001-09,正常业务误报验证: 正常 Markdown 文本,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/articles,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-10,正常业务误报验证: 正常 Webhook JSON,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,POST,/api/hooks/ci,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-11,正常业务误报验证: 正常 DELETE API,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,DELETE,/api/v1/drafts/77,200,true,false,HTTP 200 正常放行,"HTTP 200, backend=true",PASS
+FP-001-12,正常业务误报验证: 正常 HEAD 探测,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,HEAD,/index.html,200,false,false,HTTP 200 正常放行,"HTTP 200, backend=false",PASS
+HTTP-001,HTTP 异常输入处理 (TE+CL 走私),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,400,false,false,HTTP 400 拒绝走私帧头,HTTP 400,PASS
+HTTP-002,HTTP/1.1 与 HTTP/2 WAF 判定一致性,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,403,false,false,H1/H2 同类 SQLi 均拦截,consistent_block=true,PASS
+ACL-001,IP 黑名单与 IPv4/IPv6 归一化,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,403,false,false,命中目标 IP 与 mapped-IPv6 且不误伤其他 IP,ok=true,PASS
+ACL-002,可信代理来源验证 (SAFE-006),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,200,false,false,受信代理提取 X-Real-IP，非受信忽略伪造头,ok=true,PASS
+RATE-001,Location 计数限流,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,429,false,false,超 rate=2 后第 3 次返回拒绝 (429),enforced=true,PASS
+RATE-002,限流状态容量上限 fail-closed (S-12a),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,429,false,false,容量 size=2 满后新 IP fail-closed 拒绝,fail_closed=true,PASS
+LOG-001,安全日志脱敏 (禁止泄露 query 凭证),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,403,false,false,safe.log 不含查询参数 REDACTED_SECRET,no_secret_leak=true,PASS
+LOG-002,日志注入防护 (控制字符/行分隔符过滤),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,403,false,false,safe.log 单行 JSON 无原始 CR 注入,clean_jsonl=true,PASS
+CFG-001,WAF 三模式切换 (disabled/monitor/enforce),2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,200,false,false,三模式按预期切换并生效,verified_by_WAF-001..012,PASS
+CFG-002,多 Location 策略隔离,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,200,false,false,sqli-only location 不被 xss 规则误伤,isolated=true,PASS
+CFG-003,非法配置热重载保留旧引擎,2026-12-29T22:31:28+08:00,V1.7.1,19a94bd,enforce,,,403,false,false,非法配置报错且旧引擎持续拦截,kept_previous=true,PASS
+PERF-001,安全防护三模式性能对照,2026-12-29T22:31:29+08:00,V1.7.1,19a94bd,enforce,,,200,false,false,0 错误率完成 4 档并发基准,scenarios=4,PASS
