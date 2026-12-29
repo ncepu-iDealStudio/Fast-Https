@@ -69,6 +69,12 @@ func TestValidateWAF(t *testing.T) {
 		{"exclusion empty detectors", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/api"}}}, "must be non-empty"},
 		{"exclusion unknown detector", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/api", Detectors: []string{"nope"}}}}, "unknown detector"},
 		{"global root bypass forbidden", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/", Detectors: WAFDetectorNames()}}}, "forbidden"},
+		{"double-slash root bypass forbidden", &WAFConfig{Exclusions: []WAFExclusion{{Path: "//", Detectors: WAFDetectorNames()}}}, "forbidden"},
+		{"dot segment rejected", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/api/../admin", Detectors: []string{"sqli"}}}}, "dot segments"},
+		{"dot root rejected", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/.", Detectors: []string{"sqli"}}}}, "dot segments"},
+		{"query in exclusion rejected", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/api/webhook?ok=1", Detectors: []string{"sqli"}}}}, "must not contain"},
+		{"backslash in exclusion rejected", &WAFConfig{Exclusions: []WAFExclusion{{Path: `/api\webhook`, Detectors: []string{"sqli"}}}}, "must not contain"},
+		{"control char in exclusion rejected", &WAFConfig{Exclusions: []WAFExclusion{{Path: "/api\nwebhook", Detectors: []string{"sqli"}}}}, "control characters"},
 	}
 	for _, tc := range invalids {
 		err := ValidateWAF(tc.cfg)

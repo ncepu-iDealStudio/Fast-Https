@@ -3,6 +3,7 @@
 package appfirewall
 
 import (
+	"path"
 	"sort"
 	"strings"
 
@@ -152,6 +153,7 @@ func resolveExclusions(w *config.WAFConfig) []guardianwaf.ExclusionConfig {
 		if p == "" {
 			continue
 		}
+		p = path.Clean(p)
 		dets := make([]string, 0, len(exc.Detectors))
 		for _, raw := range exc.Detectors {
 			if name, ok := config.NormalizeWAFDetector(raw); ok {

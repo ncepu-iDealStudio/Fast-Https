@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"math"
+	"path"
 	"strings"
 )
 
@@ -107,9 +108,9 @@ func ValidateWAF(w *WAFConfig) error {
 
 	rootExcluded := make(map[string]bool)
 	for i, exc := range w.Exclusions {
-		p := strings.TrimSpace(exc.Path)
-		if p == "" || !strings.HasPrefix(p, "/") {
-			return fmt.Errorf("waf.exclusions[%d].path must start with '/': %q", i, exc.Path)
+		p, err := normalizeWAFExclusionPath(exc.Path)
+		if err != nil {
+			return fmt.Errorf("waf.exclusions[%d].path %w", i, err)
 		}
 		if len(exc.Detectors) == 0 {
 			return fmt.Errorf("waf.exclusions[%d].detectors must be non-empty", i)
@@ -125,13 +126,38 @@ func ValidateWAF(w *WAFConfig) error {
 				rootExcluded[norm] = true
 			}
 		}
-		// 禁止根路径 "/" 一次性或跨规则累计排除全部检测器，防止意外暴露全局免检入口。
+		// 禁止根路径 "/"（含 //、/. 等规范化后等价于 "/" 的路径）一次性或跨规则累计排除全部检测器。
 		if p == "/" && (len(seen) >= len(wafDetectorNames) || len(rootExcluded) >= len(wafDetectorNames)) {
 			return fmt.Errorf("waf.exclusions[%d]: excluding all detectors on '/' is forbidden; use waf.mode=disabled instead", i)
 		}
 	}
 
 	return nil
+}
+
+// normalizeWAFExclusionPath 规范化并校验单条排除路径前缀：
+// 必须以 "/" 开头，禁止包含查询串、片段、反斜杠、控制字符或 "." / ".." 穿越段，
+// 并返回 path.Clean 后的规范前缀以防止 "//" 等变体绕过根路径全免检拦截。
+func normalizeWAFExclusionPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("must start with '/': %q", raw)
+	}
+	for i := 0; i < len(p); i++ {
+		ch := p[i]
+		if ch < 0x20 || ch == 0x7f {
+			return "", fmt.Errorf("must not contain control characters: %q", raw)
+		}
+		if ch == '?' || ch == '#' || ch == '\\' {
+			return "", fmt.Errorf("must not contain %q: %q", ch, raw)
+		}
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("must not contain dot segments: %q", raw)
+		}
+	}
+	return path.Clean(p), nil
 }
 
 // ValidateLocationAppFirewall 校验 location.appfirewall 规则名列表。
