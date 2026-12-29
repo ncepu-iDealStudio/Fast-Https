@@ -12,3 +12,9 @@ go run ./tools/wafhealth < runtime.json
 ```sh
 printf '%s\n' '{"schema_version":"1","waf":{"enabled":true,"mode":"monitor","inspected_total":4,"blocked_total":0,"monitored_total":2,"exclusions_count":1}}' | go run ./tools/wafhealth
 ```
+
+## 离线复核一条已保存的 JSONL 事件
+
+    go run ./tools/wafhealth --request-id "$ID" < safe.log
+
+新增模式只读标准输入（16 MiB 上限，单行小于 64 KiB），匹配唯一的 kind=safe 记录。输出固定裁决、总分、已知检测器、文档复核标记与前窗抑制数。不回显 ID、路径、IP、正文或未知字段。总分不是单项分数；文档复核时为初检分。缺失、重复或输入损坏时非零退出，查无记录不代表放行。部分前置事件没有 ID，无法按 ID 关联。原快照模式增加两个可选累计字段：log_quota_suppressed_total（已有键配额）和 log_capacity_suppressed_total（未接纳新键），均不表示请求被阻断。
