@@ -110,16 +110,18 @@ func sanitizeLogPath(uri string) string {
 	return b.String()
 }
 
-// clientIP 提取用于安全日志的客户端 IP（遵循可信代理边界）：
-// 未配置 proxy.trusted_proxies 或直连对端不在可信列表时，严格返回直连 RemoteAddr，
-// 绝不无条件信任客户端可控的 X-Forwarded-For。
+// clientIP 提取用于安全日志与限频桶的客户端 IP（与 modules/safe 的 SAFE-006 口径一致）：
+//   - 未配置 set_real_ip_from / trusted_proxies 或直连对端不在受信列表时，严格返回直连 RemoteAddr；
+//   - 配置了 set_real_ip_from / real_ip_header 且直连对端受信时，按 real_ip_header 提取；
+//   - 仅配置 trusted_proxies 时，保持向后兼容地自右向左解析 X-Forwarded-For；
+//   - 解析 X-Forwarded-For 遇到非法项即停止，绝不信任客户端左侧伪造的 IP。
 func clientIP(ev *core.Event) string {
 	direct := remoteIP(ev)
 	if direct == "" || ev == nil || ev.RR.Req == nil {
 		return direct
 	}
 	cfg := config.Current()
-	if cfg == nil || (len(cfg.Proxy.TrustedPrefixes) == 0 && len(cfg.Proxy.TrustedProxies) == 0) {
+	if cfg == nil {
 		return direct
 	}
 	directAddr, err := netip.ParseAddr(direct)
@@ -127,6 +129,33 @@ func clientIP(ev *core.Event) string {
 		return direct
 	}
 	directAddr = directAddr.Unmap()
+
+	// 优先遵循 SAFE-006 的 set_real_ip_from + real_ip_header 配置。
+	if prefixes := cfg.Proxy.EffectiveRealIPPrefixes(); len(prefixes) > 0 {
+		if !ipInTrustedConfig(directAddr, prefixes, nil) {
+			return directAddr.String()
+		}
+		hdr := cfg.Proxy.EffectiveRealIPHeader()
+		if hdr == "" {
+			return directAddr.String()
+		}
+		raw := strings.TrimSpace(ev.RR.Req.HeaderFold(hdr))
+		if raw == "" {
+			return directAddr.String()
+		}
+		if strings.EqualFold(hdr, "X-Forwarded-For") {
+			return extractFromXFF(raw, directAddr, prefixes, nil)
+		}
+		if addr, ok := parseLogClientAddr(raw); ok {
+			return addr.String()
+		}
+		return directAddr.String()
+	}
+
+	// 向后兼容：未配置 real_ip_header / set_real_ip_from，但配置了 proxy.trusted_proxies。
+	if len(cfg.Proxy.TrustedPrefixes) == 0 && len(cfg.Proxy.TrustedProxies) == 0 {
+		return directAddr.String()
+	}
 	if !ipInTrustedConfig(directAddr, cfg.Proxy.TrustedPrefixes, cfg.Proxy.TrustedProxies) {
 		return directAddr.String()
 	}
@@ -134,20 +163,36 @@ func clientIP(ev *core.Event) string {
 	if xff == "" {
 		return directAddr.String()
 	}
+	return extractFromXFF(xff, directAddr, cfg.Proxy.TrustedPrefixes, cfg.Proxy.TrustedProxies)
+}
+
+func extractFromXFF(xff string, fallback netip.Addr, prefixes []netip.Prefix, rawTrusted []string) string {
 	parts := strings.Split(xff, ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		cand := strings.TrimSpace(parts[i])
-		addr, err := netip.ParseAddr(cand)
-		if err != nil {
+		addr, ok := parseLogClientAddr(parts[i])
+		if !ok {
 			// 右起遇到非法项即停止，避免跳过垃圾项误信其左侧客户端伪造的 IP。
-			return directAddr.String()
+			return fallback.String()
 		}
-		addr = addr.Unmap()
-		if !ipInTrustedConfig(addr, cfg.Proxy.TrustedPrefixes, cfg.Proxy.TrustedProxies) {
+		if !ipInTrustedConfig(addr, prefixes, rawTrusted) {
 			return addr.String()
 		}
 	}
-	return directAddr.String()
+	return fallback.String()
+}
+
+func parseLogClientAddr(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
+	} else {
+		s = strings.Trim(s, "[]")
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 func ipInTrustedConfig(addr netip.Addr, prefixes []netip.Prefix, raw []string) bool {
