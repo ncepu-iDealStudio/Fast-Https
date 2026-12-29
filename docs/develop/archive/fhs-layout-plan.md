@@ -91,7 +91,7 @@
 - **破坏镜像与归档用户**：Docker 镜像和 tar.gz 依赖 `./config`、`./logs` 相对工作目录，非 rpm 构建必须保持现状。
 - **常量漏改即启动失败**：`-tags=rpm` 与包布局强绑定，任一常量漏改表现为装好后读不到配置，阶段 0 之后必须做一次真实安装冒烟。
 - **发行版策略差异**：`/run/fast-https` 不进包（rpm 不接受包内 `/run` 内容），由 systemd `RuntimeDirectory=` 与 `cmd.writePidTo` 兜住；`/var/log/fast-https` 在 deb/rpm 里是 `%dir`，卸载后若仍有日志则保留。
-- **日志轮转缺失**：`runtime/dynlog` 没有大小上限，进 `/var/log` 之后应补一份 `/etc/logrotate.d/fast-https`，否则日志会无限增长（本阶段未做）。
+- **日志轮转缺失**：已补齐 `/etc/logrotate.d/fast-https`（覆盖 goreleaser deb/rpm/apk、Docker 镜像与 `build/spec`，策略 `daily / rotate 14 / maxsize 100M / copytruncate`），并在 `infra/logging` 内置单文件 100 MiB 大小上限兜底轮转（兼容外部 `copytruncate` 截断同步）。
 
 ## 6. 不在本计划内
 

@@ -7,6 +7,7 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,13 +47,34 @@ func Error() *zerolog.Logger { return errorLog.Load() }
 // Safe 返回安全日志器（限流、黑名单等安全事件）。
 func Safe() *zerolog.Logger { return safeLog.Load() }
 
+// DefaultMaxLogFileSize 与 DefaultMaxLogBackups 是四路文件日志的进程内兜底轮转上限，
+// 默认值与 /etc/logrotate.d/fast-https（maxsize 100M / rotate 14）对齐：
+// 即使系统 logrotate 仅按天触发、或运行在无 logrotate 的容器/归档/Windows 环境，
+// 单个日志文件也不会无上限膨胀把 /var/log 写满。
+const (
+	DefaultMaxLogFileSize int64 = 100 << 20
+	DefaultMaxLogBackups  int   = 14
+)
+
 var (
-	logMu    sync.Mutex
-	logFiles []*os.File
+	logMu          sync.Mutex
+	logFiles       []*rotatingFile
+	maxLogFileSize atomic.Int64
+	maxLogBackups  atomic.Int32
 	// errorFile 是 error.log 的文件写入器（不含 stdout 回显）。
 	// ConsoleLog 的 Warn 及以上往这里镜像；Open 之前为 nil，不缓冲。
-	errorFile atomic.Pointer[syncWriter]
+	errorFile atomic.Pointer[rotatingFile]
 )
+
+// SetRotationLimits 设置文件日志进程内单文件字节上限与保留备份份数；
+// maxBytes <= 0 时关闭进程内按大小轮转（仅依赖外部 logrotate）。
+func SetRotationLimits(maxBytes int64, maxBackups int) {
+	maxLogFileSize.Store(maxBytes)
+	if maxBackups < 0 {
+		maxBackups = 0
+	}
+	maxLogBackups.Store(int32(maxBackups))
+}
 
 // consoleEcho 控制四路文件日志是否同时回显到标准输出。
 // 后台子进程把标准输出指向 logs/daemon.log 时必须关掉：否则同一行写两遍，
@@ -67,6 +89,8 @@ func init() {
 	zerolog.TimeFieldFormat = TimeFormat
 	ConsoleLog = consoleLogger(zerolog.InfoLevel)
 	consoleEcho.Store(true)
+	maxLogFileSize.Store(DefaultMaxLogFileSize)
+	maxLogBackups.Store(int32(DefaultMaxLogBackups))
 	// 文件日志在 Open 之前保持静默，避免零值 Logger 写入 nil writer。
 	nop := zerolog.Nop()
 	systemLog.Store(&nop)
@@ -201,32 +225,34 @@ func CloseLogFiles() {
 }
 
 // openLogSet 打开四个文件并重建四路日志器。
-func openLogSet(path string) ([]*os.File, *syncWriter, error) {
+func openLogSet(path string) ([]*rotatingFile, *rotatingFile, error) {
 	dir, err := mkdirLogDir(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	names := [...]string{SystemLogName, AccessLogName, ErrorLogName, SafeLogName}
-	opened := make([]*os.File, 0, len(names))
+	opened := make([]*rotatingFile, 0, len(names))
 	for _, name := range names {
-		file, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+		rf, err := openRotatingFile(filepath.Join(dir, name))
 		if err != nil {
 			for _, f := range opened {
 				_ = f.Close()
 			}
 			return nil, nil, err
 		}
-		opened = append(opened, file)
+		opened = append(opened, rf)
 	}
 
 	sys := fileLogger(opened[0], KindSystem)
-	systemLog.Store(&sys)
 	acc := fileLogger(opened[1], KindAccess)
-	accessLog.Store(&acc)
-	errFile := &syncWriter{w: opened[2]}
+	errFile := opened[2]
 	errL := fileLogger(errFile, KindError)
-	errorLog.Store(&errL)
 	saf := fileLogger(opened[3], KindSafe)
+
+	// 全部打开成功后再统一发布指针。
+	systemLog.Store(&sys)
+	accessLog.Store(&acc)
+	errorLog.Store(&errL)
 	safeLog.Store(&saf)
 	return opened, errFile, nil
 }
@@ -258,7 +284,7 @@ func mkdirLogDir(logPath string) (string, error) {
 	return cleaned, nil
 }
 
-// syncWriter 串行化写入，避免多个连接协程同时写同一个文件时行交错。
+// syncWriter 串行化写入，避免多个连接协程同时写同一个输出流时行交错。
 type syncWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -268,4 +294,89 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.w.Write(p)
+}
+
+// rotatingFile 为单路日志文件提供线程安全的追加写入与按大小上限自动轮转，
+// 并与外部 logrotate (copytruncate) 无缝协同。
+type rotatingFile struct {
+	mu     sync.Mutex
+	path   string
+	file   *os.File
+	size   int64
+	closed bool
+}
+
+func openRotatingFile(path string) (*rotatingFile, error) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	var size int64
+	if info, err := f.Stat(); err == nil {
+		size = info.Size()
+	}
+	return &rotatingFile{path: path, file: f, size: size}, nil
+}
+
+func (r *rotatingFile) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.closed || r.file == nil {
+		return 0, os.ErrClosed
+	}
+	limit := maxLogFileSize.Load()
+	if limit > 0 && r.size > 0 && r.size+int64(len(p)) > limit {
+		// 先复核底层 inode 的实际大小：若外部 logrotate (copytruncate) 已在外部截断该文件，
+		// 则同步实际长度继续追加，不触发多余的二次轮转。
+		if info, err := r.file.Stat(); err == nil && info.Size()+int64(len(p)) <= limit {
+			r.size = info.Size()
+		} else if err := r.rotateLocked(int(maxLogBackups.Load())); err != nil {
+			return 0, err
+		}
+	}
+	n, err := r.file.Write(p)
+	r.size += int64(n)
+	return n, err
+}
+
+func (r *rotatingFile) rotateLocked(keep int) error {
+	// 先关闭当前句柄再重命名，兼容 Windows 文件锁定语义。
+	if r.file != nil {
+		_ = r.file.Close()
+		r.file = nil
+	}
+	if keep >= 1 {
+		_ = os.Remove(fmt.Sprintf("%s.%d", r.path, keep))
+		for i := keep - 1; i >= 1; i-- {
+			from := fmt.Sprintf("%s.%d", r.path, i)
+			to := fmt.Sprintf("%s.%d", r.path, i+1)
+			if _, err := os.Stat(from); err == nil {
+				_ = os.Rename(from, to)
+			}
+		}
+		_ = os.Rename(r.path, r.path+".1")
+	}
+	f, err := os.OpenFile(r.path, os.O_APPEND|os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	r.file = f
+	r.size = 0
+	return nil
+}
+
+func (r *rotatingFile) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	if r.file == nil {
+		return nil
+	}
+	err := r.file.Close()
+	r.file = nil
+	return err
 }

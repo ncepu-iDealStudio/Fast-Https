@@ -9,7 +9,7 @@ URL:            https://gitee.com/src-openeuler/fast-https
 Source0:        %{name}-%{version}.tar.gz
 
 # BuildRequires: golang 
-# Requires:       
+Requires:       logrotate
 
 %description
 fast-https web server
@@ -37,6 +37,7 @@ install -d %{buildroot}%{_bindir}
 install -d %{buildroot}%{_sysconfdir}/%{name}
 install -d %{buildroot}%{_sysconfdir}/%{name}/conf.d
 install -d %{buildroot}%{_sysconfdir}/%{name}/cert
+install -d %{buildroot}%{_sysconfdir}/logrotate.d
 install -d %{buildroot}%{_datadir}/%{name}/httpdoc/root
 install -d %{buildroot}%{_localstatedir}/log/%{name}
 install -d -m 0700 %{buildroot}%{_sharedstatedir}/%{name}
@@ -53,6 +54,7 @@ install -m 0644 config/conf.d/default.json %{buildroot}/%{_sysconfdir}/%{name}/c
 # Monitor 的配置：端口阈值、采集周期与事件目录，独立于站点配置。
 install -m 0644 build/packaging/monitor.json %{buildroot}/%{_sysconfdir}/%{name}/monitor.json
 install -m 0644 build/packaging/agent.json %{buildroot}/%{_sysconfdir}/%{name}/agent.json
+install -m 0644 build/packaging/logrotate/fast-https %{buildroot}%{_sysconfdir}/logrotate.d/%{name}
 
 
 # Installing additional files httpdoc
@@ -71,6 +73,7 @@ install -m 0644 httpdoc/root/index.html %{buildroot}/%{_datadir}/%{name}/httpdoc
 %config(noreplace) %{_sysconfdir}/%{name}/conf.d/default.json
 %config(noreplace) %{_sysconfdir}/%{name}/monitor.json
 %config(noreplace) %{_sysconfdir}/%{name}/agent.json
+%config(noreplace) %{_sysconfdir}/logrotate.d/%{name}
 %dir %{_sysconfdir}/%{name}
 %dir %{_sysconfdir}/%{name}/conf.d
 %dir %{_sysconfdir}/%{name}/cert

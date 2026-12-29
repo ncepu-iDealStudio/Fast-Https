@@ -27,6 +27,12 @@ func TestLogrotateCoversEveryLogFile(t *testing.T) {
 	if !strings.Contains(conf, "/var/log/fast-https/*.log {") {
 		t.Error("logrotate 配置的路径段应为 /var/log/fast-https/*.log（包布局的日志目录）")
 	}
+	if !strings.Contains(conf, "maxsize ") {
+		t.Error("logrotate 配置必须声明 maxsize 单文件大小上限，防止两次按天轮转之间单日流量把 /var/log 写满")
+	}
+	if !strings.Contains(conf, "rotate ") {
+		t.Error("logrotate 配置必须声明 rotate 历史保留份数上限")
+	}
 	if !strings.Contains(conf, "copytruncate") {
 		t.Error("logrotate 配置必须使用 copytruncate：进程常开 fd，create 会让日志继续写进改名后的旧文件")
 	}
@@ -56,5 +62,20 @@ func TestLogrotateCoversEveryLogFile(t *testing.T) {
 	}
 	if !strings.Contains(yaml, "- logrotate") {
 		t.Error("goreleaser 的 dependencies 里缺少 logrotate：轮转配置需要它才会执行")
+	}
+
+	specData, err := os.ReadFile(filepath.Join(root, "build", "spec"))
+	if err != nil {
+		t.Fatalf("读取 build/spec 失败: %v", err)
+	}
+	spec := string(specData)
+	if !strings.Contains(spec, "Requires:       logrotate") && !strings.Contains(spec, "Requires: logrotate") {
+		t.Error("build/spec 缺少 Requires: logrotate 依赖声明")
+	}
+	if !strings.Contains(spec, "build/packaging/logrotate/fast-https") {
+		t.Error("build/spec 安装阶段未包含 build/packaging/logrotate/fast-https")
+	}
+	if !strings.Contains(spec, "%config(noreplace) %{_sysconfdir}/logrotate.d/%{name}") {
+		t.Error("build/spec 文件列表未登记 logrotate 配置文件")
 	}
 }
