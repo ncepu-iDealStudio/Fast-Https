@@ -93,9 +93,35 @@ func resolveGlobalDetectors(cfg *config.Fast_Https) (map[string]bool, bool) {
 	return all, true
 }
 
+// policyID uses the same fixed name index as the per-detector counters.
+// Keep the canonical key for future detector sets too large for a word.
+type policyID struct {
+	mask     uint64
+	overflow string
+}
+
+func locationPolicyID(rules []string) policyID {
+	var id policyID
+	for _, raw := range rules {
+		i, ok := detectorIndex[raw]
+		if !ok {
+			name, valid := config.NormalizeWAFDetector(raw)
+			if !valid {
+				continue
+			} // config validation rejects unknown names
+			i, ok = detectorIndex[name]
+		}
+		if !ok || i >= 64 {
+			return policyID{overflow: detectorSetKey(normalizeDetectorSet(rules))}
+		}
+		id.mask |= 1 << i
+	}
+	return id
+}
+
 // collectLocationPolicies 收集所有 location 使用到的检测器集合（按规范 key 去重）。
-func collectLocationPolicies(cfg *config.Fast_Https) map[string]map[string]bool {
-	policies := make(map[string]map[string]bool)
+func collectLocationPolicies(cfg *config.Fast_Https) map[policyID]map[string]bool {
+	policies := make(map[policyID]map[string]bool)
 	if cfg == nil {
 		return policies
 	}
@@ -106,8 +132,8 @@ func collectLocationPolicies(cfg *config.Fast_Https) map[string]map[string]bool 
 				continue
 			}
 			set := normalizeDetectorSet(rules)
-			key := detectorSetKey(set)
-			if key != "" {
+			key := locationPolicyID(rules)
+			if key != (policyID{}) {
 				policies[key] = set
 			}
 		}

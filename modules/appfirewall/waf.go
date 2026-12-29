@@ -36,7 +36,7 @@ type wafState struct {
 	globalEngine  *guardianwaf.Engine
 
 	// policyEngines 按归一化检测器集合 key 缓存各 location 策略引擎，实现严格隔离
-	policyEngines map[string]*guardianwaf.Engine
+	policyEngines map[policyID]*guardianwaf.Engine
 
 	// 引用计数保护：在途请求持有引用，热重载/关闭时安全延迟 Close
 	mu       sync.Mutex
@@ -158,7 +158,7 @@ func BuildWAF(cfg *config.Fast_Https) error {
 		logThreshold:    logThresh,
 		exclusionsCount: len(exclusions),
 		globalEnabled:   globalEnabled,
-		policyEngines:   make(map[string]*guardianwaf.Engine, len(locPolicies)),
+		policyEngines:   make(map[policyID]*guardianwaf.Engine, len(locPolicies)),
 	}
 
 	activeUnion := make(map[string]bool)
@@ -179,7 +179,7 @@ func BuildWAF(cfg *config.Fast_Https) error {
 		eng, err := buildSingleEngine(mode, blockThresh, logThresh, dets, multipliers, exclusions)
 		if err != nil {
 			newState.closeAllEngines()
-			logging.ConsoleLog.Error().Msgf("waf: build policy engine (%s) failed, keeping previous engine: %s", key, err.Error())
+			logging.ConsoleLog.Error().Msgf("waf: build policy engine (%v) failed, keeping previous engine: %s", key, err.Error())
 			return err
 		}
 		newState.policyEngines[key] = eng
@@ -269,7 +269,7 @@ func acquireCurrent() *wafState {
 
 func (s *wafState) engineFor(cfg *listener.ListenCfg) *guardianwaf.Engine {
 	if cfg != nil && len(cfg.AppFireWall) > 0 {
-		key := detectorSetKey(normalizeDetectorSet(cfg.AppFireWall))
+		key := locationPolicyID(cfg.AppFireWall)
 		if eng, ok := s.policyEngines[key]; ok {
 			return eng
 		}
