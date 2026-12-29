@@ -1,0 +1,622 @@
+# Fast-Https 安全防护体系建设、实测证据与后续演进报告
+
+**作者**：马曦晨（GoLang-King）  
+**文档版本**：v2.0  
+**更新日期**：2026-12-29  
+**代码基线**：`f9fc088`（`Fast-Https V1.7.1`，分支 `develop`）  
+**运行环境基线**：`go1.27.5`、`linux/amd64`、20 逻辑 CPU（13th Gen Intel Core i7-13650HX）
+
+---
+
+## 1. 执行摘要
+
+本报告系统总结 Fast-Https 项目在 Web 应用防火墙（WAF）、HTTP 协议解析边界、访问控制与资源保护、安全日志与可观测性四个维度的体系化建设成果，完整呈现基于本地隔离回环验证工具 `tools/wafverify` 采集的实测攻击拦截证据、误报回归结果与并发性能基准，并给出后续分阶段演进路线图。
+
+在保持 Fast-Https“单二进制、零外部运行依赖、低资源消耗”核心定位的前提下，本人（马曦晨 / GoLang-King）通过 7 个已合入上游 `develop` 的原子化 PR（PR #18、#21、#56、#57、#58、#59、#60）完成了从源码级安全审计、引擎升级重构、协议与访问控制加固到独立证据库建设的完整工程闭环。核心量化成果如下：
+
+| 验收维度 | 实测指标 | 验证基线与来源 |
+| --- | --- | --- |
+| 综合安全验证通过率 | **60 / 60 PASS**（0 失败） | `tools/wafverify`，`results/summary.json` |
+| 12 类攻击样本拦截率（`enforce`） | **12 / 12 拦截（100.0%）**，后端接收 **0 次** | `WAF-001` ~ `WAF-012`，`logs/backend_received.jsonl` |
+| 三模式切换一致性 | `disabled` 12/12 放行、`monitor` 12/12 放行并记录、`enforce` 12/12 阻断 | `results/matrix.csv`、`logs/safe.log` |
+| 正常业务误报率（`enforce` 全 13 类） | **0 / 12 误报（0.0%）**；跨模式良性语料 **51 / 51 通过** | `FP-001-01` ~ `FP-001-12`、`TestWAFBenignCorpus` |
+| 协议/ACL/限流/日志/配置专项检查 | **12 / 12 PASS**（`HTTP`/`ACL`/`RATE`/`LOG`/`CFG`/`PERF`） | `results/summary.json` `non_attack_checks` |
+| 并发性能（16 并发 × 6,400 请求） | `disabled` 45,092.5 QPS；`monitor(13)` 40,010.1 QPS；`enforce(6)` 22,604.5 QPS；`enforce(13)` 17,811.1 QPS（均 0 错误） | `benchmarks/perf.csv`（回环代理链路） |
+| 并发竞态与模糊测试 | 定向安全包 `-race` 零竞态；`FuzzWAFLogPathInvariants` 77,286 次（3s）/ 210,884 次（10s）零违规 | PR #21 最终验收记录 |
+| 依赖安全加固 | 修复 `GO-2026-7051` / `CVE-2026-97044`（`x/net` 升级，`go 1.27.5`），`govulncheck` 可达漏洞归零 | PR #21（`91c5397`） |
+
+![Fast-Https 安全验证总览与核心指标](./security-evidence/screenshots/SUMMARY_E01_overview_20261229.png)
+
+---
+
+## 2. 本人职责及工作范围
+
+根据 2026-12-19 项目组会分工与仓库实际提交记录，本人（马曦晨 / GoLang-King）担任 Fast-Https 项目的 **WAF 与应用安全建设负责人** 及 **竞品调研负责人**。为确保工程贡献归属客观准确，下表严格区分本人实际交付与团队其他成员已有能力。
+
+### 2.1 本人负责并已合入的工作范围
+
+| PR 编号 | 合并 Commit | 所属模块与职责范围 | 核心交付内容 |
+| --- | --- | --- | --- |
+| PR #18 | `ba8db6c` | WAF 引擎、HTTP 协议安全、限流与 ACL、CLI/桌面端 | GuardianWAF `v0.6.0`→`v0.7.0` 升级（13 检测器）、修复 `monitor` 失效与反写测试、per-location 策略隔离、阈值/灵敏度/排除规则、引用计数热重载、日志脱敏与 `/runtime` `waf` 统计、S-12a/S-12b/IPv4-IPv6 归一化、S-01a/b/c & S-06a & S-08a & S-22a、CLI `config waf` + 桌面端 GUI + 双语 i18n |
+| PR #21 | `91c5397` | 日志安全、观测工具、回归验证、依赖加固 | WAF 安全日志 UTF-8 有效且 `<=256` 字节截断 + 控制字符/Unicode 行分隔符过滤 + Fuzz、离线健康摘要工具 `tools/wafhealth`、51 次跨模式良性回归、Go 1.27.5 与 `x/net` 依赖加固 |
+| PR #56 | `a04a0c1` | 跨平台构建修复 | 补齐非 Windows 平台 `windowsReservedPath` 空实现（`runtime/request/normalize_other.go`），恢复 Linux/macOS 编译 |
+| PR #57 | `2a2d3c2` | WAF 真实 IP 提取对齐 | 对齐 `SAFE-006`，使 WAF `clientIP` 支持 `real_ip_header` 与 `set_real_ip_from`，保持非受信伪造拦截与 XFF 非法项中止 |
+| PR #58 | `9a67cd1` | WAF 排除路径防绕过加固 | 规范化 WAF 排除路径，封堵 `//`、`/.`、`/a/..`、`?`、`\`、控制字符等根路径全局免检绕过变体 |
+| PR #59 | `19a94bd` | 竞品深度调研与演进规划 | 交付《Fast-Https 竞品深度调研与差异化技术演进报告》v2.0 |
+| PR #60 | `f9fc088` | 独立安全验证与证据库 | 新增本地隔离验证工具 `tools/wafverify` 与真实攻击拦截证据库 `docs/research/security-evidence/`（60/60 PASS、8 张高清截图、SHA256 清单） |
+
+### 2.2 团队其他成员已有能力（仅作上下文引用，不计入本人新增）
+
+- **真实 IP 公共模块（SAFE-006）**：`modules/safe/realip.go` 由团队成员 `yechen653` 实现；本人在 PR #57 中将 WAF 的客户端 IP 提取逻辑与其对齐，未重复造轮子。
+- **多上游负载均衡与被动熔断（FEAT-001）**：由团队反代与核心路由成员实现，构成反向代理上游容错基础。
+- **TLS 协议与密码套件配置（CFG-015）**：`ssl_protocols`、`ssl_ciphers` 及上游 TLS 证书校验由团队网络与配置成员维护。
+- **Windows 保留设备名路径拦截**：`runtime/request/normalize_windows.go` 中的 Windows 设备名及尾点/尾空格拦截由团队成员 `yaoguo` 提交；本人在 PR #56 中补充了非 Windows 构建标签文件以修复跨平台编译。
+- **控制面覆盖层与运维生态**：`modules/safe/control.go` 控制面热更新接口、智能运维 Agent、FHS 日志轮转（PR #51）及桌面端运行监控面板由团队其他成员负责维护，本人在加固过程中严格保持上述接口兼容。
+
+---
+
+## 3. 安全威胁模型
+
+为避免将 WAF 视为“万能银弹”，Fast-Https 采用分层纵深防御模型，明确划分各层职责边界与典型威胁面。
+
+### 3.1 分层职责边界
+
+| 防御层次 | 负责组件 | 核心安全职责 | 明确不承担的职责 |
+| --- | --- | --- | --- |
+| 基础设施与传输层（L3/L4） | 操作系统防火墙、云安全组、内核 TCP/IP 栈 | SYN Flood / UDP Flood / 带宽型 DDoS 清洗、端口隔离、节点级网络 ACL | 不做 HTTP 语义解析与 L7 攻击检测 |
+| HTTP 协议服务器层 | `runtime/request`、`runtime/events` | 严格 RFC 9112/9113 分帧解析、防请求走私（TE/CL 冲突、多行 TE、Pipelining 残留）、路径规范化、请求头大小限制、H1/H2 连接复检 | 不替代业务权限校验，不做应用载荷语义评分 |
+| 访问控制与限流层 | `modules/safe`（含 `control.go`） | IP 黑名单（IPv4/IPv6 归一化）、全局限流与 Location 计数限流、超容 fail-closed、可信代理来源解析 | 不做应用层注入特征识别 |
+| 应用层防火墙（WAF） | `modules/appfirewall`（GuardianWAF v0.7.0） | L7 恶意载荷评分与阻断（13 类检测器）、per-location 策略隔离、灵敏度调优与最小作用域排除、脱敏安全日志与统计 | 不替代协议解析层反走私、不替代业务认证鉴权、不检测 L3/L4 流量与 WS 数据帧 |
+| 反向代理与上游连接层 | `modules/proxy` | 上游 TLS 校验、连接池隔离、上游超时与熔断、转发头安全传递 | 不替代上游应用自身的输入校验与最小权限原则 |
+| 业务应用层 | 下游 Web 服务 / API 后端 | 参数化 SQL 查询、输出编码、RBAC/ABAC 鉴权、业务状态机防越权、文件读写沙箱 | 不应依赖边界 WAF 作为唯一防线 |
+
+### 3.2 主要威胁场景与攻击面
+
+1. **HTTP 协议解析歧义与走私**：攻击者构造同时包含 `Transfer-Encoding` 与 `Content-Length`、多行分段 `Transfer-Encoding`、前导 CRLF 绕过头长限制、无 `Content-Length` 请求附带 pipelined 残留字节、绝对 URI 路径混淆或畸形 `multipart` 边界，企图绕过反向代理路由或 WAF 检查。
+2. **连接复用与高基数资源耗尽**：攻击者在已被封禁的 keep-alive 或 HTTP/2 长连接上继续复用后续请求/流；或伪造海量随机源 IP 耗尽限流内存并触发 fail-open；或利用 IPv4-mapped IPv6（如 `::ffff:192.0.2.1`）绕过 IPv4 黑名单；或从非受信代理伪造 `X-Forwarded-For` / `X-Real-IP`。
+3. **OWASP 高危应用层注入与滥用**：涵盖 SQLi、XSS、LFI/路径穿越、文件包含、CMDi、SSRF、XXE、SSTI、NoSQLi、CRLF 注入、开放重定向、GraphQL 内省/深度滥用及 LDAPi。
+4. **策略配置绕过与热重载竞态**：利用非规范化排除路径（如 `//`、`/.`、`/a/..`）触发根路径全局免检；或高频热重载触发在途请求访问已释放 WAF 引擎导致崩溃或防护失效。
+5. **审计日志污染与凭据泄露**：通过超长/畸形 UTF-8 路径、查询字符串中的 token/密码、CR/LF/Unicode 行分隔符污染 `safe.log`，或通过高频恶意请求引发日志洪水打爆磁盘。
+
+---
+
+## 4. 当前安全架构
+
+Fast-Https 保持 `core/` 与 `runtime/` 对具体安全实现的零反向依赖，所有安全钩子在 `cmd/internal/servicecmd/handlers.go` 统一装配至 `core.Services`，形成“连接准入 → 协议解析与复检 → 访问控制与限流 → WAF 策略检测 → 静态/代理执行 → 脱敏审计与可观测”的完整安全链路。
+
+### 4.1 整体安全架构
+
+```mermaid
+flowchart TD
+    Client["客户端 (HTTP/1.1 / HTTP/2 / TLS)"] --> L4["TLS 终止与连接接入 (runtime/listener)"]
+    L4 --> ConnACL["连接准入检查 (modules/safe ConnFilter)"]
+    ConnACL -->|"命中黑名单 / 全局限流"| DropConn["拒绝连接 (403 / 429 / Close)"]
+    ConnACL -->|"允许"| ProtoParse["协议解析与规范化 (runtime/request + runtime/events)"]
+    ProtoParse -->|"畸形报文 / TE+CL 冲突"| BadReq["直接拒绝 (400 / 431)"]
+    ProtoParse --> Recheck["复用连接请求级复检 (S-12b H1/H2)"]
+    Recheck -->|"状态变更命中封禁"| DropReq["拒绝请求并关闭"]
+    Recheck --> Route["Host 与 Location 路由匹配"]
+    Route --> LocLimit["Location 限流与认证 (modules/safe counts fail-closed)"]
+    LocLimit -->|"超限 / 超容 fail-closed"| Limit429["返回 429 Too Many Requests"]
+    LocLimit --> WAF["应用层防火墙 (modules/appfirewall GuardianWAF v0.7.0)"]
+    WAF -->|"enforce 命中阻断"| Block403["返回 403 Forbidden (不触达后端)"]
+    WAF -->|"monitor 命中 / 放行"| Handler["业务分发 (modules/static / modules/proxy)"]
+    WAF --> SafeLog["脱敏安全日志与统计 (safe.log + /runtime waf)"]
+    Handler --> Backend["静态文件或受保护上游后端"]
+```
+
+### 4.2 HTTP/1.1 与 HTTP/2 统一请求处理流程
+
+```mermaid
+flowchart LR
+    H1["HTTP/1.1 连接 (events.go)"] --> P1["parseRequest: 前导CRLF计量 / 多行TE合并 / 无CL清零 / 绝对URI规范化 / multipart校验"]
+    H2["HTTP/2 流 (events_h2.go)"] --> P2["fillRequest: NormalizePath / 星号方法约束 / 空正文跳过读取"]
+    P1 --> R1["第2+请求复检 ConnFilter (S-12b)"]
+    P2 --> R2["后续 Stream 复检 ConnFilter (S-12b)"]
+    R1 --> EH["统一 EventHandler 入口"]
+    R2 --> EH
+    EH --> Rate["Location 计数限流 (S-12a)"]
+    Rate --> WAFHook["core.WAFRejected(cfg, ev)"]
+    WAFHook -->|"拒绝"| Resp403["写 403 响应并记 safe.log"]
+    WAFHook -->|"放行"| Dispatch["静态服务 / 反向代理转发"]
+```
+
+### 4.3 WAF 检测、评分与阻断流程
+
+```mermaid
+flowchart TD
+    In["进入 appfirewall.Allowed(cfg, ev)"] --> Acq["acquireCurrent(): 原子获取 wafState 并递增 inFlight"]
+    Acq -->|"state == nil 或 disabled"| PassFast["零分配快速放行 (1.76 ns/op)"]
+    Acq -->|"有效状态"| Eng["engineFor(cfg): 按归一化检测器键获取隔离引擎"]
+    Eng --> Adapt["adapter.go: 构造标准 http.Request + 可信代理 clientIP 提取"]
+    Adapt --> Check["GuardianWAF Engine.Check(req)"]
+    Check --> Score{"是否命中阈值 (score >= block / log)"}
+    Score -->|"未命中"| StatPass["passed_total++ 并放行"]
+    Score -->|"mode == monitor"| MonLog["monitored_total++ / 写 Info 级别 waf_monitor 日志并放行"]
+    Score -->|"mode == enforce 且 >= block_threshold"| Blk["blocked_total++ / 写 Warn 级别 waf_block 日志并返回 403"]
+    Score -->|"mode == enforce 且 log <= score < block"| ObsLog["logged_total++ / 写 waf_log 并放行"]
+    StatPass --> Rel["defer state.release()"]
+    MonLog --> Rel
+    Blk --> Rel
+    ObsLog --> Rel
+```
+
+### 4.4 安全日志脱敏与可观测链路
+
+```mermaid
+flowchart LR
+    Evt["WAF 命中事件 (block / monitor / log)"] --> San["sanitizeLogPath(): 剥离 ?query / 过滤控制字符与行分隔符 / UTF-8 有效 <=256B"]
+    San --> Flood["每 IP + 事件类型限频 (20 条/秒, 记录 suppressed_prev_sec)"]
+    Flood --> LogFile["写入结构化 JSONL (logs/safe.log)"]
+    Evt --> Atomic["无高基数原子计数器 (modules/appfirewall/stats.go)"]
+    Atomic --> RuntimeAPI["本地回环只读端点 /runtime (waf 分段)"]
+    RuntimeAPI --> HealthTool["离线诊断工具 tools/wafhealth (stdin/stdout, 1 MiB 上限)"]
+```
+
+### 4.5 策略配置校验与并发安全热重载机制
+
+```mermaid
+flowchart TD
+    Input["配置变更源 (配置文件 / CLI config waf / 桌面端 GUI)"] --> Norm["NormalizeWAFConfig(): 规范化检测器名与排除路径 (PR #58)"]
+    Norm --> Val{"ValidateWAF(): 阈值/倍率/禁根路径全免检"}
+    Val -->|"校验失败"| RejectCfg["拒绝应用并保留旧引擎 (零中断)"]
+    Val -->|"校验通过"| Lock["buildMu.Lock() 串行化构建"]
+    Lock --> Build["构建新 wafState 与去重 policyEngines"]
+    Build -->|"构建失败"| KeepOld["返回错误且 current 指针不变"]
+    Build -->|"构建成功"| Swap["current.Store(newState) 原子切换"]
+    Swap --> Retire["oldState.retire(): 标记 closing"]
+    Retire --> CheckIF{"oldState.inFlight == 0 ?"}
+    CheckIF -->|"是"| CloseNow["立即 closeAllEngines()"]
+    CheckIF -->|"否"| CloseLater["由最后一个在途请求 release() 延迟关闭"]
+```
+
+---
+
+## 5. 历史安全问题
+
+在进入重构与加固阶段前，本人对 Fast-Https 既有安全代码开展了源码级安全审计，共定位 **13 项**可复现、可定位的历史缺陷（涵盖 WAF 引擎、访问控制、HTTP 协议解析与跨平台/排除路径边界），现已全部修复并合入 `develop`：
+
+| 缺陷编号 | 严重度 | 历史源码位置 | 缺陷成因与安全影响 | 修复 PR / Commit |
+| --- | --- | --- | --- | --- |
+| WAF-01 | Critical | `modules/appfirewall/waf.go`、`waf_test.go:57` | GuardianWAF v0.6.0 `Engine.Check` 忽略 `monitor` 模式，且旧单测断言写反，导致生产开启 `monitor` 实际持续阻断业务 | PR #18 (`ba8db6c`) |
+| WAF-02 | High | `modules/appfirewall/waf.go:59` | 初始化 `guardianwaf.Config{}` 未显式关闭内置限流与 IPACL，隐式启用 1000/min 限流与 AutoBan，与 `modules/safe` 冲突 | PR #18 (`ba8db6c`) |
+| WAF-03 | High | `modules/appfirewall/waf.go:98-111` | 多 Location 共享单一全局引擎且上游默认全开检测器，单 Location 仅配 `sqli` 时仍被其他检测器总分污染误杀 | PR #18 (`ba8db6c`) |
+| WAF-04 | High | `modules/appfirewall/waf.go:65-66` | `BuildWAF` 替换指针后立即 `Close` 旧引擎，高并发热重载存在在途请求访问已关闭引擎的竞态风险 | PR #18 (`ba8db6c`) |
+| WAF-05 | Medium | `modules/appfirewall/adapter.go` | `monitor` 命中仅写 `Debug` 日志（默认不可见），路径未剥离查询参数导致口令泄露，且无日志防洪水与统计指标 | PR #18 (`ba8db6c`) |
+| WAF-06 | Medium | `modules/appfirewall/adapter.go` | 路径截断按字节切分可能破坏中文 UTF-8 编码，且未过滤 Unicode 行分隔符（`U+2028`/`U+2029`）与无效字节 | PR #21 (`91c5397`) |
+| WAF-07 | High | `modules/appfirewall/adapter.go` | WAF `clientIP` 仅读取 `X-Forwarded-For`，未对齐 `SAFE-006` 的 `real_ip_header` 与 `set_real_ip_from` | PR #57 (`2a2d3c2`) |
+| WAF-08 | High | `config/internal/model/waf.go`、`mapping.go` | 排除路径未先规范化，使用 `//`、`/.`、`/a/..`、`?`、`\` 或控制字符可绕过“禁止根路径 `/` 全免检”校验 | PR #58 (`9a67cd1`) |
+| SAFE-01 (S-12a) | High | `modules/safe/counts.go:122-124` | `if cl.num > cl.size { return true }`，高基数源 IP 洪泛耗尽容量后 fail-open，直接绕过 Location 限流 | PR #18 (`ba8db6c`) |
+| SAFE-02 (S-12b) | High | `runtime/events/events.go:35-62`、`events_h2.go` | `ConnFilter` 仅在建连时检查一次，已封禁 IP 可通过 keep-alive 或 HTTP/2 复用连接持续发起请求 | PR #18 (`ba8db6c`) |
+| SAFE-03 | Medium | `modules/safe/limit.go`、`blacklist.go` | `allow()` 每次全量 O(n) 扫描 map 且无桶上限；黑名单未归一化 IPv4-mapped IPv6（`::ffff:x.x.x.x`） | PR #18 (`ba8db6c`) |
+| HTTP-01~06 | High | `runtime/request/parse.go`、`normalize.go`、`events.go`、`events_h2.go` | 对应 S-01a/b/c、S-06a、S-08a、S-22a：多行 TE 未合并、前导 CRLF 未计头长、无 CL 未清空 pipelined 字节、绝对 URI 未规范化、multipart 缺 boundary 未拒 400、H2 空正文跳过列表缺 `DELETE` | PR #18 (`ba8db6c`) |
+| DEP-01 / BLD-01 | High | `go.mod`、`runtime/request/normalize_other.go` | `x/net v0.61.0` 存在可达漏洞 `GO-2026-7051` (`CVE-2026-97044`)；上游合并 Windows 保留名拦截后缺少 `!windows` 桩导致非 Windows 编译失败 | PR #21 (`91c5397`)、PR #56 (`a04a0c1`) |
+
+---
+
+## 6. 已完成安全防护工作
+
+本人全部安全防护工作遵循“审计定位 → 最小侵入重构 → 全栈同步 → 自动化验证 → 独立证据留存”的工程路径，按原子化 PR 持续交付至 `develop`：
+
+1. **第一阶段核心重构（PR #18，`ba8db6c`）**：
+   - 将 GuardianWAF 升级至 `v0.7.0`（零外部依赖、MIT 许可），完整纳管全部 13 类检测器。
+   - 重写 `modules/appfirewall` 引擎生命周期与策略路由，实现 per-location 策略隔离、引用计数延迟关闭热重载、阈值/倍率/排除配置、脱敏日志、单 IP 限频与 `/runtime` `waf` 统计。
+   - 闭环 `modules/safe` 的 S-12a/S-12b/高基数限流/IPv4-IPv6 归一化，以及 `runtime/request` 与 `runtime/events` 的 6 项 HTTP 协议安全遗留缺陷。
+   - 完成全栈配置同步：新增 CLI `fast-https config waf` / `show`、桌面端设置页 WAF 配置分组及中英文 i18n 字典对齐、重生成 man 手册与使用文档。
+2. **第二阶段证据与依赖加固（PR #21，`91c5397`）**：
+   - 重写安全日志路径脱敏函数，保障有效 UTF-8 且总字节长度 `<=256`，引入 `FuzzWAFLogPathInvariants` 模糊测试。
+   - 升级主模块至 Go `1.27.5` 并更新 `golang.org/x/net` 消除 `GO-2026-7051` 可达漏洞。
+   - 新增离线健康摘要诊断工具 `tools/wafhealth`（只读 stdin/stdout，1 MiB 输入上限）及 51 次跨模式良性回归测试 `TestWAFBenignCorpus`。
+3. **跨平台构建、可信代理与排除路径专项加固（PR #56/#57/#58）**：
+   - PR #56（`a04a0c1`）：新增 `runtime/request/normalize_other.go` 恢复 Linux/macOS 编译。
+   - PR #57（`2a2d3c2`）：对齐 `SAFE-006`，在 `modules/appfirewall/adapter.go` 中接入 `real_ip_header` 与 `set_real_ip_from`，补充 `realip_test.go`。
+   - PR #58（`9a67cd1`）：在 `config/internal/model/waf.go` 与 `modules/appfirewall/mapping.go` 中对排除路径先规范化再校验，彻底封堵根路径绕过变体。
+4. **真实攻击拦截验证工具与审计证据库（PR #60，`f9fc088`）**：
+   - 构建本地隔离回环验证程序 `tools/wafverify`，无需外部靶场即可一键复现 60 项安全检查与 4 档并发性能基准。
+   - 产出完整可审计证据库 `docs/research/security-evidence/`，包含原始日志、CSV/JSON 矩阵、8 张高清可视化证据图及全文件 SHA256 清单 `manifest.json`。
+
+---
+
+## 7. WAF 防护能力
+
+### 7.1 GuardianWAF v0.7.0 引擎与 13 类检测器
+
+本轮将嵌入式 WAF 引擎从 `v0.6.0` 升级至 `v0.7.0`，彻底消除旧版 `Check` 忽略 `monitor` 模式和隐式启用内置限流的缺陷，并显式纳管全部 13 类 L7 检测器：
+
+| 类别分组 | 检测器标识 | 主要覆盖风险 |
+| --- | --- | --- |
+| 注入类（6 类） | `sqli`、`cmdi`、`xxe`、`ssti`、`nosqli`、`ldapi` | SQL 注入、OS 命令注入、XML 外部实体、服务端模板注入、NoSQL 操作符注入、LDAP 注入 |
+| 客户端与头部类（3 类） | `xss`、`crlf`、`openredirect` | 反射/存储型跨站脚本特征、CRLF 响应头注入/拆分、开放重定向钓鱼 |
+| 文件与服务端访问类（2 类） | `lfi`、`ssrf` | 路径穿越（`../`）、伪协议文件包含（`php://` 等）、内网/云元数据 SSRF |
+| 协议与接口滥用类（2 类） | `smuggling`、`graphql` | HTTP 请求走私特征辅助检测、GraphQL 内省/深度/批量查询滥用 |
+
+### 7.2 三模式语义与 Per-Location 策略隔离
+
+- **`disabled`**：关闭 WAF 检查；未配置全局或 location 规则时热路径仅执行一次原子指针读取（微基准 `1.76 ns/op`，`0 B/op`）。
+- **`monitor`**：执行完整检测器评分，命中后向 `safe.log` 写入 `level: "info"`、`event_type: "waf_monitor"` 结构化日志并累加 `monitored_total`，同时放行请求至下游，适合新业务灰度观察。
+- **`enforce`**：命中 `score >= block_threshold`（默认 `50`）时立即返回 `HTTP 403 Forbidden`，写入 `level: "warn"`、`event_type: "waf_block"` 日志且请求绝不触达后端；若处于 `[log_threshold, block_threshold)`（默认 `[25, 50)`）区间则仅记观察日志并放行。
+- **Per-Location 严格隔离**：`modules/appfirewall/waf.go` 按各 Location 归一化后的检测器集合生成稳定排序键，构建并复用独立的 `policyEngines`。在 `CFG-002` 实测中，仅启用 `sqli` 的 `/sql` 路径收到 XSS 载荷不会被其他未启用检测器评分污染。
+
+### 7.3 灵敏度调优与排除路径防绕过（PR #58）
+
+- 支持 `block_threshold`、`log_threshold`、`multipliers`（单检测器权重倍率）以及路径前缀级 `exclusions`（必须指定路径前缀、待排除检测器列表与 `reason`）。
+- 针对历史上可能通过非规范化路径绕过“禁止对根路径 `/` 排除全部检测器”的问题，PR #58（`9a67cd1`）在 `config/internal/model/waf.go` 与 `modules/appfirewall/mapping.go` 引入严格路径归一化与拒绝规则：
+  - 拒绝包含 `?`、`#`、`\` 或 ASCII 控制字符的排除路径；
+  - 将 `//`、`/.`、`/a/..` 等等价路径规范化为 `/` 后统一执行根路径全免检禁止校验；
+  - 运行时匹配与校验阶段使用同一规范化路径，消除配置校验与实际匹配之间的语义偏差。
+
+---
+
+## 8. HTTP 协议安全
+
+WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/security-and-bugfix-followup.md` 中遗留的协议边界问题，本人在 PR #18 与 PR #56 中完成了以下核心加固：
+
+| 编号 | 源码位置 | 加固内容与防御目标 | 验证测试 |
+| --- | --- | --- | --- |
+| S-01a | `runtime/request/parse.go` | 合并多行 `Transfer-Encoding` 请求头，严格检测 `TE` 与 `Content-Length` 同时存在或非合法 `chunked` 组合并返回 `400 Bad Request`（RFC 9112 §6.1/§6.3） | `runtime/request/security_hardening_test.go`、`HTTP-001` |
+| S-01b | `runtime/events/events.go` | 将请求起始前的合法前导 CRLF 计入 `headerLen` 上限统计，防止攻击者发送大量空行绕过 431 请求头大小限制 | `runtime/events/security_hardening_test.go` |
+| S-01c | `runtime/events/events.go` | 对无 `Content-Length` 且非 chunked 的请求显式清空正文缓存，防止 HTTP Pipelining 残留字节走私至下一请求 | `runtime/events/security_hardening_test.go` |
+| S-06a | `runtime/request/normalize.go` | 统一规范化绝对 URI 形式（`http://host/path`）的请求目标，避免绝对 URI 绕过路径正则匹配与 WAF 路径规则 | `runtime/request/security_hardening_test.go` |
+| S-08a | `runtime/request/parse.go` | 对 `multipart/*` 请求强制校验 `boundary` 参数存在且非空，缺失或畸形时直接返回 `400` | `runtime/request/security_hardening_test.go` |
+| S-22a | `runtime/events/events_h2.go` | HTTP/2 在 `ContentLength == 0 && len(TransferEncoding) == 0` 时统一跳过无效正文读取（补齐 `DELETE` 等方法），并与 HTTP/1.1 共享同一 `NormalizePath` 与 WAF 入口 | `TestWAFH1AndH2Consistency`、`HTTP-002` |
+| BLD-01 | `runtime/request/normalize_other.go` | 为非 Windows 平台（`!windows`）补齐 `windowsReservedPath` 桩函数，修复 Linux/macOS 编译中断（PR #56，`a04a0c1`） | 跨平台 `go build ./...` |
+
+在 `tools/wafverify` 实测中，`HTTP-001` 向端口发送同时携带 `Content-Length` 与 `Transfer-Encoding: chunked` 的原生走私报文，服务器在协议解析阶段直接返回 `HTTP 400` 且未触发后端；`HTTP-002` 验证了相同 SQLi 载荷在 HTTP/1.1 与 HTTP/2 下均返回 `HTTP 403` 且记录一致的 `safe.log`（分别标注 `"proto":"HTTP/1.1"` 与 `"proto":"HTTP/2"`）。
+
+---
+
+## 9. 访问控制与资源保护
+
+本层加固集中在 `modules/safe` 与 `runtime/events`，同时严格遵守仓库架构约束：**完整保留 `modules/safe/control.go` 及其全部控制面热更新覆盖接口，不破坏现有运维生态**。
+
+1. **S-12a：Location 限流超容量 fail-closed（`modules/safe/counts.go`）**：
+   - 将原容量耗尽时的 `return true`（fail-open）修正为：先触发一次强制过期清扫；若清扫后仍达 `size` 上限，则对新 IP 执行 **fail-closed 拒绝（返回 `429`）** 并记录 `LocationCapacityRejected` 计数。
+   - 在 `RATE-002` 实测中，配置 `size=2` 并在填满 2 个不同源 IP 后发起第 3 个新 IP 请求，成功返回 `HTTP 429`（`fail_closed=true`）。
+2. **S-12b：Keep-alive 与 HTTP/2 复用连接请求级复检（`runtime/events/events.go`、`events_h2.go`）**：
+   - 在长连接第 2 个及后续 HTTP/1.1 请求以及 HTTP/2 后续 Stream 上复检 `ConnFilter`，确保在连接建立后动态加入黑名单或触发限流的客户端立即失效。
+3. **IPv4 / IPv6 映射地址归一化（`modules/safe/blacklist.go`、`safe.go`）**：
+   - 统一采用 `netip.ParseAddr().Unmap()`，将 IPv4-mapped IPv6（如 `::ffff:203.0.113.10`）与纯 IPv4（`203.0.113.10`）归一化为同一地址键。`ACL-001` 实测验证命中目标 IP 及 mapped-IPv6 均返回 `403`，且不误伤其他 IP。
+4. **高基数限流内存保护（`modules/safe/limit.go`）**：
+   - 取消每次 `allow()` 的 O(n) 全量 map 扫描，改为 30 秒节流清扫并设置 100,000 桶硬上限，防止高基数随机源 IP 洪泛引发 CPU 飙升与 OOM。
+5. **可信代理来源对齐（PR #57，`2a2d3c2`）**：
+   - 在 `modules/appfirewall/adapter.go` 中对齐 `SAFE-006` 语义：当且仅当直连对端命中 `proxy.trusted_proxies` 或 `set_real_ip_from` 时，才按配置的 `real_ip_header`（或自右向左解析 `X-Forwarded-For`）提取真实客户端 IP；遇到非受信来源直接忽略伪造头，遇到 XFF 中非法 IP 项立即中止解析并回退至已验证对端。`ACL-002` 实测通过（`ok=true`）。
+
+---
+
+## 10. 安全日志与可观测性
+
+为防止安全日志本身成为信息泄露口或磁盘拒绝服务放大器，本人在 PR #18 与 PR #21 中构建了完整的脱敏审计与无高基数观测体系：
+
+1. **严格路径脱敏与日志注入防护（`modules/appfirewall/adapter.go`）**：
+   - 自动剥离 `?query` 及后续查询参数，杜绝 URL 中的 `token`、`password`、`session` 写入 `safe.log`（`LOG-001` 实测 `token=REDACTED_SECRET` 零泄露）。
+   - 过滤全部 ASCII 控制字符（`< 0x20`、`0x7F`）及 Unicode 行分隔符（`U+2028`、`U+2029`）与无效 UTF-8 字节，确保每条日志为严格单行 JSONL（`LOG-002` 实测 `clean_jsonl=true`）。
+   - 按 UTF-8 rune 边界截断至总长 `<= 256` 字节（含截断标记），避免切断中文字符引发下游 JSON 解析异常。该不变量经 `FuzzWAFLogPathInvariants` 连续模糊测试 77,286 次（3s）/ 210,884 次（10s）零违规。
+2. **单 IP 限频防日志洪水**：
+   - 按“源 IP + 事件类型”维度限制每秒最多写入 20 条安全日志，超出部分自动折叠并在下一秒日志中通过 `suppressed_prev_sec` 汇报抑制数量，避免攻击流量打爆磁盘 I/O。
+3. **无高基数 `/runtime` `waf` 统计分段（`modules/appfirewall/stats.go`）**：
+   - 仅使用固定维度原子计数器，不按 URL 或客户端 IP 建表，暴露 `enabled`、`mode`、`block_threshold`、`log_threshold`、`detectors`、`exclusions_count`、`policy_engines`、`inspected_total`、`blocked_total`、`monitored_total`、`logged_total`、`passed_total` 及固定 13 键的 `by_detector`。
+4. **离线健康摘要工具 `tools/wafhealth`（PR #21）**：
+   - 纯本地只读诊断工具，从标准输入读取保存的 `/runtime` JSON 快照（1 MiB 上限，零网络、零写配置），输出模式状态、阻断占比与检测器命中分布，辅助值班人员快速巡检。
+
+---
+
+## 11. 真实攻击拦截证据
+
+本章全部实测证据由本地隔离验证工具 `tools/wafverify` 在代码基线 `V1.7.1`（`19a94bd` → PR #60 合入 `f9fc088`）上自动执行采集，运行环境为 `linux/amd64`、`go1.27.5`、20 核 CPU，目标监听仅绑定 `127.0.0.1` 随机端口并连接受控模拟后端（`httptest.NewServer`），所有样本均为公开无害化检测语料，严禁对任何外部目标发起测试。
+
+### 11.1 验证方法与三模式对照总表
+
+每个攻击样本（`WAF-001` ~ `WAF-012`）均依次在 `disabled`、`monitor`、`enforce` 三种模式下通过真实 HTTP 客户端发起端到端请求，同时校验三项独立证据：① 客户端收到的 HTTP 状态码；② `logs/safe.log` 是否写入匹配的结构化日志；③ 模拟后端 `logs/backend_received.jsonl` 是否实际收到该请求。
+
+| 用例编号 | 攻击类别 | `disabled` 模式 | `monitor` 模式 | `enforce` 模式 | 命中检测器与评分 | 验收结论 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `WAF-001` | SQL 注入 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `sqli` (400) | PASS |
+| `WAF-002` | XSS 跨站脚本 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `cmdi,xss` (350) | PASS |
+| `WAF-003` | 路径穿越 (LFI) | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `lfi` (155) | PASS |
+| `WAF-004` | 文件包含 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `lfi` (240) | PASS |
+| `WAF-005` | 命令注入 (CMDi) | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `cmdi,lfi` (240) | PASS |
+| `WAF-006` | SSRF 服务端请求伪造 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `ssrf` (160) | PASS |
+| `WAF-007` | XXE 外部实体注入 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `cmdi,lfi,ssrf,xxe` (510) | PASS |
+| `WAF-008` | 模板注入 (SSTI) | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `sqli,ssti,xss` (410) | PASS |
+| `WAF-009` | NoSQL 注入 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `cmdi,nosqli` (210) | PASS |
+| `WAF-010` | CRLF 注入 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `crlf,openredirect` (145) | PASS |
+| `WAF-011` | 恶意重定向 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `openredirect` (180) | PASS |
+| `WAF-012` | GraphQL 安全滥用 | 200 / 到达后端 / 无日志 | 200 / 到达后端 / 记日志 | **403 / 后端未收 / 记阻断** | `graphql` (60) | PASS |
+
+---
+
+### 11.2 WAF-001：SQL 注入（SQLi）
+
+- **风险背景**：攻击者在登录或查询参数中注入 SQL 布尔永真与 `UNION SELECT` 语句，企图绕过认证或拖取数据库敏感表数据（OWASP A03:2021）。
+- **实现原理**：GuardianWAF `sqli` 检测器基于词法分词（tokenizer）解析表单、查询串与请求体中的 SQL 语法结构并累计风险评分；总分达到 `block_threshold`（50）时在 `enforce` 模式下阻断。
+- **源码位置**：`modules/appfirewall/waf.go`、`modules/appfirewall/mapping.go`、`modules/appfirewall/adapter.go`。
+- **测试方法**：向 `POST /api/login?audit=sqli&token=REDACTED_SECRET` 发送表单载荷 `user=admin&pswd=' OR '1'='1' UNION SELECT username,password FROM users--`，依次在 `disabled`/`monitor`/`enforce` 三模式下执行。
+- **预期与实际结果**：`disabled` 返回 `200` 且到达后端（`seq=1`）；`monitor` 返回 `200`、到达后端（`seq=13`）并记录 `waf_monitor`；`enforce` 返回 `403`、未到达后端且记录 `waf_block`（`score=400`）。
+- **证据截图**：
+
+![WAF-001 SQL 注入三模式实测证据](./security-evidence/screenshots/WAF-001_E04_E05_E06_sqli_3mode_20261229.png)
+
+- **真实安全日志（`logs/safe.log` 第 13 行）**：
+  ```json
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/login","detectors":"sqli","score":400,"mode":"enforce","action":"block","blocked":true,"request_id":"1351eb9e-a685-c19f-0a44-a3f79af7e012","time":"2026-12-29T22:31:28.429+08:00","message":"request blocked by waf"}
+  ```
+  注：`path` 已自动剥离 `?audit=sqli&token=REDACTED_SECRET`，实现同步脱敏验证（`LOG-001`）。
+- **后端未接收验证**：`logs/backend_received.jsonl` 中仅存在 `WAF-001` 的 `disabled`（`seq=1`）与 `monitor`（`seq=13`）记录，`enforce` 模式下记录数为 **0**。
+- **Commit 与 PR**：PR #18（`ba8db6c`）、PR #60（`f9fc088`）。
+- **已知限制**：对业务层二次拼接的存储型 SQL 注入或高度自定义的加密私有协议载荷，仍需后端严格采用参数化查询兜底。
+
+---
+
+### 11.3 WAF-002：跨站脚本攻击（XSS）
+
+- **风险背景**：攻击者通过评论或表单提交 `<script>` 与事件处理器（`onerror`），诱导受害者浏览器执行恶意脚本窃取 Cookie 或会话凭证。
+- **实现原理**：GuardianWAF `xss` 检测器识别 HTML 标签、事件属性及危险协议上下文，与相关检测器协同评分并在达到阈值后阻断。
+- **源码位置**：`modules/appfirewall/waf.go`、`modules/appfirewall/adapter.go`。
+- **测试方法**：向 `POST /api/comment` 发送 JSON 载荷 `{"text":"<script>alert(1)</script><img src=x onerror=alert(document.cookie)>"}`。
+- **预期与实际结果**：`disabled` 返回 `200`（`seq=2`）；`monitor` 返回 `200`（`seq=14`）并写入监控日志；`enforce` 返回 `403`、阻断评分 `350`（命中 `cmdi,xss`）且未到达后端。
+- **证据截图**：
+
+![WAF-002 XSS 跨站脚本三模式实测证据](./security-evidence/screenshots/WAF-002_E04_E05_E06_xss_3mode_20261229.png)
+
+- **真实安全日志（`logs/safe.log` 第 14 行）**：
+  ```json
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/comment","detectors":"cmdi,xss","score":350,"mode":"enforce","action":"block","blocked":true,"request_id":"350045b1-719b-16f5-62b3-5a36dd1de45c","time":"2026-12-29T22:31:28.430+08:00","message":"request blocked by waf"}
+  ```
+- **后端未接收验证**：`logs/backend_received.jsonl` 中 `WAF-002` 在 `enforce` 模式下记录数为 **0**。
+- **Commit 与 PR**：PR #18（`ba8db6c`）、PR #60（`f9fc088`）。
+- **已知限制**：纯前端 DOM-based XSS（仅在 URL `#fragment` 中传递，不发送至服务端）超出服务端 WAF 可见范围，需前端编码与 CSP 协同防护。
+
+---
+
+### 11.4 WAF-003 与 WAF-004：路径穿越（LFI）与文件包含
+
+- **风险背景**：攻击者利用 `../` 目录跳转序列或 `php://filter` 等流包装器读取 `/etc/passwd`、配置文件或应用源码，引发敏感信息泄露或远程代码执行。
+- **实现原理**：协议层先经 `runtime/request/normalize.go` 规范化请求路径；WAF 层由 `lfi` 检测器对查询参数与正文中的多层目录穿越及伪协议文件包含特征评分拦截。
+- **源码位置**：`runtime/request/normalize.go`、`modules/appfirewall/waf.go`、`modules/appfirewall/mapping.go`。
+- **测试方法**：
+  - `WAF-003`：`GET /api/files?path=../../../../etc/passwd`
+  - `WAF-004`：`GET /api/render?tpl=php://filter/convert.base64-encode/resource=../../../etc/passwd`
+- **预期与实际结果**：两项用例在 `disabled`（`seq=3,4`）与 `monitor`（`seq=15,16`）下均按预期返回 `200`；在 `enforce` 模式下均返回 `403`，命中 `lfi`（评分分别为 `155` 与 `240`），且后端未收到请求。
+- **证据截图**：
+
+![WAF-003 路径穿越与 WAF-004 文件包含实测证据](./security-evidence/screenshots/WAF-003_WAF-004_E04_E05_lfi_inclusion_20261229.png)
+
+- **真实安全日志（`logs/safe.log` 第 15–16 行）**：
+  ```json
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"GET","path":"/api/files","detectors":"lfi","score":155,"mode":"enforce","action":"block","blocked":true,"request_id":"1eb36bcd-6282-fb3d-e514-bfe80c85c36a","time":"2026-12-29T22:31:28.431+08:00","message":"request blocked by waf"}
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"GET","path":"/api/render","detectors":"lfi","score":240,"mode":"enforce","action":"block","blocked":true,"request_id":"409b52db-8092-9e13-7a75-ed65f9120af2","time":"2026-12-29T22:31:28.432+08:00","message":"request blocked by waf"}
+  ```
+- **后端未接收验证**：`logs/backend_received.jsonl` 中 `WAF-003`、`WAF-004` 在 `enforce` 模式下记录数均为 **0**。
+- **Commit 与 PR**：PR #18（`ba8db6c`）、PR #56（`a04a0c1`）、PR #60（`f9fc088`）。
+- **已知限制**：若后端自行将无特殊字符的文件 ID 映射到越权路径（IDOR），需依赖业务层白名单与根目录隔离（`filepath.Clean` + 前缀校验）。
+
+---
+
+### 11.5 WAF-005 与 WAF-006：命令注入（CMDi）与 SSRF
+
+- **风险背景**：命令注入通过 `;`、`|` 等 Shell 元字符在服务器执行任意 OS 命令；SSRF 诱导后端访问内网服务或云主机元数据地址（如 `169.254.169.254`），导致 IAM 凭证泄露。
+- **实现原理**：`cmdi` 检测器识别命令连接符与高危系统命令组合；`ssrf` 检测器识别链路本地地址、云元数据 URL 及内网回环/私有网段目标。
+- **源码位置**：`modules/appfirewall/waf.go`、`modules/appfirewall/mapping.go`。
+- **测试方法**：
+  - `WAF-005`：`POST /api/ping`，表单正文 `host=127.0.0.1;cat /etc/passwd|id;whoami`
+  - `WAF-006`：`POST /api/fetch`，JSON 正文 `{"url":"http://169.254.169.254/latest/meta-data/iam/security-credentials/"}`
+- **预期与实际结果**：`disabled`（`seq=5,6`）与 `monitor`（`seq=17,18`）均按预期通过；`enforce` 模式下均返回 `403`，其中 `WAF-005` 命中 `cmdi,lfi`（评分 `240`），`WAF-006` 命中 `ssrf`（评分 `160`）。
+- **证据截图**：
+
+![WAF-005 命令注入与 WAF-006 SSRF 实测证据](./security-evidence/screenshots/WAF-005_WAF-006_E04_E05_cmdi_ssrf_20261229.png)
+
+- **真实安全日志（`logs/safe.log` 第 17–18 行）**：
+  ```json
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/ping","detectors":"cmdi,lfi","score":240,"mode":"enforce","action":"block","blocked":true,"request_id":"cca45613-51f0-5fb5-f3a2-7aed1280a8fe","time":"2026-12-29T22:31:28.433+08:00","message":"request blocked by waf"}
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/fetch","detectors":"ssrf","score":160,"mode":"enforce","action":"block","blocked":true,"request_id":"2e8045a7-43df-9c19-e8d5-9d4d738eb0b9","time":"2026-12-29T22:31:28.433+08:00","message":"request blocked by waf"}
+  ```
+- **后端未接收验证**：`logs/backend_received.jsonl` 中 `WAF-005`、`WAF-006` 在 `enforce` 模式下记录数均为 **0**。
+- **Commit 与 PR**：PR #18（`ba8db6c`）、PR #60（`f9fc088`）。
+- **已知限制**：SSRF 若通过公网域名 DNS Rebinding 或 302 跳转至内网 IP，无法仅凭入站 HTTP 报文静态判定，需上游业务在出站 Dial 阶段校验解析后的目标 IP。
+
+---
+
+### 11.6 WAF-007、WAF-008 与 WAF-009：XXE、模板注入（SSTI）与 NoSQL 注入
+
+- **风险背景**：XXE 利用 XML `DOCTYPE`/`ENTITY` 声明读取本地文件或触发外带 SSRF；SSTI 利用模板表达式（如 Jinja2/SpEL）实现远程代码执行；NoSQL 注入通过 `$ne`、`$regex`、`$where` 等操作符绕过查询条件。
+- **实现原理**：GuardianWAF v0.7.0 分别通过 `xxe`、`ssti`、`nosqli` 检测器解析 XML 实体声明、常见模板引擎危险表达式与 NoSQL JSON 操作符结构。
+- **源码位置**：`modules/appfirewall/waf.go`、`modules/appfirewall/mapping.go`。
+- **测试方法**：
+  - `WAF-007`：`POST /api/xml`（`application/xml`），正文 `<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><root>&xxe;</root>`
+  - `WAF-008`：`POST /api/template`（`application/json`），正文含 `{{7*7}}`、`${T(java.lang.Runtime).getRuntime().exec('id')}`、`{{config.__class__.__init__.__globals__}}`
+  - `WAF-009`：`POST /api/nosql`（`application/json`），正文 `{"username":{"$ne":null},"password":{"$regex":".*"},"$where":"this.password.length > 0"}`
+- **预期与实际结果**：三项用例在 `disabled`（`seq=7,8,9`）与 `monitor`（`seq=19,20,21`）均返回 `200`；在 `enforce` 模式下全部返回 `403` 且后端未收到请求，评分依次为 `510`（`cmdi,lfi,ssrf,xxe`）、`410`（`sqli,ssti,xss`）与 `210`（`cmdi,nosqli`）。
+- **证据截图**：
+
+![WAF-007 XXE、WAF-008 SSTI 与 WAF-009 NoSQLi 实测证据](./security-evidence/screenshots/WAF-007_WAF-008_WAF-009_xxe_ssti_nosqli_20261229.png)
+
+- **真实安全日志（`logs/safe.log` 第 19–21 行）**：
+  ```json
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/xml","detectors":"cmdi,lfi,ssrf,xxe","score":510,"mode":"enforce","action":"block","blocked":true,"request_id":"bc97258e-a513-df2e-9445-c0b735f21851","time":"2026-12-29T22:31:28.434+08:00","message":"request blocked by waf"}
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/template","detectors":"sqli,ssti,xss","score":410,"mode":"enforce","action":"block","blocked":true,"request_id":"e52d0e28-8aad-c25c-b9e2-60c55157a245","time":"2026-12-29T22:31:28.436+08:00","message":"request blocked by waf"}
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/nosql","detectors":"cmdi,nosqli","score":210,"mode":"enforce","action":"block","blocked":true,"request_id":"5793ee9c-34e0-fd5b-c0ac-15b149ec9cdd","time":"2026-12-29T22:31:28.437+08:00","message":"request blocked by waf"}
+  ```
+- **后端未接收验证**：`logs/backend_received.jsonl` 中 `WAF-007`、`WAF-008`、`WAF-009` 在 `enforce` 模式下记录数均为 **0**。
+- **Commit 与 PR**：PR #18（`ba8db6c`）、PR #60（`f9fc088`）。
+- **已知限制**：后端 XML 解析器仍应默认禁用外部实体（DTD）；对允许用户编写合法模板语法的 CMS 路径，应通过最小作用域 `exclusions` 精准豁免并配合后端沙箱。
+
+---
+
+### 11.7 WAF-010、WAF-011 与 WAF-012：CRLF 注入、恶意重定向与 GraphQL 安全
+
+- **风险背景**：CRLF 注入在参数中嵌入 `%0d%0a` 伪造响应头（如 `Set-Cookie`）引发响应拆分；开放重定向将用户引流至钓鱼站点；GraphQL 内省查询（`__schema`）暴露完整 API 拓扑，为后续精准攻击提供情报。
+- **实现原理**：PR #18 升级 GuardianWAF `v0.7.0` 后新增并显式纳管 `crlf`、`openredirect`、`graphql` 检测器，对 URL 编码换行符、跨站跳转参数及 GraphQL 内省/异常查询深度执行拦截。
+- **源码位置**：`modules/appfirewall/waf.go`、`modules/appfirewall/mapping.go`、`config/internal/model/waf.go`。
+- **测试方法**：
+  - `WAF-010`：`GET /api/redirect?next=home%0d%0aSet-Cookie:%20admin=true%0d%0aX-Injected:%20yes`
+  - `WAF-011`：`GET /api/jump?redirect=https://evil.example.com/phishing&next=//evil.example.com/login`
+  - `WAF-012`：`POST /api/graphql`（`application/json`），正文 `{"query":"query IntrospectionQuery { __schema { types { name fields { name } } } }"}`
+- **预期与实际结果**：三项用例在 `disabled`（`seq=10,11,12`）与 `monitor`（`seq=22,23,24`）均返回 `200`；在 `enforce` 模式下全部返回 `403` 且后端未收到请求，评分依次为 `145`（`crlf,openredirect`）、`180`（`openredirect`）与 `60`（`graphql`）。
+- **证据截图**：
+
+![WAF-010 CRLF、WAF-011 恶意重定向与 WAF-012 GraphQL 实测证据](./security-evidence/screenshots/WAF-010_WAF-011_WAF-012_crlf_redirect_graphql_20261229.png)
+
+- **真实安全日志（`logs/safe.log` 第 22–24 行）**：
+  ```json
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"GET","path":"/api/redirect","detectors":"crlf,openredirect","score":145,"mode":"enforce","action":"block","blocked":true,"request_id":"00a26a88-4e47-9f4f-113f-87255ae7a836","time":"2026-12-29T22:31:28.438+08:00","message":"request blocked by waf"}
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"GET","path":"/api/jump","detectors":"openredirect","score":180,"mode":"enforce","action":"block","blocked":true,"request_id":"69d25f1c-2a9e-4ed3-b6d1-0daccf84f482","time":"2026-12-29T22:31:28.440+08:00","message":"request blocked by waf"}
+  {"level":"warn","kind":"safe","remote_addr":"127.0.0.1","remote_ip":"127.0.0.1","reason":"waf","reject_reason":"waf","rule":"waf","event_type":"waf_block","proto":"HTTP/1.1","method":"POST","path":"/api/graphql","detectors":"graphql","score":60,"mode":"enforce","action":"block","blocked":true,"request_id":"fdb8b05b-cbd0-4020-90b2-77744b6f1f19","time":"2026-12-29T22:31:28.441+08:00","message":"request blocked by waf"}
+  ```
+- **后端未接收验证**：`logs/backend_received.jsonl` 中 `WAF-010`、`WAF-011`、`WAF-012` 在 `enforce` 模式下记录数均为 **0**。
+- **Commit 与 PR**：PR #18（`ba8db6c`）、PR #60（`f9fc088`）。
+- **已知限制**：若业务确实存在合法跨站跳转（如 OAuth2 `redirect_uri`），需结合业务白名单校验并对特定路径微调 `openredirect` 倍率或最小作用域排除。
+
+---
+
+### 11.8 协议、访问控制、限流、日志与配置专项验证摘要
+
+除 12 类攻击样本外，`tools/wafverify` 同步执行了 12 项非攻击类安全基线检查，全部 **PASS**（详见 `results/matrix.csv` 第 50–61 行与 `results/summary.json`）：
+
+| 检查编号 | 验证项 | 实测结果 | 状态 |
+| --- | --- | --- | --- |
+| `HTTP-001` | HTTP 异常输入处理（`TE` + `CL` 走私帧头） | 返回 `HTTP 400`，未触达后端 | PASS |
+| `HTTP-002` | HTTP/1.1 与 HTTP/2 WAF 判定一致性 | 同类 SQLi 在 H1/H2 均返回 `403` 且记录一致日志（`consistent_block=true`） | PASS |
+| `ACL-001` | IP 黑名单与 IPv4/IPv6 归一化 | 命中目标 IP 与 `::ffff:` mapped-IPv6 均返回 `403`，不误伤其他 IP | PASS |
+| `ACL-002` | 可信代理来源验证（`SAFE-006` + PR #57） | 受信代理提取 `X-Real-IP`，非受信代理忽略伪造头（`ok=true`） | PASS |
+| `RATE-001` | Location 计数限流 | `rate=2` 后第 3 次请求返回 `HTTP 429`（`enforced=true`） | PASS |
+| `RATE-002` | 限流状态容量上限 fail-closed（S-12a） | `size=2` 满后新 IP 返回 `HTTP 429`（`fail_closed=true`） | PASS |
+| `LOG-001` | 安全日志脱敏（禁止泄露 query 凭证） | `safe.log` 不含 `REDACTED_SECRET`（`no_secret_leak=true`） | PASS |
+| `LOG-002` | 日志注入防护（控制字符/行分隔符过滤） | `safe.log` 保持严格单行 JSONL 无原始 CR 注入（`clean_jsonl=true`） | PASS |
+| `CFG-001` | WAF 三模式切换（`disabled`/`monitor`/`enforce`） | 36 次三模式攻击对照 100% 符合预期 | PASS |
+| `CFG-002` | 多 Location 策略隔离 | `sqli`-only location 不被 XSS 载荷误伤（`isolated=true`） | PASS |
+| `CFG-003` | 非法配置热重载保留旧引擎 | 非法配置报错且旧引擎持续返回 `403`（`kept_previous=true`） | PASS |
+| `PERF-001` | 安全防护四档并发性能对照 | 4 档共 25,600 次请求 0 错误完成 | PASS |
+
+---
+
+## 12. 正常业务误报测试
+
+### 12.1 端到端 `FP-001` 实测（`enforce` 模式，全 13 类检测器）
+
+在开启全部 13 类检测器且处于 `enforce` 严格阻断模式下，`tools/wafverify` 发起 12 类典型正常业务请求，结果 **12 / 12 全部正常放行（0 误报，0.0% 误报率）**，且 `safe.log` 无任何误触发告警：
+
+| 用例编号 | 业务场景 | 方法与路径 | 状态码 | 后端到达 | 结论 |
+| --- | --- | --- | --- | --- | --- |
+| `FP-001-01` | 正常中文 JSON | `POST /api/notes` | 200 | true (`seq=25`) | PASS |
+| `FP-001-02` | 正常表单提交 | `POST /api/profile` | 200 | true (`seq=26`) | PASS |
+| `FP-001-03` | 正常中文 URL 查询参数 | `GET /api/search?q=%E5%AE%89%E5%85%A8...` | 200 | true (`seq=27`) | PASS |
+| `FP-001-04` | 正常 Cookie 携带 | `GET /api/session` | 200 | true (`seq=28`) | PASS |
+| `FP-001-05` | 正常 REST API 更新 | `PUT /api/v1/items/1024` | 200 | true (`seq=29`) | PASS |
+| `FP-001-06` | 正常合法特殊字符（货币符号/邮箱） | `POST /api/feedback` | 200 | true (`seq=30`) | PASS |
+| `FP-001-07` | 正常技术关键词搜索 | `GET /api/docs?keyword=golang+http2+keep-alive+benchmark` | 200 | true (`seq=31`) | PASS |
+| `FP-001-08` | 正常静态资源访问 | `GET /index.html` | 200 | false (静态直出) | PASS |
+| `FP-001-09` | 正常 Markdown 文本 | `POST /api/articles` | 200 | true (`seq=32`) | PASS |
+| `FP-001-10` | 正常 CI Webhook JSON | `POST /api/hooks/ci` | 200 | true (`seq=33`) | PASS |
+| `FP-001-11` | 正常 DELETE API | `DELETE /api/v1/drafts/77` | 200 | true (`seq=34`) | PASS |
+| `FP-001-12` | 正常 HEAD 探测 | `HEAD /index.html` | 200 | false (静态直出) | PASS |
+
+### 12.2 跨模式良性语料回归（`TestWAFBenignCorpus`）
+
+在 PR #21 中补充的 `modules/appfirewall/benign_corpus_test.go` 覆盖 3 种模式 × 17 类协议/载荷形态（含中文 JSON、表单、HTML 富文本、Markdown、multipart、Webhook、HTTP/1.1 WebSocket 握手请求等），共 **51 次跨模式回归测试**，在 `enforce`（17 例）与 `monitor`（17 例）下均实现 **0 阻断、0 误报命中**，且原方法、路径与正文保持不变。
+
+### 12.3 语料边界说明（严谨口径）
+
+上述 0% 误报率仅代表当前合成验证语料（`FP-001` 12 例 + `TestWAFBenignCorpus` 51 次回归）的结果，**不直接等同于所有复杂生产业务的零误报承诺**。对于包含大段代码片段、富文本编辑器 HTML、SQL 教学文本或自定义模板语法的真实业务接口，生产上线时仍应先经 `monitor` 模式观察 24–72 小时，并结合 `multipliers` 与最小作用域 `exclusions` 开展误报治理。
+
+---
+
+## 13. 性能与稳定性验证
+
+### 13.1 回环反向代理四档并发基准（`benchmarks/perf.csv`）
+
+在 `linux/amd64`、`go1.27.5`、20 逻辑 CPU 环境下，`tools/wafverify` 通过真实 HTTP 客户端向本地回环反向代理端点发起四档并发压测（每档 16 并发、共 6,400 请求，四档合计 25,600 请求），结果全部 **0 错误**：
+
+| 压测场景 | 并发度 | 总请求数 | 总耗时 (ms) | QPS | 平均延迟 (µs) | P50 (µs) | P95 (µs) | P99 (µs) | 错误数 | 堆增量 (KB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `waf_disabled`（基线） | 16 | 6,400 | 141 | **45,092.5** | 325.9 | 130.0 | 1,123.0 | 1,958.0 | 0 | 5,534 |
+| `waf_monitor_13`（监控 13 类） | 16 | 6,400 | 159 | **40,010.1** | 382.1 | 162.0 | 1,471.0 | 2,707.0 | 0 | 14,530 |
+| `waf_enforce_6`（阻断 6 核心类） | 16 | 6,400 | 283 | **22,604.5** | 680.7 | 196.0 | 2,635.0 | 4,728.0 | 0 | 10,395 |
+| `waf_enforce_13`（阻断全 13 类） | 16 | 6,400 | 359 | **17,811.1** | 856.7 | 219.0 | 3,276.0 | 5,879.0 | 0 | 10,232 |
+
+![正常业务误报验证与四档并发性能对照](./security-evidence/screenshots/FP-001_PERF-001_E07_benign_and_perf_20261229.png)
+
+数据解读：
+1. **未启用零损耗**：微基准测得 `BenchmarkWAFDisabled` 仅 `1.76 ns/op`、`0 B/op`、`0 allocs/op`，对关闭 WAF 的部署场景几乎无开销。
+2. **中位延迟可控**：即便开启全部 13 类检测器进入 `enforce` 模式，回环反代全链路 P50 延迟仅从 `130.0 µs` 增至 `219.0 µs`（增量 `+89 µs`），单机仍维持约 **1.78 万 QPS** 且错误率为 0%。
+3. **口径说明**：本组基准包含完整回环反向代理转发（非纯静态直出）；此外 PR #21 中针对纯静态响应绑核（2 逻辑 CPU）的 5 轮交错复验表明，引入 UTF-8 日志脱敏与依赖升级后各档 QPS 相对基线波动在 `+0.3%` ~ `+1.7%` 区间，无显著性能回退。
+
+### 13.2 并发安全（`-race`）与模糊测试（Fuzz）稳定性
+
+- **并发竞态验证**：在 PR #18 与 PR #21 的最终验收中，`modules/appfirewall`、`modules/safe`、`config/...`、`runtime/...`、`tools/wafhealth`、`tests/packaging`、`tests/arch` 全部通过 `go test -race -count=1`，未检出任何 `DATA RACE`。其中 `TestWAFBuildRaceAndIdempotentShutdown` 专门验证了高并发请求与高频热重载/关闭交错执行时的引用计数安全性。
+- **模糊测试验证**：`FuzzWAFLogPathInvariants` 在 PR #21 最终同步 `develop` 验收时执行 3 秒 **77,286 次**（前期专项压测执行 10 秒 **210,884 次**），持续随机注入非法 UTF-8、控制字符、行分隔符与超长查询串，**0 次违反不变量**。
+
+---
+
+## 14. 安全能力边界
+
+为避免过度承诺并指导生产安全架构师正确选型，以下明确列出当前 Fast-Https 安全体系**不覆盖**的能力边界：
+
+1. **网络层与传输层 DDoS（L3/L4）**：无法防御带宽耗尽型 UDP Flood、ICMP Flood、大规模分布式 SYN Flood 或反射放大攻击；生产环境必须在前端部署云清洗、BGP Anycast 或内核态 XDP/nftables 防护。
+2. **WebSocket 升级完成后的消息帧**：WAF 仅检测 WebSocket 握手阶段的 HTTP Upgrade 请求，**不解析也不拦截**升级建立后的二进制/文本 WebSocket 数据帧。
+3. **纯 TCP 代理流量（`proxy_tcp`）**：四层透明 TCP 转发不经过 HTTP 协议解析与 GuardianWAF，不受 L7 WAF 规则保护（仅受连接级 IP 黑名单与全局限流约束）。
+4. **TLS 1.3 / 加密载荷内嵌私有协议与端到端业务鉴权**：WAF 无法代替业务逻辑的水平/垂直越权校验（IDOR/BOLA）、账户口令策略、MFA 或参数化数据库查询。
+5. **非静态语义的二次/间接攻击**：例如通过公网域名 DNS Rebinding 触发的出站 SSRF、纯浏览器端 `#fragment` DOM-XSS、或加密压缩包内部恶意文件检测，均需配合上游业务与终端安全方案共同治理。
+6. **生产级规则热订阅与集中式 SIEM**：当前为单机本地配置与本地 `safe.log` 文件架构，尚未内置跨节点分布式限流同步或自动化的云端威胁情报规则订阅。
+
+---
+
+## 15. Git 贡献与 PR 索引
+
+以下为本人在上游仓库 `https://github.com/ncepu-iDealStudio/Fast-Https` 中已合入 `develop` 分支的全部 7 个 PR 追溯记录：
+
+| PR 编号 | PR 链接 | 合并 Commit SHA | 主题摘要 | 核心变更文件 |
+| --- | --- | --- | --- | --- |
+| PR #18 | [ncepu-iDealStudio/Fast-Https#18](https://github.com/ncepu-iDealStudio/Fast-Https/pull/18) | `ba8db6c` | WAF 引擎升级重构、协议安全与限流加固、全栈配置同步 | `modules/appfirewall/{waf,mapping,adapter,stats}.go`、`modules/safe/{counts,limit,safe,blacklist}.go`、`runtime/request/{parse,normalize}.go`、`runtime/events/{events,events_h2}.go`、`config/internal/model/waf.go`、`cmd/internal/configcmd/waf.go`、`desktop/internal/configops/editor.go` |
+| PR #21 | [ncepu-iDealStudio/Fast-Https#21](https://github.com/ncepu-iDealStudio/Fast-Https/pull/21) | `91c5397` | 日志 UTF-8 截断与 Fuzz、离线工具 `wafhealth`、良性回归与依赖加固 | `modules/appfirewall/{adapter.go,log_path_test.go,benign_corpus_test.go}`、`tools/wafhealth/{main.go,main_test.go}`、`go.mod`、`go.sum` |
+| PR #56 | [ncepu-iDealStudio/Fast-Https#56](https://github.com/ncepu-iDealStudio/Fast-Https/pull/56) | `a04a0c1` | 修复非 Windows 平台 `windowsReservedPath` 缺失导致的编译失败 | `runtime/request/normalize_other.go` |
+| PR #57 | [ncepu-iDealStudio/Fast-Https#57](https://github.com/ncepu-iDealStudio/Fast-Https/pull/57) | `2a2d3c2` | 对齐 `SAFE-006`，WAF 客户端 IP 支持 `real_ip_header` 与 `set_real_ip_from` | `modules/appfirewall/adapter.go`、`modules/appfirewall/realip_test.go` |
+| PR #58 | [ncepu-iDealStudio/Fast-Https#58](https://github.com/ncepu-iDealStudio/Fast-Https/pull/58) | `9a67cd1` | 规范化 WAF 排除路径，封堵根路径全局免检绕过变体 | `config/internal/model/waf.go`、`config/internal/model/waf_test.go`、`modules/appfirewall/mapping.go` |
+| PR #59 | [ncepu-iDealStudio/Fast-Https#59](https://github.com/ncepu-iDealStudio/Fast-Https/pull/59) | `19a94bd` | 《Fast-Https 竞品深度调研与差异化技术演进报告》v2.0 | `docs/research/Fast-Https-竞品调研与技术演进报告.md` |
+| PR #60 | [ncepu-iDealStudio/Fast-Https#60](https://github.com/ncepu-iDealStudio/Fast-Https/pull/60) | `f9fc088` | 本地隔离验证工具 `tools/wafverify` 与真实攻击拦截证据库 | `tools/wafverify/{main.go,main_test.go,README.md}`、`docs/research/security-evidence/**` |
+
+---
+
+## 16. 后续建设路线图
+
+结合竞品调研（PR #59）与当前安全能力边界，按优先级 **P0 / P1 / P2 / P3** 规划后续演进项，确保在不破坏“单二进制、零外部依赖”定位的前提下持续提升实战防护力：
+
+| 优先级 | 演进事项 | 未解决风险 | 技术方案 | 实施难度 | 预期收益 | 潜在风险 | 验收标准 | 前置依赖 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **P0** | CI 强制门禁集成 `wafverify` 与 `-race` | 后续代码迭代可能无意引入 WAF 回归或协议绕过 | 将 `go test ./tools/wafverify`、`modules/appfirewall`、`-race` 与 `govulncheck` 接入 `develop` 分支 GitHub Actions | 低 | 每次 PR 自动守卫 60 项安全基线与依赖漏洞 | CI 运行时长增加约 1–2 分钟 | `develop` 分支 PR 自动触发且 60/60 PASS | 修复仓库 `.github/workflows` 分支触发规则 |
+| **P0** | `ldapi` 与 `smuggling` 独立实测用例补齐 | 当前 12 类攻击样本已覆盖 11 类核心检测器，`ldapi` 与 `smuggling` WAF 评分尚缺独立端到端样本 | 在 `tools/wafverify` 中新增 `WAF-013`（LDAPi）与 `WAF-014`（Smuggling WAF 侧辅助样本）并刷新证据库 | 低 | 13 类检测器 100% 端到端实测闭环 | 需确保走私样本在协议层与 WAF 层测试不互相遮蔽 | `summary.json` 覆盖全部 13 类检测器命中记录 | PR #60 `tools/wafverify` 框架 |
+| **P1** | HTTP/1.1 协议解析器原生 Fuzzing | `runtime/request/parse.go` 目前仅依赖定向单测，缺少持续模糊测试覆盖畸形边界 | 为 `ParseRequest` 与 `NormalizePath` 编写 Go 原生 `Fuzz*` 用例，纳入每日夜间定时任务 | 中 | 提前发现协议解析 panic、死循环与走私边界 | 可能暴露历史边界缺陷需同步修复 | 连续 Fuzz 100 万次零 panic、零内存异常 | `runtime/request` 现有单测稳定 |
+| **P1** | 桌面端与 CLI 支持 `exclusions` / `multipliers` 全量管理 | 当前桌面端仅暴露基础 3 字段，复杂误报调优仍需手改 JSON | 扩展 `config waf` 子命令与桌面端 WAF 表单，支持排除规则与倍率的可视化增删改与实时校验 | 中 | 大幅降低运维误报治理门槛，防止手工改错配置 | 需同步维护中英 i18n 与配置事务回滚 | CLI + GUI 增删 `exclusions` 通过 E2E 与 `i18n:check` | PR #58 排除路径规范化校验 |
+| **P2** | 响应体敏感信息脱敏与自定义拦截页 | 当前阻断仅返回默认 403，且未检测上游异常泄露的堆栈/密钥 | 在 `modules/appfirewall` 增加可选响应头/响应体轻量化敏感模式扫描与可配置 403 模板（含 `request_id`） | 中 | 降低排障成本，防止后端调试堆栈外泄 | 缓冲响应体将增加内存与流式延迟（须默认关闭） | 大响应流式场景不 OOM，拦截页正确回显 `request_id` | `modules/proxy` 响应流钩子设计 |
+| **P2** | Prometheus `/metrics` 导出与 OpenTelemetry 日志对接 | 当前仅提供 `/runtime` 本地回环 JSON 快照，不便接入企业监控栈 | 复用 `stats.go` 无高基数原子指标，提供只读 Prometheus 文本格式导出与结构化字段映射 | 中 | 快速融入 Grafana / Alertmanager 安全告警体系 | 需严控监听地址与鉴权，防止暴露内部拓扑 | 指标零高基数标签，压测下抓取耗时 `< 5 ms` | 团队运维监控接口规范对齐 |
+| **P3** | 轻量语义规则扩展与可选外部规则热加载 | 固定内置规则难以应对业务私有 0-day 虚拟补丁需求 | 设计声明式轻量虚拟补丁（方法/路径/头/参数正则 + 动作），支持热重载且不引入 CGO | 高 | 具备 0-day 应急虚拟补丁能力，逼近专业轻量网关 | 恶意复杂正则可能引发 ReDoS（须强制使用 Go RE2 线性引擎） | 热加载 100 条自定义虚拟补丁延迟增量 `< 50 µs` | WAF 策略引擎抽象重构 |
+
+---
+
+## 17. 证据及参考资料索引
+
+### 17.1 本项目可审计证据文件清单（基线 `f9fc088`）
+
+所有实测数据、日志、截图及完整性校验摘要均已归档于 `docs/research/security-evidence/`，对应 `manifest.json`（SHA256 哈希可独立复核）：
+
+| 文件路径（相对 `docs/research/`） | 用途说明 | SHA256 校验值（前 16 位） |
+| --- | --- | --- |
+| [`security-evidence/manifest.json`](./security-evidence/manifest.json) | 全证据库 16 个文件字节数与 SHA256 完整性清单 | — |
+| [`security-evidence/results/summary.json`](./security-evidence/results/summary.json) | 60 项测试总览、WAF 最终快照与四档性能汇总 | `286709bf09b603ed` |
+| [`security-evidence/results/matrix.csv`](./security-evidence/results/matrix.csv) | 60 项安全检查完整逐条结果表（CSV） | `f76d5276dd3f0b55` |
+| [`security-evidence/results/matrix.json`](./security-evidence/results/matrix.json) | 60 项安全检查完整结果与日志摘录（JSON） | `ef7265384af6ba4f` |
+| [`security-evidence/benchmarks/perf.csv`](./security-evidence/benchmarks/perf.csv) | 四档并发压测原始指标（CSV） | `442ab7b1f4683f20` |
+| [`security-evidence/benchmarks/perf.json`](./security-evidence/benchmarks/perf.json) | 四档并发压测原始指标（JSON） | `fc8313ebb6117faa` |
+| [`security-evidence/logs/safe.log`](./security-evidence/logs/safe.log) | 实测过程产生的真实脱敏安全日志（28 行 JSONL） | `632e0b6fe1e37bda` |
+| [`security-evidence/logs/backend_received.jsonl`](./security-evidence/logs/backend_received.jsonl) | 模拟后端实际接收请求记录（34 行，0 条 `enforce` 攻击） | `f23a32fb2e1f2975` |
+| [`security-evidence/environment/env.json`](./security-evidence/environment/env.json) | 运行环境、版本、CPU 与 WAF 配置快照 | `0593e591baa96059` |
+| [`Fast-Https-竞品调研与技术演进报告.md`](./Fast-Https-竞品调研与技术演进报告.md) | 竞品深度调研与差异化演进报告 v2.0（PR #59） | — |
+| [`Fast-Https-公开漏洞防护映射.csv`](./Fast-Https-公开漏洞防护映射.csv) | 50 项公开安全公告防护覆盖映射表（PR #21） | — |
+
+### 17.2 外部标准、规范与安全公告参考
+
+1. **RFC 9112 — HTTP/1.1**：Message Syntax and Routing（§6.1 `Transfer-Encoding`、§6.3 Message Body Length），IETF，https://datatracker.ietf.org/doc/html/rfc9112
+2. **RFC 9113 — HTTP/2**：Framing & Stream Management，IETF，https://datatracker.ietf.org/doc/html/rfc9113
+3. **OWASP Top 10:2021**：A01 Broken Access Control、A03 Injection、A05 Security Misconfiguration、A10 Server-Side Request Forgery (SSRF)，https://owasp.org/Top10/
+4. **Go Vulnerability Database — GO-2026-7051 / CVE-2026-97044**：`golang.org/x/net` 可达漏洞公告与修复版本说明，https://pkg.go.dev/vuln/GO-2026-7051
+5. **GuardianWAF v0.7.0**：纯 Go 零依赖嵌入式 WAF 引擎（MIT License），https://github.com/guardianwaf/guardianwaf
+6. **OWASP Core Rule Set (CRS) & SafeLine 架构参考**：用于威胁分类、异常评分模型与误报治理方法论对照，https://coreruleset.org/
