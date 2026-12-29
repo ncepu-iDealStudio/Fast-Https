@@ -1,8 +1,6 @@
 module fast-https
 
-go 1.27.0
-
-toolchain go1.27.1
+go 1.27.5
 
 require (
 	github.com/andybalholm/brotli v1.2.7

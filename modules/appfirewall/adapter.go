@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"fast-https/config"
 	"fast-https/core"
@@ -75,27 +77,35 @@ func splitRequestURI(uri string) (string, string) {
 	return uri, ""
 }
 
-// sanitizeLogPath 返回适合写入安全日志的路径：
-// 1. 剥离查询字符串，避免记录口令、token、会话凭证等隐私参数；
-// 2. 过滤回车/换行等控制字符，防止日志注入；
-// 3. 限制最大长度，防止超长路径放大日志体积。
+// sanitizeLogPath 剥离 query，只输出有效 UTF-8，替换控制字符和行分隔符，
+// 并限制路径字段总字节数（含截断标记）。仅用于 WAF 安全日志。
 func sanitizeLogPath(uri string) string {
 	p, _ := splitRequestURI(uri)
 	if p == "" {
 		return "/"
 	}
+	const marker = "..."
+	budget := maxLogPathLen
+	truncated := len(p) > maxLogPathLen
+	if truncated {
+		budget -= len(marker)
+	}
 	var b strings.Builder
 	b.Grow(min(len(p), maxLogPathLen))
-	for i := 0; i < len(p) && b.Len() < maxLogPathLen; i++ {
-		ch := p[i]
-		if ch < 0x20 || ch == 0x7f {
+	for len(p) > 0 && b.Len() < budget {
+		r, size := utf8.DecodeRuneInString(p)
+		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			b.WriteByte(' ')
-			continue
+		} else {
+			if b.Len()+size > budget {
+				break
+			}
+			b.WriteString(p[:size])
 		}
-		b.WriteByte(ch)
+		p = p[size:]
 	}
-	if len(p) > maxLogPathLen {
-		return b.String() + "..."
+	if truncated && len(p) > 0 {
+		b.WriteString(marker)
 	}
 	return b.String()
 }
