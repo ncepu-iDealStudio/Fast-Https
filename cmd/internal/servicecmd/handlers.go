@@ -108,7 +108,7 @@ func rejectConn(ev *core.Event) bool {
 }
 
 func handleListen(ev *core.Event) bool {
-	if ev.LisInfo != nil && (ev.LisInfo.LisType == 2 || ev.LisInfo.LisType == config.PROXY_TCP) {
+	if ev.LisInfo != nil && ev.LisInfo.LisType == listener.LisTypeTCP {
 		cfgs := ev.LisInfo.Cfgs()
 		if len(cfgs) > 0 {
 			proxy_tcp.ProxyEventTcp(ev, cfgs[0].ProxyAddr)
