@@ -151,7 +151,7 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 头上限：协议栈按 MaxHeaderBytes 设置的列表上限只是 DoS 兜底，
 	// 真正的 431 在这里按同一份配置判定，保证 h2 与 h1 的状态码一致。
-	if h2HeaderSize(r) > maxHeaderSize() {
+	if h2HeaderSizeExceeds(r, maxHeaderSize()) {
 		logReject("header_too_large", "max_header_size", h.conn)
 		w.WriteHeader(http.StatusRequestHeaderFieldsTooLarge)
 		metrics.NoteParseError()
@@ -248,6 +248,28 @@ func h2HeaderSize(r *http.Request) int {
 		}
 	}
 	return size
+}
+
+// h2HeaderSizeExceeds 在累加过程中一旦超过 limit 即早停返回 true，
+// 防止极端输入导致整型累加溢出（RT-043）。
+func h2HeaderSizeExceeds(r *http.Request, limit int) bool {
+	if limit <= 0 {
+		return false
+	}
+	size := 32*5 + len(r.Method) + len(r.Host) + len(r.URL.RequestURI()) + len("https")
+	if size > limit {
+		return true
+	}
+	for k, vs := range r.Header {
+		for _, v := range vs {
+			step := len(k) + len(v) + 32
+			if step > limit-size {
+				return true
+			}
+			size += step
+		}
+	}
+	return false
 }
 
 // fillRequest 将 net/http 的请求映射为 runtime/request.Request。

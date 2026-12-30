@@ -70,3 +70,14 @@ func TestH2ResponseWriterStreamsBodyReaderAndCloses(t *testing.T) {
 		t.Fatalf("expected empty body on HEAD, got %q", recHead.Body.String())
 	}
 }
+
+func TestH2HeaderSizeExceedsEarlyExit(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set("X-One", "12345")
+	if h2HeaderSizeExceeds(req, 4096) {
+		t.Fatal("small header should not exceed 4096")
+	}
+	if !h2HeaderSizeExceeds(req, 100) {
+		t.Fatal("header with pseudo-headers should exceed tiny limit 100")
+	}
+}

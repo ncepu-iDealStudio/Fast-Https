@@ -89,10 +89,10 @@
 
 - [x] **RT-040** [P1][依赖] 使用已弃用的 `http2.ConfigureServer`、`http2.Server` 字段 — `runtime/events/events_h2.go:86-91`（staticcheck SA1019） — 未来版本移除后无法编译 — 迁移到 `http.Server.Protocols` 与 `http.HTTP2Config`。
 - [x] **RT-041** [P1][并发] H2 连接 goroutine 使用 `context.Background()` 而非连接上下文 — `runtime/events/events_h2.go:95`（gosec G118） — 停机时无法传播取消 — 传入监听/连接 ctx。
-- [ ] **RT-042** [P2][并发] `singleConnListener.Accept` 的 `accepted` 字段无同步 — `runtime/events/events_h2.go:384` — 接口语义上非并发安全 — 用 `sync.Once` 或原子量。
-- [ ] **RT-043** [P2][可靠性] H2 请求头大小累加无上界保护 — `runtime/events/events_h2.go:200` — 极端输入可溢出 — 超过 `max_header_size` 立即返回 431。
+- [x] **RT-042** [P2][并发] `singleConnListener.Accept` 的 `accepted` 字段无同步 — `runtime/events/events_h2.go:384` — 接口语义上非并发安全 — 用 `sync.Once` 或原子量。
+- [x] **RT-043** [P2][可靠性] H2 请求头大小累加无上界保护 — `runtime/events/events_h2.go:200` — 极端输入可溢出 — 超过 `max_header_size` 立即返回 431。
 - [ ] **RT-044** [P2][并发] 正文读取超时后读协程依赖 body Close 才能退出 — `runtime/events/events_h2.go:273` — 可能遗留协程（S-22 同源） — 验证并测试 Close 能解除阻塞的 Read，或使用流取消。
-- [ ] **RT-045** [P2][可靠性] H2 正文读取错误被降级为成功 — `runtime/events/events_h2.go:251` — 部分正文被交给处理器 — 读取失败即以 400/RST_STREAM 结束该流。
+- [x] **RT-045** [P2][可靠性] H2 正文读取错误被降级为成功 — `runtime/events/events_h2.go:251` — 部分正文被交给处理器 — 读取失败即以 400/RST_STREAM 结束该流。
 - [ ] **RT-046** [P2][性能] 每条 H2 连接都新建 `http.Server` + listener + shutdown 协程 — `runtime/events/events_h2.go:68` — 高 churn 下分配多 — 基准评估后共享 Server 或复用组件。
 - [ ] **RT-047** [P2][可观测性] H2 流级错误/RST 未分类计数 — `runtime/events/events_h2.go:114` — 无法区分客户端取消与服务端错误 — 在 metrics 中增加流级错误分类。
 
