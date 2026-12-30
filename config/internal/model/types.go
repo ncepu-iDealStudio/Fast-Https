@@ -193,6 +193,7 @@ type Path struct {
 	Index         []string
 	Rewrite       string
 	RewriteStatus int
+	RewriteMode   string
 	Trys          []Try
 	ProxyData     string
 	ProxyPeers    []string
