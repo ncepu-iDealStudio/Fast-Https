@@ -25,17 +25,27 @@ func TestWAFBenignCorpus(t *testing.T) {
 	}
 	cases := []struct {
 		name, method, uri, mime, body string
+		cookie                        string
 		h1Only                        bool
 	}{
-		{"Chinese JSON", "POST", "/api/notes", "application/json", `{"title":"项目组会","body":"周五下午见"}`, false},
-		{"HTML form", "POST", "/account/preferences", "application/x-www-form-urlencoded", "locale=zh-CN&theme=light", false},
-		{"Rich text", "POST", "/editor", "text/html", "<p>Agenda <strong>updated</strong>.</p>", false},
-		{"Markdown", "POST", "/docs", "text/markdown", "## Agenda\n\n- Review milestones\n- Confirm date", false},
-		{"URL query", "GET", "/catalog?q=%E6%8A%A5%E5%91%8A&page=2", "", "", false},
-		{"API read", "GET", "/api/v1/items/42", "", "", false},
-		{"Multipart upload", "POST", "/uploads", form.FormDataContentType(), upload.String(), false},
-		{"Webhook", "POST", "/webhooks/items", "application/json", `{"event":"item.updated","id":"a13"}`, false},
-		{"WebSocket handshake representation", "GET", "/chat", "", "", true},
+		{"Chinese JSON", "POST", "/api/notes", "application/json", `{"title":"项目组会","body":"周五下午见"}`, "", false},
+		{"HTML form", "POST", "/account/preferences", "application/x-www-form-urlencoded", "locale=zh-CN&theme=light", "", false},
+		{"Rich text", "POST", "/editor", "text/html", "<p>Agenda <strong>updated</strong>.</p>", "", false},
+		{"Markdown", "POST", "/docs", "text/markdown", "## Agenda\n\n- Review milestones\n- Confirm date", "", false},
+		{"URL query", "GET", "/catalog?q=%E6%8A%A5%E5%91%8A&page=2", "", "", "", false},
+		{"API read", "GET", "/api/v1/items/42", "", "", "", false},
+		{"Multipart upload", "POST", "/uploads", form.FormDataContentType(), upload.String(), "", false},
+		{"Webhook", "POST", "/webhooks/items", "application/json", `{"event":"item.updated","id":"a13"}`, "", false},
+		{"Quoted surname JSON", "POST", "/api/contacts", "application/json", `{"name":"O'Brien","alias":"D'Angelo","team":"QA"}`, "", false},
+		{"Quoted surname form", "POST", "/api/contacts", "application/x-www-form-urlencoded", "name=O%27Connor&note=Q4+review", "", false},
+		{"SQL teaching text", "POST", "/api/docs", "text/plain; charset=utf-8", "Database lesson: always bind query parameters rather than concatenating strings.", "", false},
+		{"Software install note", "POST", "/api/docs", "text/plain; charset=utf-8", "Install Go 1.27.5, configure PATH, and run go test across all packages.", "", false},
+		{"Ordinary filename query", "GET", "/api/files?name=report-2026-12-30_final.pdf&version=8", "", "", "", false},
+		{"Authenticated cookie API", "GET", "/api/v1/profile?tab=security", "", "", "session_id=s_9f8a7b6c5d; theme=dark; lang=zh-CN", false},
+		{"Nested order JSON", "POST", "/api/orders", "application/json", `{"order_id":"ORD-20261230-01","items":[{"sku":"BK-01","qty":2,"price":49.5}],"note":"请工作日配送"}`, "", false},
+		{"Date range filter", "GET", "/api/reports?from=2026-12-01&to=2026-12-30&sort=updated_at&order=desc", "", "", "", false},
+		{"GraphQL benign query", "POST", "/graphql", "application/json", `{"query":"query GetProject($id: ID!) { project(id: $id) { id name status } }","variables":{"id":"fast-https"}}`, "", false},
+		{"WebSocket handshake representation", "GET", "/chat", "", "", "", true},
 	}
 	for _, mode := range []string{"disabled", "monitor", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
@@ -60,6 +70,9 @@ func TestWAFBenignCorpus(t *testing.T) {
 						ev.RR.Req.H2 = h2
 						if tc.mime != "" {
 							ev.RR.Req.Headers["Content-Type"] = tc.mime
+						}
+						if tc.cookie != "" {
+							ev.RR.Req.Headers["Cookie"] = tc.cookie
 						}
 						if tc.h1Only {
 							ev.RR.Req.Headers["Upgrade"] = "websocket"
