@@ -621,3 +621,47 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
 4. **Go Vulnerability Database — GO-2026-7051 / CVE-2026-97044**：`golang.org/x/net` 可达漏洞公告与修复版本说明，https://pkg.go.dev/vuln/GO-2026-7051
 5. **GuardianWAF v0.7.0**：纯 Go 零依赖嵌入式 WAF 引擎（MIT License），https://github.com/guardianwaf/guardianwaf
 6. **OWASP Core Rule Set (CRS) & SafeLine 架构参考**：用于威胁分类、异常评分模型与误报治理方法论对照，https://coreruleset.org/
+
+
+---
+
+## V8.0 增量更新：三类核心防护分层取证、服务级热重载与误报回归扩充（2026-12-30）
+
+> **基线声明**：本节在 V7 既有报告基础上累计维护，对应 `ncepu-iDealStudio/Fast-Https` `develop` 最新提交 `78fe905ae0f3d3fedb5e8ab9c68acb397d9927e6`（GuardianWAF `v0.7.0`，Go `1.27.5`）。所有结论严格区分组件层、服务层、真实授权攻击案例层与独立 QA 签收层，不修改 `tools/loadlab/waf_coverage.py` 的统计保护（分母保持 13）。
+
+### V8.1 V8.0 实际工程贡献索引（全部经个人 Fork 原子化 PR 合入 `develop`）
+
+| 序号 | PR | 类型 | 作者提交 SHA | 合并提交 SHA | 变更文件 | 核心工程价值 | 合并后复测 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | [#84](https://github.com/ncepu-iDealStudio/Fast-Https/pull/84) | `docs` | `dbbef15` | `48a6e56` | `docs/product-design-latest.md` | 校准 Rewrite、可信代理/真实 IP、`/runtime` 快照三处过期边界描述并消除全文矛盾 | `git diff --check` PASS |
+| 2 | [#85](https://github.com/ncepu-iDealStudio/Fast-Https/pull/85) | `test` | `5acb592` | `776c5eb` | `modules/appfirewall/core_detectors_regression_test.go` | 新增 SQLi/XSS/CMDi 单检测器隔离、PR #64 文档复核区分与真实 H1/H2 服务级 36 点回归测试 | `go test -race` PASS (1.334s) |
+| 3 | [#87](https://github.com/ncepu-iDealStudio/Fast-Https/pull/87) | `test` | `6f2410f` | `65c8c06` | `tests/client_test/waf_reload_e2e_test.go` | 新增真实 Linux 服务进程 WAF 跨模式四阶段热重载 E2E（双层无效配置拒载 + 两轮独立启动 + H1/H2 共 32 点） | `FASTHTTPS_E2E_WAF_RELOAD=1` PASS (2.920s) |
+| 4 | [#88](https://github.com/ncepu-iDealStudio/Fast-Https/pull/88) | `test` | `86c23f2` | `78fe905` | `modules/appfirewall/benign_corpus_test.go` | 扩充合法业务误报回归语料（9 类→18 类，单模式 17→35 组合，合计 105 子测试，0 误报） | `go test -race` PASS (1.451s) |
+
+> **关于 `fix(waf)` 说明**：本轮在 `sqli`/`xss`/`cmdi` 回归、服务级跨模式热重载及 18 类合法业务对照中均**未发现新的产品行为偏差**（所有断言首次在既有生产代码上即按契约通过），遵循“原本正确的行为记为已有能力、不人为制造缺陷”原则，未提交多余生产代码改动。
+
+### V8.2 首批三类核心防护原理、源码归属与分层判定
+
+| 类别 | 风险来源与原理 | Fast-Https 源码位置 | 组件层（隔离检测器 + 对照） | 服务层（真实 H1/H2 + safe.log + 后端） | 攻击效果（授权真实案例） | 独立 QA 验收 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **SQL 注入** | [CWE-89](https://cwe.mitre.org/data/definitions/89.html)（MITRE，2026-12-30 获取）：外部输入拼接改变数据库查询语义 | `modules/appfirewall/waf.go`、`adapter.go`、`mapping.go` | **通过**：单开 `sqli` 命中 `detectors=[sqli]`，`score=55`，`blocked=true`；3 类正常对照（`O'Brien`、`D'Angelo`、SQL 教学文本）0 误报 | **通过**：`disabled`/`monitor`/`enforce` × `HTTP/1.1` & `HTTP/2.0` 全部吻合；`enforce` 返 403 且后端收达 0，`safe.log` 记 `waf_block` | **未测（缺件）**：缺当前 `78fe905` 独立授权真实渗透脱敏案例记录（建议由安全测试同学补交） | **待签收** |
+| **跨站脚本** | [CWE-79](https://cwe.mitre.org/data/definitions/79.html)（MITRE，2026-12-30 获取）：不可信内容被浏览器当作可执行脚本 | `modules/appfirewall/waf.go`、`document.go`（PR #64） | **通过**：单开 `xss` 命中 `detectors=[xss]`，`score=95`；区分 `text/html` 阻断与 `text/plain` 合法 JSON 文档 `document_rechecked` 放行且正文 SHA-256 不变 | **通过**：H1/H2 下 `XSS-POS` 在 `enforce` 返 403（后端 0）；`XSS-DOC-RECHECK` 经 `document_rechecked` 放行 200（后端 1 且正文摘要一致） | **未测（缺件）**：缺当前 `78fe905` 独立授权真实渗透脱敏案例记录 | **待签收** |
+| **命令注入** | [CWE-78](https://cwe.mitre.org/data/definitions/78.html)（MITRE，2026-12-30 获取）：外部输入改变操作系统命令执行语义 | `modules/appfirewall/waf.go`、`adapter.go`、`mapping.go` | **通过**：单开 `cmdi` 命中 `detectors=[cmdi]`，`score=75`（排除他规代触发）；软件安装说明与普通文件名 0 误报 | **通过**：H1/H2 三模式裁决、`safe.log` 归属 `cmdi` 与模拟后端收达记录 100% 一致 | **未测（缺件）**：缺当前 `78fe905` 独立授权真实渗透脱敏案例记录 | **待签收** |
+
+> **13 类检测器总表增量说明**：分母保持 13 不变。13/13 类继续保持 `TestDetectorEvidenceContract` 良性配置契约通过；其中 **3/13 类（`sqli`、`xss`、`cmdi`）** 在 V8.0 新增同一版本 `78fe905` 上的**单检测器隔离命中 + H1/H2 服务级三模式裁决 + 正常业务对照**证据；其余 10 类（`nosqli`/`ssti`/`ldapi`/`lfi`/`xxe`/`ssrf`/`openredirect`/`smuggling`/`crlf`/`graphql`）的隔离回归留待 V8.1 复用本轮框架逐批补齐；全部 13 类在**独立授权真实攻击案例层**仍标注 `NOT TESTED`（保留 `tools/loadlab/waf_coverage.py` 原保护）。
+
+### V8.3 真实服务级 WAF 跨模式热重载验证（P0-B，PR #87）
+
+在独立临时工作目录启动真实 Linux `fast-https` 进程（含临时自签 TLS 证书、`listen: "<port> ssl h2"`、独立模拟后端与 `/runtime` 快照），执行两轮独立进程启动复跑（Round 1 `PID=462809`、Round 2 `PID=462907`，共 32 个服务级观测点，全部 PASS）：
+
+| 阶段 | 写入配置 `waf.mode` | CLI `reload` 退出码 | 服务端直接 `SIGINT` | `/runtime` `config_generation` / `reload_failed_total` | 生效 `waf.mode` | H1 & H2 策略对照 | H1 & H2 正常业务 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **A 初始** | `monitor` | `0`（初始启动） | 未触发 | `gen=0 / fail=0` | `monitor` | 200，后端收达 1，`waf_monitor` | 200，后端收达 1，正文一致 |
+| **B 合法更新** | `enforce` | `0` | 经 CLI 触发 | `gen=1 / fail=0` | `enforce` | **403，后端收达 0，`waf_block`** | 200，后端收达 1，正文一致 |
+| **C 无效更新** | `bad-mode` | **非 0（CLI 预检拒绝）** | **已实测（服务端拒载，日志输出 `reload kept previous config`）** | **`gen=1 / fail=1`**（保留阶段 B） | **`enforce`**（保留 B） | **403，后端收达 0，`waf_block`** | 200，后端收达 1，正文一致 |
+| **D 恢复** | `monitor`（与 A 字节一致） | `0` | 经 CLI 触发 | `gen=2 / fail=1` | `monitor` | 200，后端收达 1，`waf_monitor` | 200，后端收达 1，正文一致 |
+
+### V8.4 扩充合法业务误报回归结果（PR #88）
+
+- 在全部 13 类检测器开启下，合法业务回归语料由 9 类扩充至 **18 类**（覆盖中文 JSON、表单、富文本、Markdown、URL 中文查询、Multipart 上传、Webhook、WebSocket 握手、带撇号姓名 `O'Brien`/`D'Angelo`/`O'Connor`、SQL 教学文本、Go 安装说明、常规文件名、带会话 Cookie 的 API、嵌套中文订单 JSON、日期范围查询与合法 GraphQL 查询）。
+- 实测结果：单模式 35 个 H1/H2 组合 × 3 模式 = **105/105 PASS**，误报数 **0/35**（样本误报率 `0.0%`，仅代表该 18 类受控语料，不外推全网业务），正文篡改数为 0。

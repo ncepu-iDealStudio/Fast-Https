@@ -881,3 +881,54 @@ flowchart TD
 | 手册与工具交接 | 安全开发负责人 | **已交付** | 马曦晨（GoLang-King） | `2026-12-29` | 交付 `tools/wafverify` 与本手册 `v2.0` |
 | 测试团队独立验收 | 独立安全测试工程师 | **待执行 / 待签收** | `________________` | `____-__-__` | 待独立执行并提交 `E01`~`E07` 截图与第 5 章汇总表 |
 | 验收结论复核 | 项目 / QA 负责人 | **待签收** | `________________` | `____-__-__` | 确认截图完整率 `100%` 且无未关闭 `FAIL` 项 |
+
+
+---
+
+## 第七章 V8.0 新增专项验收指南：三类核心回归与服务级热重载（2026-12-30）
+
+> **交接说明**：本章基于 `ncepu-iDealStudio/Fast-Https` `develop` Commit `78fe905ae0f3d3fedb5e8ab9c68acb397d9927e6`（已合入 PR #85、#87、#88），供独立测试人员在隔离 Linux 环境中一键复现 V8.0 新增的两项核心 P0 验证，并明确回传与签收标准。
+
+### 7.1 一键复现命令（无需修改仓库 `config/fast-https.json`）
+
+```bash
+# 1. 确认基线版本与 Go 工具链（需 go1.27.5）
+git rev-parse HEAD
+go version
+
+# 2. P0-A：执行 SQLi / XSS / CMDi 单检测器隔离 + H1/H2 服务级三模式回归（36 观测点）
+go test -race -v -count=1 ./modules/appfirewall -run TestCoreDetectors
+
+# 3. P0-B：执行真实 Linux 服务进程 WAF 跨模式四阶段热重载 E2E（两轮独立启动，32 观测点）
+# 注意：需确保 127.0.0.1:9088 未被其他 Fast-Https 实例占用
+FASTHTTPS_E2E_WAF_RELOAD=1 \
+FASTHTTPS_WAF_RELOAD_EVIDENCE_DIR=/tmp/fasthttps-v8-reload-evidence \
+go test -timeout 60s -v -count=1 ./tests/client_test -run TestWAFServiceCrossModeReloadE2E
+
+# 4. 合法业务误报回归（18 类 × H1/H2 × 3 模式 = 105 子测试）
+go test -race -v -count=1 ./modules/appfirewall -run TestWAFBenignCorpus
+
+# 5. 离线事件归因复核（从 safe.log 提取一条 waf_block 的 request_id）
+go run ./tools/wafhealth --request-id "<REQUEST_ID>" < /tmp/fasthttps-v8-reload-evidence/round_1/safe.log.jsonl
+```
+
+### 7.2 V8.0 四阶段服务级热重载验收核对清单
+
+测试人员运行上述第 3 条命令后，核对 `/tmp/fasthttps-v8-reload-evidence/phases.json`、`observations.json` 与 `round_1/safe.log.jsonl`：
+
+| 阶段 | 必查项 | 预期结果 | 截图要求 |
+| :--- | :--- | :--- | :--- |
+| **A 初始 (`monitor`)** | PID、`config_generation=0`、`waf.mode=monitor` | H1/H2 策略对照与正常业务均 `200`，后端收达 `1`，`safe.log` 见 `waf_monitor` | `RELOAD-A_E01_monitor_YYYYMMDD.png` |
+| **B 合法切换 (`enforce`)** | 同一 PID、`config_generation=1`、`waf.mode=enforce`、CLI 退出码 `0` | H1/H2 策略对照 `403` 且后端收达 `0`（`waf_block`）；正常业务 `200` | `RELOAD-B_E04_enforce_YYYYMMDD.png` |
+| **C 无效更新（保留 B）** | CLI 预检非 0 退出 + 直接 `SIGINT` 后 `reload_failed_total=1`、`config_generation` 仍为 `1`、`waf.mode` 仍为 `enforce` | H1/H2 策略对照仍 `403` 且后端收达 `0`；正常业务持续 `200` | `RELOAD-C_E05_invalid_YYYYMMDD.png` |
+| **D 恢复 (`monitor`)** | 同一 PID、`config_generation=2`、`waf.mode=monitor`、配置 SHA-256 与 A 一致 | H1/H2 策略对照恢复 `200` 且后端收达 `1`（`waf_monitor`） | `RELOAD-D_E07_restore_YYYYMMDD.png` |
+
+### 7.3 V8.0 独立 QA 回传与签收表（严格区分开发自测与独立验收）
+
+| 验收项 | 开发自测状态（马曦晨，`78fe905`） | 独立 QA 复测结果 | 独立 QA 签字 / 日期 | 缺件或失败说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| P0-A SQLi (CWE-89) 组件+服务回归 | **开发自测通过**（隔离 `sqli` + H1/H2） | `PASS / FAIL / 未测` | `__________` | 真实授权渗透案例待补 |
+| P0-A XSS (CWE-79) 组件+服务+文档复核 | **开发自测通过**（含 `document_rechecked`） | `PASS / FAIL / 未测` | `__________` | 真实授权渗透案例待补 |
+| P0-A CMDi (CWE-78) 组件+服务回归 | **开发自测通过**（排除他规代触发） | `PASS / FAIL / 未测` | `__________` | 真实授权渗透案例待补 |
+| P0-B 服务级四阶段跨模式热重载（2 轮） | **开发自测通过**（32/32 观测点） | `PASS / FAIL / 未测` | `__________` | 需附 4 阶段原始截图 |
+| 18 类合法业务误报回归（105 子测试） | **开发自测通过**（0 误报） | `PASS / FAIL / 未测` | `__________` | — |
