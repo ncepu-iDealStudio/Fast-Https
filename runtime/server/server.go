@@ -181,7 +181,7 @@ func (s *Server) gracefulStop() {
 		logging.PrintInfo("The server got a stop signal")
 		metrics.MarkStopping()
 		core.RunBeforeStop()
-		s.drainConnections(GracefulStopTimeout)
+		s.drainConnections(config.Current().Limit.ShutdownTimeoutDuration())
 		core.RunAfterStop()
 		s.Wg.Done()
 	})

@@ -412,6 +412,7 @@ func validateLimits(l model.ServerLimit) error {
 		{"read_timeout", l.ReadTimeout},
 		{"write_timeout", l.WriteTimeout},
 		{"body_timeout", l.BodyTimeout},
+		{"shutdown_timeout", l.ShutdownTimeout},
 	} {
 		if item.val < 0 {
 			return fmt.Errorf("http.servers_limit.%s must be >= 0, got %d", item.name, item.val)

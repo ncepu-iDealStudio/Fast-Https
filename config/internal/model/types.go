@@ -81,12 +81,21 @@ func (l PathLimit) IsZero() bool {
 type ServerLimit struct {
 	MaxBodySize   int `json:"max_body_size"`
 	MaxHeaderSize int `json:"max_header_size"`
-	// 超时单位为秒，0 表示用默认值（读 30s、写 30s、body 每轮 1s）。
-	ReadTimeout  int `json:"read_timeout"`
-	WriteTimeout int `json:"write_timeout"`
-	BodyTimeout  int `json:"body_timeout"`
-	Rate         int `json:"limit"`
-	Burst        int `json:"burst"`
+	// 超时单位为秒，0 表示用默认值（读 30s、写 30s、body 每轮 1s、优雅停机 5s）。
+	ReadTimeout     int `json:"read_timeout"`
+	WriteTimeout    int `json:"write_timeout"`
+	BodyTimeout     int `json:"body_timeout"`
+	ShutdownTimeout int `json:"shutdown_timeout,omitempty"`
+	Rate            int `json:"limit"`
+	Burst           int `json:"burst"`
+}
+
+// ShutdownTimeoutDuration 返回优雅停机等待在途连接的超时时间；未配置时默认 5s（RT-067）。
+func (l ServerLimit) ShutdownTimeoutDuration() time.Duration {
+	if l.ShutdownTimeout <= 0 {
+		return 5 * time.Second
+	}
+	return time.Duration(l.ShutdownTimeout) * time.Second
 }
 
 // ReadTimeoutDuration 返回请求头读取超时；未配置时用默认值。

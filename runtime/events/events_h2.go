@@ -101,7 +101,7 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			logging.ConsoleLog.Debug().Msg("H2 connection shutting down (reload/stop), starting graceful close")
-			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), H2GracefulShutdownPeriod)
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), config.Current().Limit.ShutdownTimeoutDuration())
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 		case <-stopped:
@@ -213,19 +213,29 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // h2ExpectationOK 处理 HTTP/2 的 Expect 头：100-continue 由协议栈在
-// 首次读 body 时自动回 100，这里只负责拒绝其它无法满足的期望。
+// 首次读 body 时自动回 100，只要包含任意未知 expectation 就必须返回 417（RT-020）。
 func h2ExpectationOK(w http.ResponseWriter, r *http.Request) bool {
 	expect := strings.TrimSpace(r.Header.Get("Expect"))
 	if expect == "" {
 		return true
 	}
+	hasAny := false
 	for _, v := range strings.Split(expect, ",") {
-		if strings.EqualFold(strings.TrimSpace(v), "100-continue") {
-			return true
+		tok := strings.TrimSpace(v)
+		if tok == "" {
+			continue
+		}
+		hasAny = true
+		if !strings.EqualFold(tok, "100-continue") {
+			w.WriteHeader(http.StatusExpectationFailed)
+			return false
 		}
 	}
-	w.WriteHeader(http.StatusExpectationFailed)
-	return false
+	if !hasAny {
+		w.WriteHeader(http.StatusExpectationFailed)
+		return false
+	}
+	return true
 }
 
 // h2HeaderSize 按 RFC 7540 §6.5.2 估算头部列表大小：每个字段额外计

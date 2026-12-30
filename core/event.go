@@ -9,6 +9,7 @@ import (
 	"fast-https/runtime/response"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,7 +20,8 @@ const (
 )
 
 type RRcircleCommandVal struct {
-	Map map[string]string
+	Map      map[string]string
+	replacer *strings.Replacer
 }
 
 // callback item

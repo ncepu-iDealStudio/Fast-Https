@@ -73,15 +73,15 @@
 
 ### 2.2 连接与事件循环（runtime/events、core）
 
-- [ ] **RT-020** [P2][规范] `Expect` 含未知 expectation 时仍继续处理 — `runtime/events/events.go:397` — 应返回 417 — 要求所有 expectation 均受支持，否则 417。
+- [x] **RT-020** [P2][规范] `Expect` 含未知 expectation 时仍继续处理 — `runtime/events/events.go:397` — 应返回 417 — 要求所有 expectation 均受支持，否则 417。
 - [ ] **RT-021** [P2][可靠性] `EventWrite` 未防护 `n==0 && err==nil` — `runtime/events/events.go:468` — 可能无限自旋 — 返回 `io.ErrShortWrite` 或限制重试。
 - [ ] **RT-022** [P2][性能] chunked 解码结果再次写入 `rr.Req.Body` — `runtime/events/events.go:253` — 完整正文双份驻留 — 解码器直接写入请求体缓冲。
 - [ ] **RT-023** [P2][可维护性] `parseRequest` 163 行、`EventHandler` 92 行 — `runtime/events/events.go:174`、`runtime/events/events.go:80` — 解析、限额、Expect、拒绝、写出混在一起 — 按职责拆分子函数，保留现有 E2E 作为回归。
 - [ ] **RT-024** [P2][可靠性] 读写 deadline 设置错误被忽略 — `core/event.go:119,133`（gosec G104：`core/event.go:133,162,189`） — 超时可能未生效 — 检查错误，失败即关闭连接。
 - [ ] **RT-025** [P2][可靠性] `WriteResponse` 直接调用可能为 nil 的 `EventWrite` — `core/event.go:137` — 新装配路径遗漏即 panic（S-04 根因之一） — 构造 `Event` 时提供默认写函数，或入口返回明确错误。
 - [ ] **RT-026** [P2][可维护性] `CheckIfTimeOut` 只识别直接实现 `net.Error` 的错误 — `core/event.go:84` — 包装后的超时识别失败 — 改用 `errors.As`。
-- [ ] **RT-027** [P2][性能] `GetCommandParsedStr` 每次调用都排序 key 并新建 `strings.Replacer` — `core/commands.go:30` — 同请求多字段替换重复分配 — 按请求缓存 Replacer（在 `CircleCommandVal` 初始化时构建一次）。
-- [ ] **RT-028** [P2][可靠性] `GetCommandParsedStr` 未防护 `ev.RR` 为 nil — `core/commands.go:30` — 契约不清晰 — 在边界校验或在文档中明确前置条件。
+- [x] **RT-027** [P2][性能] `GetCommandParsedStr` 每次调用都排序 key 并新建 `strings.Replacer` — `core/commands.go:30` — 同请求多字段替换重复分配 — 按请求缓存 Replacer（在 `CircleCommandVal` 初始化时构建一次）。
+- [x] **RT-028** [P2][可靠性] `GetCommandParsedStr` 未防护 `ev.RR` 为 nil — `core/commands.go:30` — 契约不清晰 — 在边界校验或在文档中明确前置条件。
 - [ ] **RT-029** [P3][可维护性] `core/event.go:191` 留有 `TODO: impove this`（且拼写错误） — 位置同左 — 遗留待办无追踪 — 明确要改进的内容并建 issue，或完成后删除。
 - [ ] **RT-030** [P2][性能] `core/event.go:125` 向 `sync.Pool.Put` 传入非指针类型 — staticcheck SA6002 — 每次 Put 都会分配 — 池中存 `*[]byte`。
 
@@ -105,7 +105,7 @@
 - [x] **RT-064** [P1][安全] TLS 配置显式设置已弃用的 `tls.Config.Rand` — `runtime/listener/listener.go:561`（SA1019） — 生产中应保持 nil — 删除该赋值，测试改用 `testing/cryptotest.SetGlobalRandom`。
 - [ ] **RT-065** [P2][可靠性] reload 时 `SetsockoptInt`/关闭错误被忽略 — `runtime/listener/reload.go:80,98`、`runtime/listener/linux_unix.go:16-17`（G104） — `SO_REUSEPORT` 设置失败时无提示 — 记录错误并在不支持时降级。
 - [ ] **RT-066** [P2][安全] 默认绑定所有网卡 — `runtime/server/server.go:113`（G102） — 若此处为内部端点则不应对外 — 核对用途；内部端点只绑定回环。
-- [ ] **RT-067** [P2][功能缺失] 优雅停机等待时间写死 5 秒 — 见 `docs/nginx-core-gap.md` 第 4 节 — 长连接/大文件下载会被截断 — 增加 `shutdown_timeout` 配置项（CLI + 桌面 + 文档三端同步）。
+- [x] **RT-067** [P2][功能缺失] 优雅停机等待时间写死 5 秒 — 见 `docs/nginx-core-gap.md` 第 4 节 — 长连接/大文件下载会被截断 — 增加 `shutdown_timeout` 配置项（CLI + 桌面 + 文档三端同步）。
 
 ### 2.5 init（启动编排、自签证书）
 

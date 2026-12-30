@@ -21,17 +21,12 @@ func DefaultParseCommandHandler(cfg *listener.ListenCfg, ev *Event) {
 		"remote_addr":               ip,
 		"proxy_add_x_forwarded_for": xForWardFor,
 	}
+	ev.RR.CircleCommandVal.replacer = buildCommandReplacer(ev.RR.CircleCommandVal.Map)
 }
 
-func (ev *Event) GetCommandParsedStr(inputString string) string {
-	if !strings.Contains(inputString, "$") || len(ev.RR.CircleCommandVal.Map) == 0 {
-		return inputString
-	}
-	// 按变量名长度降序构造 Replacer：单遍扫描输入串，已替换出的变量值
-	// （如 $request_uri 或 $host 中夹带的 "$proxy_host"）不会被二次展开，
-	// 且结果完全确定，不受 map 随机遍历顺序影响。
-	keys := make([]string, 0, len(ev.RR.CircleCommandVal.Map))
-	for k := range ev.RR.CircleCommandVal.Map {
+func buildCommandReplacer(vars map[string]string) *strings.Replacer {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
@@ -42,7 +37,21 @@ func (ev *Event) GetCommandParsedStr(inputString string) string {
 	})
 	oldnew := make([]string, 0, len(keys)*2)
 	for _, k := range keys {
-		oldnew = append(oldnew, "$"+k, ev.RR.CircleCommandVal.Map[k])
+		oldnew = append(oldnew, "$"+k, vars[k])
 	}
-	return strings.NewReplacer(oldnew...).Replace(inputString)
+	return strings.NewReplacer(oldnew...)
+}
+
+func (ev *Event) GetCommandParsedStr(inputString string) string {
+	if ev == nil || !strings.Contains(inputString, "$") || len(ev.RR.CircleCommandVal.Map) == 0 {
+		return inputString
+	}
+	// 按变量名长度降序构造 Replacer：单遍扫描输入串，已替换出的变量值
+	// （如 $request_uri 或 $host 中夹带的 "$proxy_host"）不会被二次展开，
+	// 且结果完全确定，不受 map 随机遍历顺序影响。
+	// DefaultParseCommandHandler 初始化时已缓存 replacer，避免同请求多字段重复排序与分配（RT-027）。
+	if ev.RR.CircleCommandVal.replacer != nil {
+		return ev.RR.CircleCommandVal.replacer.Replace(inputString)
+	}
+	return buildCommandReplacer(ev.RR.CircleCommandVal.Map).Replace(inputString)
 }
