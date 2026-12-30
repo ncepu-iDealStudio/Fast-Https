@@ -6,6 +6,7 @@ import (
 	"fast-https/runtime/listener"
 	"fast-https/runtime/request"
 	"fast-https/runtime/response"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,15 @@ func runStaticH2(t *testing.T, root, uri string, headers map[string]string) *res
 		StaticRoot: root,
 	}
 	StaticEvent(cfg, ev)
+	if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+		data, err := io.ReadAll(ev.RR.Res.BodyReader)
+		_ = ev.RR.Res.BodyReader.Close()
+		ev.RR.Res.BodyReader = nil
+		if err != nil {
+			t.Fatalf("read H2 BodyReader: %v", err)
+		}
+		ev.RR.Res.Body = data
+	}
 	return ev.RR.Res
 }
 

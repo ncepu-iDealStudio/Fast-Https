@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fast-https/config"
+	"fast-https/infra/logging"
 	"fmt"
 	"net"
 	"os"
@@ -20,8 +21,9 @@ type cachedCAPool struct {
 }
 
 var (
-	caCacheMu sync.RWMutex
-	caCache   = map[string]cachedCAPool{}
+	caCacheMu           sync.RWMutex
+	caCache             = map[string]cachedCAPool{}
+	insecureUpstreamLog sync.Map
 )
 
 // upstreamServerName 计算连接上游时使用的 SNI 与主机名校验目标：
@@ -52,6 +54,13 @@ func upstreamPoolKey(addr string, proxyType int, sslCfg config.ProxySSL) string 
 // buildUpstreamTLSConfig 构造反向代理连接 HTTPS 上游的 tls.Config。
 // 默认严格校验证书链、有效期与主机名；仅当显式配置 insecure_skip_verify 时跳过。
 func buildUpstreamTLSConfig(addr string, sslCfg config.ProxySSL) (*tls.Config, error) {
+	if sslCfg.InsecureSkipVerify {
+		if _, warned := insecureUpstreamLog.LoadOrStore(addr, struct{}{}); !warned {
+			logging.ConsoleLog.Warn().
+				Str("upstream", addr).
+				Msg("proxy_ssl.insecure_skip_verify is enabled; upstream TLS certificate verification is disabled")
+		}
+	}
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		ServerName:         upstreamServerName(addr, sslCfg),
