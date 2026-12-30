@@ -50,7 +50,7 @@
 - [x] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
 - [x] **BASE-003** [P0][缺陷] 代理缓存重启后读到旧条目。请求的 `no-cache` 曾同时阻止读取和刷新缓存。现允许可缓存的 GET 响应更新旧条目，仍禁止 `no-store` 写入。回归测试见 `tests/client_test/cache_zone_e2e_test.go`。
 - [x] **BASE-004** [P0][测试] `cmd/internal/cachecmd`、`cmd/internal/sitecmd` 单测依赖宿主 80 端口空闲 — `cmd/internal/cachecmd/cache_test.go:64,100,128,163,178`、`cmd/internal/sitecmd/location_test.go:37`、`cmd/internal/sitecmd/site_test.go:114` — 写盘前的端口占用预检直接探测真实 80 端口，开发机或 CI 上只要有其它 Web 服务即失败 — 测试夹具改用随机高位端口，或把端口探测抽成可注入接口，在单测中替换。
-- [ ] **BASE-005** [P1][CI] 流水线未覆盖 Linux 下的上述失败 — `.workflow/go-test.yml:20-24` — 若 CI 只在 Windows 或未跑这些包，会长期带病合入 — CI 增加 `ubuntu-latest` 任务跑全量 `go test ./...`。
+- [x] **BASE-005** [P1][CI] 流水线未覆盖 Linux 下的上述失败 — `.workflow/go-test.yml:20-24` — 若 CI 只在 Windows 或未跑这些包，会长期带病合入 — CI 增加 `ubuntu-latest` 任务跑全量 `go test ./...`。
 - [ ] **BASE-006** [P1][构建] `desktop` 模块在没有 `frontend/dist` 时 `go vet`/`go test` 直接编译失败 — `desktop/main.go:14` — `//go:embed all:frontend/dist` 无文件即报错，后端单测无法独立运行（cli-monitor-followup V5 同源） — 提供 `frontend/dist/.keep` 占位或 build tag 拆分 embed，使 `go test ./internal/...` 不依赖前端构建。
 
 ---

@@ -82,15 +82,16 @@ type Result struct {
 
 // Engine 跑配置事务。StopAfter / RestoreErr 仅测试使用。
 type Engine struct {
-	State      state.Dir
-	Reloader   Reloader
-	Health     HealthChecker
-	Files      FileOps
-	CertDir    string
-	Probe      func(int) bool
-	Bind       func(int) error
-	StopAfter  string
-	RestoreErr error
+	State          state.Dir
+	Reloader       Reloader
+	Health         HealthChecker
+	Files          FileOps
+	CertDir        string
+	Probe          func(int) bool
+	Bind           func(int) error
+	ServiceRunning func() bool
+	StopAfter      string
+	RestoreErr     error
 }
 
 func (e *Engine) certDir() string {
@@ -168,8 +169,16 @@ func (e *Engine) Apply(ctx context.Context, in Input) (Result, error) {
 		return out, nil
 	}
 
-	if _, err := svcctl.PrecheckTree(candRoot, e.Probe, e.Bind); err != nil {
-		return Result{}, asTxn(err)
+	if e.ServiceRunning != nil && e.ServiceRunning() {
+		if _, err := svcctl.PrecheckTree(candRoot, e.Probe, e.Bind); err != nil {
+			return Result{}, asTxn(err)
+		}
+	} else {
+		_, portWarns, err := svcctl.PrecheckTreeOffline(candRoot, e.Probe, e.Bind)
+		if err != nil {
+			return Result{}, asTxn(err)
+		}
+		out.Warnings = append(out.Warnings, portWarns...)
 	}
 
 	args := in.Args
