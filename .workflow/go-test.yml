@@ -8,11 +8,13 @@ triggers:
       precise:
         - master
         - main
+        - develop
   pr:
     branches:
       precise:
         - master
         - main
+        - develop
 stages:
   - stage:
     name: test

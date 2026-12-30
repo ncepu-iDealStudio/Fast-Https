@@ -59,8 +59,78 @@ func TestReloadPortPrecheck(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Port != port {
 		t.Fatalf("err = %v, want PortError %d", err, port)
 	}
+	if pe.IsPermission() {
+		t.Fatalf("occupied high port should not be classified as permission error: %v", err)
+	}
 	if signaled {
 		t.Fatal("端口占用时不应发信号")
+	}
+}
+
+func TestPortPrecheckDistinguishesPermissionDenied(t *testing.T) {
+	path := writeReloadCfg(t, 80)
+	_, err := PrecheckAddedPorts(Options{
+		ConfigPath: path,
+		Probe:      func(int) bool { return false },
+		Bind:       func(int) error { return os.ErrPermission },
+	})
+	var pe *PortError
+	if !errors.As(err, &pe) || pe.Port != 80 {
+		t.Fatalf("err = %v, want PortError on 80", err)
+	}
+	if !pe.IsPermission() || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected permission diagnosis, got err=%v", err)
+	}
+	if pe.Error() == "port 80 is in use" {
+		t.Fatalf("permission failure must not report port in use: %v", pe.Error())
+	}
+}
+
+func TestPrecheckTreeOfflineWarnsOnEACCESAndStillCatchesInUse(t *testing.T) {
+	dir := t.TempDir()
+	body := `{
+  "http": {
+    "server": [{
+      "listen": [80, "443 ssl h2", 18080],
+      "server_name": "localhost",
+      "location": [{"url": "/", "type": "local", "root": "."}]
+    }]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "fast-https.json"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 离线编辑时，80/443 返回 EACCES 仅产出 warning 放行，18080 空闲则整体通过
+	_, warns, err := PrecheckTreeOffline(dir,
+		func(int) bool { return false },
+		func(p int) error {
+			if p < 1024 {
+				return os.ErrPermission
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("offline precheck should pass when only privileged ports return EACCES: %v", err)
+	}
+	if len(warns) != 2 {
+		t.Fatalf("expected 2 privileged-port warnings (80, 443), got %v", warns)
+	}
+
+	// 2. 即使 80/443 返回 EACCES 放行，后续 18080 发生真实端口占用仍必须被拦截
+	_, _, err = PrecheckTreeOffline(dir,
+		func(int) bool { return false },
+		func(p int) error {
+			if p < 1024 {
+				return os.ErrPermission
+			}
+			return &PortError{Port: p}
+		},
+	)
+	var pe *PortError
+	if !errors.As(err, &pe) || pe.Port != 18080 || pe.IsPermission() {
+		t.Fatalf("expected real conflict on 18080 to be caught, got err=%v", err)
 	}
 }
 

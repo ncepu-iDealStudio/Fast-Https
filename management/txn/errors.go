@@ -58,6 +58,9 @@ func asTxn(err error) *Error {
 	}
 	var pe *svcctl.PortError
 	if errors.As(err, &pe) {
+		if pe.IsPermission() {
+			return &Error{Code: CodePermission, Message: pe.Error(), Err: err}
+		}
 		return &Error{Code: CodeConflict, Message: pe.Error(), Err: err}
 	}
 	if errors.Is(err, state.ErrLocked) {

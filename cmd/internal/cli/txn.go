@@ -85,6 +85,10 @@ func NewTxnEngine(liveMain string, timeout time.Duration) *txn.Engine {
 	return &txn.Engine{
 		State:   StateDir(),
 		CertDir: resolveCertDir(liveMain),
+		ServiceRunning: func() bool {
+			st, _, err := procctl.InspectProcess(pidPath)
+			return err == nil && st == procctl.ProcessRunning
+		},
 		Reloader: txn.FuncReloader(func(ctx context.Context) error {
 			st, pid, err := procctl.InspectProcess(pidPath)
 			if err != nil {

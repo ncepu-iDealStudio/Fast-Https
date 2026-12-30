@@ -136,12 +136,21 @@ func FromTxnError(id string, err error) *CLIError {
 		}
 		var pe *svcctl.PortError
 		if errors.As(te.Err, &pe) {
-			ce.Details = append(ce.Details, ErrorDetail{Code: txn.CodePortInUse, Path: "port", Message: pe.Error()})
+			detailCode := txn.CodePortInUse
+			if pe.IsPermission() {
+				detailCode = txn.CodePermission
+			}
+			ce.Details = append(ce.Details, ErrorDetail{Code: detailCode, Path: "port", Message: pe.Error()})
 		}
 		return ce
 	}
 	var pe *svcctl.PortError
 	if errors.As(err, &pe) {
+		if pe.IsPermission() {
+			ce.Code = CodePermissionDenied
+			ce.Details = []ErrorDetail{{Code: txn.CodePermission, Path: "port", Message: pe.Error()}}
+			return ce
+		}
 		ce.Code = CodeConflict
 		ce.Details = []ErrorDetail{{Code: txn.CodePortInUse, Path: "port", Message: pe.Error()}}
 		return ce

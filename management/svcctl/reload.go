@@ -27,14 +27,25 @@ var (
 	ErrReloadedAsRestart = errors.New("process restarted instead of reloading")
 )
 
-// PortError 是新增端口被占用。
+// PortError 表示新增端口预检绑定失败（被其他进程占用或当前用户无权绑定特权端口）。
 type PortError struct {
 	Port int
+	Err  error
+}
+
+// IsPermission 报告绑定失败是否由权限不足（如非特权用户试绑 <1024 端口返回 EACCES/EPERM）导致。
+func (e *PortError) IsPermission() bool {
+	return e != nil && errors.Is(e.Err, os.ErrPermission)
 }
 
 func (e *PortError) Error() string {
+	if e.IsPermission() {
+		return fmt.Sprintf("port %d: permission denied (privileged port requires root or CAP_NET_BIND_SERVICE)", e.Port)
+	}
 	return fmt.Sprintf("port %d is in use", e.Port)
 }
+
+func (e *PortError) Unwrap() error { return e.Err }
 
 // Options 是一次 reload 的参数。Probe/Bind/Alive/Signal 可替换以便测试。
 type Options struct {
@@ -168,17 +179,30 @@ func PrecheckAddedPorts(opts Options) ([]int, error) {
 			if errors.As(err, &pe) {
 				return added, err
 			}
-			return added, &PortError{Port: p}
+			return added, &PortError{Port: p, Err: err}
 		}
 	}
 	return added, nil
 }
 
-// PrecheckTree 用候选目录的端口做同样预检（apply 在切换文件之前调用）。
+// PrecheckTree 用候选目录的端口做严格预检（服务运行期热重载切换文件前调用）。
 func PrecheckTree(root string, probe func(int) bool, bind func(int) error) ([]int, error) {
+	added, _, err := precheckTree(root, false, probe, bind)
+	return added, err
+}
+
+// PrecheckTreeOffline 对齐 nginx -t 的离线配置预检语义：
+// 服务未运行时（离线编辑配置文件），若普通非特权用户试绑 <1024 端口返回 EACCES/EPERM，
+// 仅产出 warning 提示并继续检查其余端口，不阻断配置落盘（真正启动服务时由 root/systemd 绑定）；
+// 若遇到真实端口冲突（EADDRINUSE 等非权限错误），仍立即报错拒绝。
+func PrecheckTreeOffline(root string, probe func(int) bool, bind func(int) error) ([]int, []string, error) {
+	return precheckTree(root, true, probe, bind)
+}
+
+func precheckTree(root string, allowPermissionWarn bool, probe func(int) bool, bind func(int) error) ([]int, []string, error) {
 	ports, err := config.ListenPortsFromTree(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if probe == nil {
 		probe = view.ProbeLoopback
@@ -187,6 +211,7 @@ func PrecheckTree(root string, probe func(int) bool, bind func(int) error) ([]in
 		bind = TryBind
 	}
 	var added []int
+	var warnings []string
 	for _, p := range ports {
 		if probe(p) {
 			continue
@@ -194,20 +219,25 @@ func PrecheckTree(root string, probe func(int) bool, bind func(int) error) ([]in
 		added = append(added, p)
 		if err := bind(p); err != nil {
 			var pe *PortError
-			if errors.As(err, &pe) {
-				return added, err
+			if !errors.As(err, &pe) {
+				pe = &PortError{Port: p, Err: err}
 			}
-			return added, &PortError{Port: p}
+			if allowPermissionWarn && pe.IsPermission() {
+				warnings = append(warnings, fmt.Sprintf(
+					"port %d: current user lacks permission to pre-bind privileged port; root or CAP_NET_BIND_SERVICE is required on start", p))
+				continue
+			}
+			return added, warnings, pe
 		}
 	}
-	return added, nil
+	return added, warnings, nil
 }
 
 // TryBind 试着监听端口，成功则立刻关掉，把端口还给即将 reload 的进程。
 func TryBind(port int) error {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
-		return &PortError{Port: port}
+		return &PortError{Port: port, Err: err}
 	}
 	_ = ln.Close()
 	return nil
