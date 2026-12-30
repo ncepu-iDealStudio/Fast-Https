@@ -456,3 +456,57 @@ flowchart LR
 26. **BunkerWeb Official GitHub Repository**（1.6.x，AGPL-3.0）：https://github.com/bunkerity/bunkerweb （访问日期：2026-12-29）
 27. **BunkerWeb Official Documentation (Nginx + ModSecurity + CrowdSec)**：https://docs.bunkerweb.io/ （访问日期：2026-12-29）
 28. **Fast-Https 仓库源码与内部文档基线（Commit `91c5397`，访问日期：2026-12-29）**：`README.md`、`go.mod`、`docs/architecture-map.md`、`docs/nginx-core-gap.md`、`docs/feature/`（`6-static.md`、`7-proxy.md`、`11-cache.md`、`15-appfirewall.md`、`18-cli-service.md`、`19-desktop-console.md`、`22-ai-agent.md`）、`modules/proxy/lb.go`、`modules/proxy/health_probe.go`、`modules/proxy/cache.go`、`modules/proxy/cache_lock.go`、`modules/safe/realip.go`、`modules/static/static.go`、`modules/static/etag.go`、`runtime/request/fuzz_test.go`、`infra/jsonc/fuzz_test.go`、`modules/appfirewall/log_path_test.go`、`tools/wafhealth/README.md`、`desktop/go.mod`、`desktop/frontend/package.json`。
+
+
+---
+
+## V8.0 增量更新：同场景配置可靠性实机对照与安全事件分析体验（2026-12-30）
+
+> **基线声明**：本节在 V7 既有调研基础上累计维护，源码基线更新至 `ncepu-iDealStudio/Fast-Https` `develop` Commit `78fe905ae0f3d3fedb5e8ab9c68acb397d9927e6`（已合入 V8.0 PR #84 产品设计文档勘误）。**竞品调研新增建议全部保持待决状态，提交马曦晨与 Leader 决策，未擅自实施非安全业务功能。**
+
+### V8.1 产品事实勘误落地（PR #84）
+
+针对 `docs/product-design-latest.md` 第 25–36 行及第 101、206 行三处落后于当前源码的能力边界表述，已完成交叉核对与勘误并合入 `develop`（作者提交 `dbbef15`，合并提交 `48a6e56`，PR #84）：
+
+| 能力项 | 勘误前描述 | 当前源码事实与边界 | 源码/测试依据 |
+| :--- | :--- | :--- | :--- |
+| Rewrite | `type: rewrite` 只返回 301 | 已支持外部重定向（301/302/307/308）与内部改写（`rewrite_mode: "internal"`，最多 10 次并重跑目标路由限流、方法校验、认证与 WAF）；仍不支持通用 `if`/`map` 引擎与正则捕获组 | `runtime/events/events.go#L145-L200`、`config/rewrite_status_test.go` |
+| 可信代理 / 真实 IP | 限流和黑名单只用连接地址 | 默认仍取连接对端 IP；仅显式配置 `set_real_ip_from`（或 `real_ip_header` + `trusted_proxies`）且直连对端命中受信网段时解析真实来源（`X-Forwarded-For` 自右向左剥离受信代理） | `modules/safe/realip.go#L10-L47` |
+| 运行计数出口 | `status` 只答存活，无对外计数接口 | 已提供本机只读快照 `GET http://127.0.0.1:9088/runtime`（含 `config_generation`、`reload_failed_total`、`waf` 分段等）；限制为仅绑定 IPv4 回环固定端口 9088、无认证无 TLS，无对外 Push/Prometheus 端口 | `docs/feature/20-runtime.md`、`cmd/internal/servicecmd/runtime_endpoint.go` |
+
+### V8.2 任务一实机对照：配置更新失败后如何判断当前生效策略（NGINX vs Caddy vs Fast-Https）
+
+2026-12-30 在同一台 Linux 宿主机上通过官方容器镜像与本地编译二进制完成同场景实测（阶段 A 初始 → 阶段 B 合法切换 → 阶段 C 无效配置拒绝并保留 B → 查询当前生效配置）：
+
+| 对比维度 | NGINX `1.31.11`（开源主线，实机） | Caddy `v2.11.9`（Apache-2.0，实机） | Fast-Https `V1.7.1`（`78fe905`，实机） |
+| :--- | :--- | :--- | :--- |
+| **配置预检** | `nginx -t` 独立离线校验，退出码 0/1 | `caddy validate` 或 `POST /load` 原子校验 | `fast-https reload` 内置校验，无独立 `check` 子命令 |
+| **错误定位** | 精确到文件路径与行号（`/etc/nginx/nginx.conf:5`） | HTTP 400 + 完整 JSON 模块路径（`server srv0 -> route 0 -> unknown module`） | 明确字段与合法枚举（`waf.mode is invalid: bad-mode (want enforce, monitor or disabled)`） |
+| **合法热切换耗时** | `nginx -t && nginx -s reload` 实测 `457 ms` | `POST /load` 实测 `8 ms`（HTTP 200） | `fast-https reload` + `/runtime` 轮询约 `100 ms` 内完成 |
+| **失败后保留旧配置** | 实测保留 `NGINX_STAGE_B_V2`（`reload` 退出码 1） | 实测保留 `CADDY_STAGE_B_V2`（HTTP 400） | 实测双层保护：CLI 预检退出码 1；直接 `SIGINT` 服务端亦拒载并保留阶段 B（`enforce`） |
+| **内存生效配置可见性** | **弱**：磁盘破坏后 `nginx -T` 退出码 1，无法从进程读出内存正在服务的旧策略 | **强**：`GET /config/...` 直接返回内存正在服务的完整配置（`CADDY_STAGE_B_V2`） | **中**：`GET 127.0.0.1:9088/runtime` 直接返回 `config_generation`、`last_reload_ok`、`reload_failed_total` 与 `waf.mode`，但尚无生效配置摘要（SHA-256）或 location 级 WAF 明细 |
+| **新手排错风险** | 易误以为磁盘文件即当前生效策略 | API 语义清晰但需理解 JSON 配置树 | 可通过 `/runtime` 快速核对 `waf.mode`，但定位哪份文件被加载仍需人工比对 |
+
+> 实机原始输出见证据图 `v8_p1a_competitor_reload.png`（本地路径见交付索引）。
+
+### V8.3 任务二体验对照：收到拒绝后如何归因与复核误报（雷池 SafeLine vs Fast-Https）
+
+- **雷池 SafeLine（组会指定 WAF 参考对象，文档依据，2026-12-30）**：在管理控制台“攻击日志/事件”视图中将客户端 IP、URL、攻击类型（SQLi/XSS 等语义引擎命中）与触发参数集中展示，并支持在“防护策略 → 自定义规则”中按精确路径/参数创建局部放行白名单，避免全局关闭防护；同时官方建议先以日志/观察模式验证放行规则再切换拦截。
+- **“雷神”状态**：继续单独保留为**产品身份待核**，待团队确认唯一官网/仓库后再纳入对比。
+- **Fast-Https 现状（实机验证 `tools/wafhealth`）**：
+  - 已具备 `go run ./tools/wafhealth --request-id "$ID" < safe.log`（实测对 `a3fa9759-b6d4-7f1d-c3c8-b9906813faee` 返回 `{"decision":"blocked","score":140,"detectors":["xss","cmdi"],"document_rechecked":false,"suppressed_prev_sec":0}`），能区分 `blocked`/`monitored`/`audit_allowed` 及 `pre_waf:*` 前置拒绝。
+  - **关键新手痛点**：HTTP 403 响应当前未回传 `request_id`；`405 Method Not Allowed` 等路由契约拒绝不进 `safe.log`；部分前置拒绝（黑名单/限流）缺少 `request_id`。第一次部署的同学仅凭客户端收到的 403/405/429，需先人工比对 `access.log` 与 `safe.log` 时间窗才能找到 `request_id` 再调用 `wafhealth`。
+
+### V8.4 新手试点任务卡（待与王静配合执行）
+
+- **当前状态**：本轮仅完成作者自测，尚未召集 3 名未用过项目的同学执行试点，**不代填用户反馈**。
+- **交接任务卡（每题目标：3 分钟内独立判断正确并指出依据）**：
+  1. **题 1（配置状态判断）**：在触发一次非法配置重载后，仅凭 `fast-https` CLI 与 `GET 127.0.0.1:9088/runtime`，判断当前生效 WAF 模式、重载代次及失败原因；记录耗时、操作步数、误判点与求助次数。
+  2. **题 2（拒绝来源归因）**：给出一条 403/405/429 响应及对应时间窗日志，使用 `safe.log`、`access.log` 与 `tools/wafhealth` 判断拒绝来自 WAF 规则、限流还是方法限制；记录耗时、误判点与求助次数。
+
+### V8.5 Leader 决策卡（沿用原建议编号 001、002，保持待决）
+
+| 建议编号 | 用户问题 | 竞品优势 | Fast-Https 现状 | 最小改动方案（待决） | 保持现状影响 | 维护成本 / 兼容风险 | 可复测指标 | 当前状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **001（扩充）** | 无效重载后如何一眼确认内存中跑的是哪份策略 | Caddy `/config/` 直接暴露内存生效配置 | `/runtime` 已有 `config_generation`、`last_reload_ok`、`reload_failed_total`、`waf.mode` | 在 `/runtime` 的 `server` 或 `waf` 分段增加只读 `config_sha256`（脱敏摘要，不暴露敏感明文） | 需人工比对时间戳与日志确认生效文件 | 低 / 零破坏（schema v1 仅增字段） | 新手 3 分钟内核对生效配置准确率 | **待 Leader 决策** |
+| **002（沿用）** | 收到 403/405/429 后如何快速定位拒绝原因并辅助误报复核 | SafeLine 拦截事件自带关联 ID 与一键局部加白 | `wafhealth --request-id` 已支持离线归因，但 403 响应未带 `request_id`、部分前置拒绝无 ID | 可选配置在 403 响应头回传脱敏 `X-Request-ID`（默认关或仅回传随机 UUID），并在文档补充拒绝来源速查表 | 需人工按时间窗对齐 `access.log` 与 `safe.log` | 低 / 需评审响应头暴露边界 | 新手 3 分钟内拒绝归因准确率 | **待 Leader 决策** |
