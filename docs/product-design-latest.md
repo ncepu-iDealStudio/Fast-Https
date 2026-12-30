@@ -26,12 +26,12 @@ Fast-Https 是一个用 Go 写成的单二进制 Web 服务器和反向代理。
 | 没有的能力 | 代码里的实际情况 |
 | --- | --- |
 | 多上游、健康检查、故障转移 | 每个 location 只有一个 `proxy_pass` |
-| rewrite 引擎、`if` / `map` | `type: rewrite` 只按配置里的地址返回 301 |
+| rewrite 引擎、`if` / `map` | `type: rewrite` 支持外部重定向（默认 301，可通过 `rewrite_status` 设为 301/302/307/308）与内部改写（`rewrite_mode: "internal"`，改写路径后回到 location 匹配，最多 10 次并重跑目标路由限流、方法校验、认证与 WAF，见 `runtime/events/events.go`）；不支持通用 `if` / `map` 引擎与正则捕获组替换 |
 | FastCGI、uWSGI、gRPC | 没有对应 location 类型 |
 | HTTP/3 | 没有 QUIC 监听 |
 | 多进程 worker、二进制热升级 | 单进程，每连接一个 goroutine |
-| 可信代理、真实客户端 IP | 限流和黑名单用的是连接地址 |
-| 运行计数出口 | `status` 只回答进程是否存活。没有连接数、4xx/5xx 的对外接口 |
+| 可信代理、真实客户端 IP（泛化/默认信任） | 限流、黑名单与 WAF 默认使用连接对端 IP；仅在显式配置 `set_real_ip_from`（或 `real_ip_header` + `trusted_proxies`）且直连对端命中受信网段时，才从指定头解析真实客户端 IP（`X-Forwarded-For` 自右向左剥离受信代理，见 `modules/safe/realip.go`），未配置时不信任客户端可控头部 |
+| 对外可配置监控端口 / Push 指标 | `status` 子命令只回答进程是否存活；已提供本机只读运行快照 `GET http://127.0.0.1:9088/runtime`（见 [20-runtime.md](feature/20-runtime.md)），输出生命周期、连接、请求、状态码（含 502/504）、耗时直方图、reload 生成号、listeners、traffic、upstream 与 go_runtime 计数，但仅限本机 IPv4 回环固定端口 9088、无认证无 TLS，无对外暴露指标端口或 Prometheus/OTLP 导出 |
 | 配置文件自动重载 | 只有显式 `reload` 或收到重载信号 |
 | 常驻智能体、对话、自主调参 | 没有 `agent` 子命令，没有模型客户端，请求路径不调用模型 |
 | 主从引擎 | `engine` 能被 JSON 解析进结构体，没有任何模块读取它 |
@@ -98,7 +98,7 @@ location 的 `type`：
 | --- | --- |
 | `local` | 用 `root`、`index`、`try` 找文件。支持条件请求 304、单段 Range 的 206/416、目录缺斜杠时 301。不生成目录列表。路径穿越和隐藏路径在打开文件前拒绝 |
 | `proxy` | 一个 `http://` 或 `https://` 上游。连接池按地址复用，空闲上限 8、空闲约 30 秒回收，第一次写失败换一条新连接再试一次。可配 `proxy_set_header` 和 `proxy_cache`。HTTPS 上游不校验对端证书 |
-| `rewrite` | 固定 301，`Location` 来自配置里的 `rewrite` |
+| `rewrite` | 外部重定向默认 301（支持 `rewrite_status` 为 301/302/307/308），`Location` 来自配置里的 `rewrite`；`rewrite_mode: "internal"` 时内部改写路径并回到 location 匹配（最多 10 次，目标路由继续执行限流、方法校验、认证与 WAF） |
 | `devmod` | 开发用的 location 处理 |
 
 `zip` 同时作用于静态响应与代理响应：按 `Accept-Encoding` 协商 gzip 或 brotli，
@@ -203,6 +203,6 @@ q 值取高者，压缩后再写 `Content-Length` 和 `Vary`。Range 请求优�
 
 ## 11. 外部工具能用的入口
 
-可以被外部工具使用的，只有第 8 节的进程内函数：加删黑名单、调全局限流、采样安全计数。没有单独的状态端口，也没有对话或自动调参进程。
+可以被外部工具使用的入口分为两类：其一是第 8 节的进程内函数（加删黑名单、调全局限流、采样安全计数）；其二是本机只读运行快照 `GET http://127.0.0.1:9088/runtime`（见 [20-runtime.md](feature/20-runtime.md)），仅绑定 IPv4 回环固定端口 9088、无认证无 TLS，供 CLI 与同机同命名空间的独立 Monitor 采集。没有对外开放的管理/状态端口，也没有对话或自动调参进程。
 
 调用的是这些函数所表达的语义，而不是在请求路径里嵌模型，也不是再写一套直接改内存、绕过重载的配置入口。热更新配置仍然只有 `reload` 这一条路：先校验，失败就留着旧的。
