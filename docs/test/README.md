@@ -161,3 +161,11 @@ docs/test/
 `go test -json -count=1 -run '^TestDetectorEvidenceContract$' ./modules/appfirewall`
 的原始输出。查看字段时分开“组件装配和良性放行”“HTTP 控制”和
 “核心检测效果”；后者不能由前两者推出。
+
+### 可信来源与 location 限频（回环）
+
+`python3 tools/loadlab/source_quota_check.py <new-output-dir>` 复用回环测试辅助函数。
+两种本地对端分别作为直连和配置明确的受信代理；核对检测日志来源和上游转发头。
+36 次小流量请求验证三种 WAF 模式、双协议、独立客户端限频键和下一秒恢复。
+运行目录保留版本、配置哈希、结果和模拟后端记录。日志抑制与容量请另复核
+`go test -run '^TestWAFLogWindow' ./modules/appfirewall`；不将 429 计入 WAF 检出。
