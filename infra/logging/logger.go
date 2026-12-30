@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -64,7 +65,67 @@ var (
 	// errorFile 是 error.log 的文件写入器（不含 stdout 回显）。
 	// ConsoleLog 的 Warn 及以上往这里镜像；Open 之前为 nil，不缓冲。
 	errorFile atomic.Pointer[rotatingFile]
+
+	// logRetireGrace 控制 reload 切换新日志文件后延迟关闭旧句柄的宽限期，
+	// 避免刚拿到旧 *zerolog.Logger 指针但尚未进入 Write 的在途请求收到 os.ErrClosed。
+	// 进程停机调用 CloseLogFiles 时会立即取消所有延迟定时器并同步关闭全部句柄。
+	logRetireGrace = 200 * time.Millisecond
+	retiredMu      sync.Mutex
+	retiredBatches = map[*retiredLogBatch]struct{}{}
 )
+
+type retiredLogBatch struct {
+	timer *time.Timer
+	files []*rotatingFile
+	once  sync.Once
+}
+
+func (b *retiredLogBatch) closeAll() {
+	b.once.Do(func() {
+		for _, f := range b.files {
+			_ = f.Close()
+		}
+	})
+}
+
+func retireLogFiles(files []*rotatingFile) {
+	if len(files) == 0 {
+		return
+	}
+	grace := logRetireGrace
+	if grace <= 0 {
+		for _, f := range files {
+			_ = f.Close()
+		}
+		return
+	}
+	batch := &retiredLogBatch{files: files}
+	retiredMu.Lock()
+	retiredBatches[batch] = struct{}{}
+	batch.timer = time.AfterFunc(grace, func() {
+		retiredMu.Lock()
+		delete(retiredBatches, batch)
+		retiredMu.Unlock()
+		batch.closeAll()
+	})
+	retiredMu.Unlock()
+}
+
+func flushRetiredLogFiles() {
+	retiredMu.Lock()
+	batches := make([]*retiredLogBatch, 0, len(retiredBatches))
+	for b := range retiredBatches {
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		delete(retiredBatches, b)
+		batches = append(batches, b)
+	}
+	retiredMu.Unlock()
+	for _, b := range batches {
+		b.closeAll()
+	}
+}
 
 // SetRotationLimits 设置文件日志进程内单文件字节上限与保留备份份数；
 // maxBytes <= 0 时关闭进程内按大小轮转（仅依赖外部 logrotate）。
@@ -202,9 +263,7 @@ func Open(logRootPath string) error {
 	oldFiles := logFiles
 	logFiles = files
 	errorFile.Store(errW)
-	for _, file := range oldFiles {
-		_ = file.Close()
-	}
+	retireLogFiles(oldFiles)
 	return nil
 }
 
@@ -222,6 +281,7 @@ func CloseLogFiles() {
 		_ = file.Close()
 	}
 	logFiles = nil
+	flushRetiredLogFiles()
 }
 
 // openLogSet 打开四个文件并重建四路日志器。
