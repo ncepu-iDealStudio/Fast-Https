@@ -292,6 +292,7 @@ func convertPath(jl schema.Path) model.Path {
 		Index:          jl.Index,
 		Rewrite:        jl.Rewrite,
 		RewriteStatus:  jl.RewriteStatus,
+		RewriteMode:    strings.ToLower(strings.TrimSpace(jl.RewriteMode)),
 		Trys:           jl.Try,
 		ProxyData:      proxyAddr,
 		ProxyPeers:     peers,

@@ -58,6 +58,7 @@ type ListenCfg struct {
 	AppFireWall    []string
 	ReWrite        string
 	ReWriteStatus  int
+	ReWriteMode    string
 
 	Limit config.PathLimit
 	Auth  config.PathAuth
@@ -427,6 +428,7 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ZipSkipTypes = paths.ZipSkipTypes
 				data.ReWrite = paths.Rewrite
 				data.ReWriteStatus = paths.RewriteStatus
+				data.ReWriteMode = paths.RewriteMode
 				data.ProxyCache = paths.ProxyCache
 				data.AllowMethods = paths.AllowMethods
 				data.ForwardedForMaxHops = proxy.ForwardedForMaxHops

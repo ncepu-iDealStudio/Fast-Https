@@ -142,40 +142,76 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 		return
 	}
 
-	cfg, ok := fif.Fif.RequestFilter(ev)
-	if !ok {
-		siteRejected = true
-		ev.RR.Res = response.DefaultNotFound()
-		ev.WriteResponseClose(nil)
-		return
-	}
-	// found specific "servername && url"
-	siteCounter = metrics.SiteBegin(cfg.ServerName)
+	// Nginx 风格内部 Rewrite 循环（P1-1）：
+	// rewrite_mode == "internal" 时改写 ev.RR.Req.Path 后重新回到 location 匹配，
+	// 保证改写后的目标路由完整执行单 location 限流、方法校验、Basic Auth 与 WAF；
+	// 超过 maxInternalRewrites 次立即返回 500 防止死循环。
+	const maxInternalRewrites = 10
+	var cfg *listener.ListenCfg
+	for rewrites := 0; ; rewrites++ {
+		var ok bool
+		cfg, ok = fif.Fif.RequestFilter(ev)
+		if !ok {
+			siteRejected = true
+			ev.RR.Res = response.DefaultNotFound()
+			ev.WriteResponseClose(nil)
+			return
+		}
+		if siteCounter == nil {
+			// found specific "servername && url"
+			siteCounter = metrics.SiteBegin(cfg.ServerName)
+		}
 
-	if core.LocationRejected(cfg, ev) {
-		siteRejected = true
-		return
-	}
+		if core.LocationRejected(cfg, ev) {
+			siteRejected = true
+			return
+		}
 
-	// 方法限制在认证/防火墙之前：允许的方法列表是路由契约，
-	// 不该因为缺凭据而先返回 401。
-	if !filters.MethodAllowed(cfg, ev.RR.Req.Method) {
-		siteRejected = true
-		ev.RR.Res = response.DefaultMethodNotAllowed(cfg.AllowMethods)
-		ev.WriteResponseClose(nil)
-		return
-	}
+		// 方法限制在认证/防火墙之前：允许的方法列表是路由契约，
+		// 不该因为缺凭据而先返回 401。
+		if !filters.MethodAllowed(cfg, ev.RR.Req.Method) {
+			siteRejected = true
+			ev.RR.Res = response.DefaultMethodNotAllowed(cfg.AllowMethods)
+			ev.WriteResponseClose(nil)
+			return
+		}
 
-	if core.AuthRejected(cfg, ev) {
-		siteRejected = true
-		return
-	}
-	// 应用防火墙：全项目唯一的检测检查点（location 匹配与认证之后，
-	// handler 分发之前），每请求恰好一次；未配置防火墙时零开销放行。
-	// 经 core.Services 钩子注入，runtime 不反向依赖功能包。
-	if core.WAFRejected(cfg, ev) {
-		siteRejected = true
-		return
+		if core.AuthRejected(cfg, ev) {
+			siteRejected = true
+			return
+		}
+		// 应用防火墙：全项目唯一的检测检查点（location 匹配与认证之后，
+		// handler 分发之前），每请求（含内部改写后的目标路由）均严格校验。
+		// 经 core.Services 钩子注入，runtime 不反向依赖功能包。
+		if core.WAFRejected(cfg, ev) {
+			siteRejected = true
+			return
+		}
+
+		if cfg.Type == config.REWRITE && strings.EqualFold(cfg.ReWriteMode, "internal") {
+			if rewrites >= maxInternalRewrites {
+				logging.ConsoleLog.Warn().
+					Str("path", ev.RR.Req.Path).
+					Int("limit", maxInternalRewrites).
+					Msg("internal rewrite loop limit exceeded")
+				siteRejected = true
+				ev.RR.Res = response.DefaultServerError()
+				ev.WriteResponseClose(nil)
+				return
+			}
+			newPath, valid := applyInternalRewrite(cfg.ReWrite, ev.RR.Req.Path)
+			if !valid {
+				siteRejected = true
+				ev.RR.Res = response.DefaultBadRequest()
+				ev.WriteResponseClose(nil)
+				return
+			}
+			ev.RR.Req.Path = newPath
+			ev.RR.OriginPath = ""
+			ev.RR.PathLocation = nil
+			continue
+		}
+		break
 	}
 	ev.Type = cfg.Type
 	// according to user's confgure and requets endporint handle events
@@ -511,6 +547,21 @@ func writeContinue(ev *core.Event) bool {
 	ev.SetWriteTimeout()
 	_, err := ev.Conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
 	return err == nil
+}
+
+// applyInternalRewrite 计算内部改写后的目标路径并复用 NormalizePath 规范化：
+// 若目标路径未自带查询串且原请求有查询串，保留原查询串。
+func applyInternalRewrite(target, origPath string) (string, bool) {
+	target = strings.TrimSpace(target)
+	if target == "" || !strings.HasPrefix(target, "/") {
+		return "", false
+	}
+	if !strings.Contains(target, "?") {
+		if _, q, hasQ := strings.Cut(origPath, "?"); hasQ && q != "" {
+			target = target + "?" + q
+		}
+	}
+	return request.NormalizePath(target)
 }
 
 func EventWrite(ev *core.Event, _data []byte) error {

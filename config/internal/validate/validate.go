@@ -559,12 +559,26 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 				}
 			}
 		case "rewrite":
-			if loc.RewriteStatus != 0 {
-				switch loc.RewriteStatus {
-				case 301, 302, 307, 308:
-				default:
-					return fmt.Errorf("%s: location[%d].rewrite_status must be one of 301, 302, 307, 308: got %d", where, i, loc.RewriteStatus)
+			mode := strings.ToLower(strings.TrimSpace(loc.RewriteMode))
+			switch mode {
+			case "", "redirect":
+				if loc.RewriteStatus != 0 {
+					switch loc.RewriteStatus {
+					case 301, 302, 307, 308:
+					default:
+						return fmt.Errorf("%s: location[%d].rewrite_status must be one of 301, 302, 307, 308: got %d", where, i, loc.RewriteStatus)
+					}
 				}
+			case "internal":
+				target := strings.TrimSpace(loc.Rewrite)
+				if target == "" || !strings.HasPrefix(target, "/") {
+					return fmt.Errorf("%s: location[%d].rewrite must start with '/' when rewrite_mode is \"internal\": got %q", where, i, loc.Rewrite)
+				}
+				if loc.RewriteStatus != 0 {
+					return fmt.Errorf("%s: location[%d].rewrite_status cannot be set when rewrite_mode is \"internal\"", where, i)
+				}
+			default:
+				return fmt.Errorf("%s: location[%d].rewrite_mode must be \"redirect\" or \"internal\": got %q", where, i, loc.RewriteMode)
 			}
 		case "devmod":
 			// valid and no extra required fields for minimal validator
@@ -574,6 +588,9 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 
 		if loc.RewriteStatus != 0 && typeStr != "rewrite" {
 			return fmt.Errorf("%s: location[%d].rewrite_status is only valid for type \"rewrite\"", where, i)
+		}
+		if strings.TrimSpace(loc.RewriteMode) != "" && typeStr != "rewrite" {
+			return fmt.Errorf("%s: location[%d].rewrite_mode is only valid for type \"rewrite\"", where, i)
 		}
 
 		if err := validateLocationProxySSL(typeStr, loc.ProxyPass.First(), &loc.ProxySSL, certBaseDir, rootBaseDir, opts, where, i); err != nil {

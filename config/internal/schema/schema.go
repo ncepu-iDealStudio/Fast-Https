@@ -161,6 +161,7 @@ type Path struct {
 	Index          []string        `json:"index"`
 	Rewrite        string          `json:"rewrite"`
 	RewriteStatus  int             `json:"rewrite_status,omitempty"`
+	RewriteMode    string          `json:"rewrite_mode,omitempty"`
 	ProxyPass      ProxyPassList   `json:"proxy_pass"`
 	ProxySetHeader []model.Header         `json:"proxy_set_header"`
 	ProxySSL       model.ProxySSL         `json:"proxy_ssl"`
