@@ -151,3 +151,13 @@ docs/test/
 `origin.jsonl` 与各模式日志。7 个良性/惰性控制用例覆盖三模式和两协议；
 判定失败退出非零。此测试验证目标路由策略与正常文档兼容性，
 不验证攻击检出率，不可用来测试任意地址。
+
+### 证据分级（离线）
+
+`python3 tools/loadlab/waf_coverage.py <rewrite-output> <full-commit-sha>`
+只读 `rewrite_check.py` 已保存的控制结果，不启动服务器或导入攻击语料。
+可选 `--component <component-output>`，其中 `build.jsonl` 是一行
+含 `sha` 和 `dirty` 的干净源码快照，`go-test.jsonl` 为
+`go test -json -count=1 -run '^TestDetectorEvidenceContract$' ./modules/appfirewall`
+的原始输出。查看字段时分开“组件装配和良性放行”“HTTP 控制”和
+“核心检测效果”；后者不能由前两者推出。
