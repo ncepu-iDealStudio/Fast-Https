@@ -110,17 +110,17 @@
 ### 2.5 init（启动编排、自签证书）
 
 - [x] **RT-080** [P1][并发] 缓存过期清理协程无退出条件 — `init/init.go:41` — `for { ...; time.Sleep }`，停机无法回收，测试中会泄漏 — 绑定 ctx，使用 `time.Ticker`，停机时等待退出。
-- [ ] **RT-081** [P2][可靠性] `InitSystem` 忽略 `logging.Open` 错误 — `init/init.go:23` — 无日志静默运行 — 返回错误或明确降级并告警。
-- [ ] **RT-082** [P2][可靠性] 证书序列号随机数失败仍返回 nil — `init/autocert.go:113` — 后续用 nil 序列号签发 — 改签名为 `(*big.Int, error)` 并传播。
-- [ ] **RT-083** [P2][安全] CA 私钥与证书非原子写入 — `init/autocert.go:178-188` — key 写成功、crt 失败会留下不成对文件 — 临时文件 + fsync + rename，失败清理。
-- [ ] **RT-084** [P2][可靠性] CA 私钥迁移时不校验已存在目标 — `init/autocert.go:99` — 损坏目标被静默沿用 — 校验 key 与证书匹配。
-- [ ] **RT-085** [P2][安全] 证书文件名直接拼接 `hosts[0]` — `init/autocert.go:270` — 未过滤路径分隔符 — 写盘前校验为合法 DNS 名/IP。
-- [ ] **RT-086** [P2][可靠性] `CertInit` 把非 `IsNotExist` 的 Stat 错误当作“已存在” — `init/autocert.go:59` — 权限错误被延后暴露 — 其他错误立即返回。
-- [ ] **RT-087** [P2][安全] 证书 SAN 输入未校验合法性 — `init/autocert.go:233` — 非法/重复主机名进入证书 — 规范化并去重。
-- [ ] **RT-088** [P2][安全] 使用 SHA-1 计算 SubjectKeyId — `init/autocert.go:7,163`（G401/G505） — 虽符合 RFC 5280 方法 1，但会持续触发安全扫描 — 改用 RFC 7093 的 SHA-256 截断方法，或加 `#nosec` 并注明理由。
-- [ ] **RT-089** [P2][安全] 自签证书与 key 目录权限 0755 — `init/autocert.go:43,48`（G301） — CA 私钥目录对其他用户可遍历 — key 目录 0700。
-- [ ] **RT-090** [P2][安全] 叶子证书写入权限偏宽 — `init/autocert.go:292`（G306） — 若包含私钥应为 0600 — 区分证书 0644 / 私钥 0600。
-- [ ] **RT-091** [P2][测试] 缺少随机源失败、CA 写入中途失败、清理协程可停止性的测试 — `init/autocert.go:113,178`、`init/init.go:41` — 先完成 RT-080/082/083 再补故障注入测试。
+- [x] **RT-081** [P2][可靠性] `InitSystem` 忽略 `logging.Open` 错误 — `init/init.go:23` — 无日志静默运行 — 返回错误或明确降级并告警。
+- [x] **RT-082** [P2][可靠性] 证书序列号随机数失败仍返回 nil — `init/autocert.go:113` — 后续用 nil 序列号签发 — 改签名为 `(*big.Int, error)` 并传播。
+- [x] **RT-083** [P2][安全] CA 私钥与证书非原子写入 — `init/autocert.go:178-188` — key 写成功、crt 失败会留下不成对文件 — 临时文件 + fsync + rename，失败清理。
+- [x] **RT-084** [P2][可靠性] CA 私钥迁移时不校验已存在目标 — `init/autocert.go:99` — 损坏目标被静默沿用 — 校验 key 与证书匹配。
+- [x] **RT-085** [P2][安全] 证书文件名直接拼接 `hosts[0]` — `init/autocert.go:270` — 未过滤路径分隔符 — 写盘前校验为合法 DNS 名/IP。
+- [x] **RT-086** [P2][可靠性] `CertInit` 把非 `IsNotExist` 的 Stat 错误当作“已存在” — `init/autocert.go:59` — 权限错误被延后暴露 — 其他错误立即返回。
+- [x] **RT-087** [P2][安全] 证书 SAN 输入未校验合法性 — `init/autocert.go:233` — 非法/重复主机名进入证书 — 规范化并去重。
+- [x] **RT-088** [P2][安全] 使用 SHA-1 计算 SubjectKeyId — `init/autocert.go:7,163`（G401/G505） — 虽符合 RFC 5280 方法 1，但会持续触发安全扫描 — 改用 RFC 7093 的 SHA-256 截断方法，或加 `#nosec` 并注明理由。
+- [x] **RT-089** [P2][安全] 自签证书与 key 目录权限 0755 — `init/autocert.go:43,48`（G301） — CA 私钥目录对其他用户可遍历 — key 目录 0700。
+- [x] **RT-090** [P2][安全] 叶子证书写入权限偏宽 — `init/autocert.go:292`（G306） — 若包含私钥应为 0600 — 区分证书 0644 / 私钥 0600。
+- [x] **RT-091** [P2][测试] 缺少随机源失败、CA 写入中途失败、清理协程可停止性的测试 — `init/autocert.go:113,178`、`init/init.go:41` — 先完成 RT-080/082/083 再补故障注入测试。
 
 ### 2.6 其它
 
@@ -219,19 +219,19 @@
 ### 7.1 schema 与加载
 
 - [ ] **CFG-001** [P1][缺陷] 未知 JSON 字段被静默忽略 — `config/internal/schema/schema.go:18-22` — 拼错的安全/限制字段无声失效 — `check`/`reload` 提供严格模式（`DisallowUnknownFields`）并默认告警。
-- [ ] **CFG-002** [P2][缺陷] `listen` 数字接受小数 — `config/internal/schema/schema.go:30-45` — `80.5` 被格式化成字符串进入后续流程 — 只接受整数。
-- [ ] **CFG-003** [P2][缺陷] 空 `listen` 列表序列化为 `[]` — `config/internal/schema/schema.go:63-72` — 无法区分缺省与错误 — 校验入口拒绝空列表。
-- [ ] **CFG-004** [P2][缺陷] 未知路径类型静默回落为 `LOCAL` — `config/internal/loader/convert.go:307-324` — 拼错可能意外开放静态目录 — 校验阶段报错。
-- [ ] **CFG-005** [P2][缺陷] `zip` 类型大小写/空白敏感，非法值静默为不压缩 — `config/internal/loader/convert.go:289-305` — 规范化或报错。
-- [ ] **CFG-006** [P2][缺陷] `normalizeMethods` 不去重 — `config/internal/loader/convert.go:272-286` — 去重并保序。
+- [x] **CFG-002** [P2][缺陷] `listen` 数字接受小数 — `config/internal/schema/schema.go:30-45` — `80.5` 被格式化成字符串进入后续流程 — 只接受整数。
+- [x] **CFG-003** [P2][缺陷] 空 `listen` 列表序列化为 `[]` — `config/internal/schema/schema.go:63-72` — 无法区分缺省与错误 — 校验入口拒绝空列表。
+- [x] **CFG-004** [P2][缺陷] 未知路径类型静默回落为 `LOCAL` — `config/internal/loader/convert.go:307-324` — 拼错可能意外开放静态目录 — 校验阶段报错。
+- [x] **CFG-005** [P2][缺陷] `zip` 类型大小写/空白敏感，非法值静默为不压缩 — `config/internal/loader/convert.go:289-305` — 规范化或报错。
+- [x] **CFG-006** [P2][缺陷] `normalizeMethods` 不去重 — `config/internal/loader/convert.go:272-286` — 去重并保序。
 - [ ] **CFG-007** [P2][缺陷] `splitProxyPass` 对无效 URL 仍返回地址 — `config/internal/loader/convert.go:327-339` — 错误延迟到运行期 — 校验 scheme/host/port/userinfo。
 - [ ] **CFG-008** [P2][缺陷] 代理转发使用 `EscapedPath` 语义未定义 — `config/internal/loader/convert.go:334-335` — `%2F` 等编码边界行为不确定 — 定义语义并补测试。
-- [ ] **CFG-009** [P2][缺陷] 同一 server 内重复 `listen` 未去重 — `config/internal/loader/convert.go:219-239` — 产生重复运行期 server — 校验拒绝。
+- [x] **CFG-009** [P2][缺陷] 同一 server 内重复 `listen` 未去重 — `config/internal/loader/convert.go:219-239` — 产生重复运行期 server — 校验拒绝。
 - [ ] **CFG-010** [P2][可靠性] 符号链接扫描错误被 `continue` 吞掉 — `config/internal/loader/convert.go:52-63` — 绕过 `check-at-load`（S-25 同源） — 扫描失败按策略报错。
 - [ ] **CFG-011** [P2][安全] 相对 include 回退到工作目录 — `config/internal/loader/convert.go:167-184` — 不同启动目录加载不同配置 — 以配置文件所在目录为唯一基准。
 - [ ] **CFG-012** [P2][可维护性] `validateServerWith` 127 行、`validateConfigAt` 92 行 — `config/internal/validate/validate.go:394,94` — 拆分为按字段的小校验器。
 - [ ] **CFG-013** [P2][缺陷] 主配置与 include 的重复 `server_name`/监听冲突需在合并视图上统一检测 — `config/internal/validate/validate.go:125-143,255-281` — 交叉冲突可能漏检 — 在合并后统一检查并补用例。
-- [ ] **CFG-014** [P2][安全] TLS 只校验文件存在，不校验证书/私钥配对与私钥权限 — `config/internal/validate/validate.go:326-345` — `tls.LoadX509KeyPair` 验证配对，私钥权限过宽告警。
+- [x] **CFG-014** [P2][安全] TLS 只校验文件存在，不校验证书/私钥配对与私钥权限 — `config/internal/validate/validate.go:326-345` — `tls.LoadX509KeyPair` 验证配对，私钥权限过宽告警。
 - [x] **CFG-015** [P1][安全] 无法配置 TLS 最低版本与密码套件 — `config/internal/schema/schema.go:200-213` — 合规场景（等保、PCI）需要禁 TLS1.0/1.1 与弱套件 — 增加 `ssl_protocols`、`ssl_ciphers`、`ssl_prefer_server_ciphers`（三端同步）。
 - [ ] **CFG-016** [P2][功能缺失] 无 HSTS、OCSP Stapling 配置 — `config/internal/schema` — HTTPS 站点基础能力 — 增加 `hsts` 与 OCSP stapling。
 - [ ] **CFG-017** [P2][测试] `config/internal/schema` 覆盖率 0%，`config/internal/source` 0%，`config` 15.4%，`config/internal/paths` 35.7% — 关键解析层无直接单测 — 补表驱动与 fuzz 测试。

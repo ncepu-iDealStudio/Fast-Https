@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -346,11 +348,34 @@ func validateDefaultCertificate(tls schema.TLS, baseDir string, opts validateOpt
 	if cert == "" || key == "" {
 		return errors.New("tls.default_certificate: certificate and key must be set together")
 	}
-	if !pathExistsWith(cert, baseDir, baseDir, opts) {
+	certResolved, ok := resolveExistingPathWith(cert, baseDir, baseDir, opts)
+	if !ok {
 		return fmt.Errorf("tls.default_certificate.certificate not found: %s", cert)
 	}
-	if !pathExistsWith(key, baseDir, baseDir, opts) {
+	keyResolved, ok := resolveExistingPathWith(key, baseDir, baseDir, opts)
+	if !ok {
 		return fmt.Errorf("tls.default_certificate.key not found: %s", key)
+	}
+	if err := validateCertKeyPair(certResolved, keyResolved, "tls.default_certificate", opts); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateCertKeyPair 校验证书与私钥是否合法且配对，并在 Unix 上对过宽的私钥权限发出告警。
+func validateCertKeyPair(certPath, keyPath, label string, opts validateOpts) error {
+	if _, err := tls.LoadX509KeyPair(certPath, keyPath); err != nil {
+		return fmt.Errorf("%s: invalid certificate/key pair: %w", label, err)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(keyPath); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			msg := fmt.Sprintf("%s: private key %s has overly permissive mode %04o (recommended 0600)", label, keyPath, fi.Mode().Perm())
+			if opts.warn != nil {
+				*opts.warn = append(*opts.warn, msg)
+			} else {
+				logging.ConsoleLog.Warn().Msg(msg)
+			}
+		}
 	}
 	return nil
 }
@@ -430,12 +455,18 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 	if len(s.Listen) == 0 {
 		return fmt.Errorf("%s: listen must be non-empty", where)
 	}
-	// 一个块可以写多个监听，任意一个带 ssl 就要有证书。
+	// 一个块可以写多个监听，任意一个带 ssl 就要有证书；同一 server 块内不允许重复监听同一端口。
 	ssl := false
+	seenPorts := make(map[int]bool, len(s.Listen))
 	for _, listen := range s.Listen {
 		if err := validateListenPort(listen); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+		port := schema.ListenPort(listen)
+		if seenPorts[port] {
+			return fmt.Errorf("%s: duplicate listen port %d in server block", where, port)
+		}
+		seenPorts[port] = true
 		if strings.Contains(listen, "ssl") {
 			ssl = true
 		}
@@ -460,19 +491,32 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 		// 候选树是例外：它按设计只复制 json、不带证书文件，而且首次 start
 		// 才会用本地 CA 生成自签证书。在这里硬拒会让「装完包还没启动过」
 		// 和「新增 TLS 站点」永远卡在校验上，所以降级成告警。
-		if requireCerts && !certEmpty && !pathExistsWith(s.SSLCertificate, certBaseDir, rootBaseDir, opts) {
-			msg := fmt.Sprintf("%s: ssl_certificate not found: %s "+
-				"(首次 start 会用本地 CA 生成自签证书，先跑一次 fast-https start；或用 acme 申请后指向生成的证书)",
-				where, s.SSLCertificate)
-			if !warnOnly(opts, msg, s.ServerName, s.SSLCertificate) {
-				return fmt.Errorf("%s", msg)
+		var certResolved, keyResolved string
+		var certOK, keyOK bool
+		if requireCerts && !certEmpty {
+			certResolved, certOK = resolveExistingPathWith(s.SSLCertificate, certBaseDir, rootBaseDir, opts)
+			if !certOK {
+				msg := fmt.Sprintf("%s: ssl_certificate not found: %s "+
+					"(首次 start 会用本地 CA 生成自签证书，先跑一次 fast-https start；或用 acme 申请后指向生成的证书)",
+					where, s.SSLCertificate)
+				if !warnOnly(opts, msg, s.ServerName, s.SSLCertificate) {
+					return fmt.Errorf("%s", msg)
+				}
 			}
 		}
-		if requireCerts && !keyEmpty && !pathExistsWith(s.SSLCertificateKey, certBaseDir, rootBaseDir, opts) {
-			msg := fmt.Sprintf("%s: ssl_certificate_key not found: %s "+
-				"(首次 start 会用本地 CA 生成自签证书)", where, s.SSLCertificateKey)
-			if !warnOnly(opts, msg, s.ServerName, s.SSLCertificateKey) {
-				return fmt.Errorf("%s", msg)
+		if requireCerts && !keyEmpty {
+			keyResolved, keyOK = resolveExistingPathWith(s.SSLCertificateKey, certBaseDir, rootBaseDir, opts)
+			if !keyOK {
+				msg := fmt.Sprintf("%s: ssl_certificate_key not found: %s "+
+					"(首次 start 会用本地 CA 生成自签证书)", where, s.SSLCertificateKey)
+				if !warnOnly(opts, msg, s.ServerName, s.SSLCertificateKey) {
+					return fmt.Errorf("%s", msg)
+				}
+			}
+		}
+		if requireCerts && certOK && keyOK {
+			if err := validateCertKeyPair(certResolved, keyResolved, where, opts); err != nil {
+				return err
 			}
 		}
 	}
@@ -499,6 +543,12 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 
 		if loc.ZipMinLength < 0 {
 			return fmt.Errorf("%s: location[%d].zip_min_length must be >= 0: %d", where, i, loc.ZipMinLength)
+		}
+		for j, item := range loc.Zip {
+			v := strings.ToLower(strings.TrimSpace(item))
+			if v != "gzip" && v != "br" {
+				return fmt.Errorf("%s: location[%d].zip[%d]: unsupported compression %q (supported: gzip, br)", where, i, j, item)
+			}
 		}
 		for j, item := range loc.ZipSkipTypes {
 			v := strings.TrimSpace(item)

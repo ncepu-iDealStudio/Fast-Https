@@ -10,9 +10,12 @@ func TestRandomSerialNumber(t *testing.T) {
 	limit := new(big.Int).Lsh(big.NewInt(1), 128)
 	seen := map[string]bool{}
 	for i := 0; i < 100; i++ {
-		s := randomSerialNumber()
-		if s == nil || s.Sign() < 0 || s.Cmp(limit) >= 0 {
-			t.Fatalf("serial %v out of [0, 2^128)", s)
+		s, err := randomSerialNumber()
+		if err != nil {
+			t.Fatalf("randomSerialNumber failed at iteration %d: %v", i, err)
+		}
+		if s == nil || s.Sign() <= 0 || s.Cmp(limit) >= 0 {
+			t.Fatalf("serial %v out of [1, 2^128)", s)
 		}
 		key := s.String()
 		if seen[key] {
