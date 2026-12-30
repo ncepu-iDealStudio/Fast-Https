@@ -6,10 +6,12 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fast-https/core"
+	"fast-https/infra/logging"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/response"
-	"fast-https/infra/logging"
 	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // maxBasicAuthHeaderBytes 限制单条 Authorization 请求头允许解析的最大字节数，
@@ -69,14 +71,38 @@ func parseBasicAuth(basic string) (string, string, bool) {
 	return string(decoded[:i]), string(decoded[i+1:]), true
 }
 
-// credentialsMatch 对用户名和密码先哈希定长再按位与常数时间比较，
-// 消除长度差异和短路 && 带来的计时侧信道。
+// HashPassword 使用 bcrypt 生成可安全落盘的 Basic Auth 口令哈希（SAFE-014）。
+func HashPassword(plain string) (string, error) {
+	hashed, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hashed), nil
+}
+
+func isBcryptHash(stored string) bool {
+	return strings.HasPrefix(stored, "$2a$") || strings.HasPrefix(stored, "$2b$") || strings.HasPrefix(stored, "$2y$")
+}
+
+// credentialsMatch 对用户名和密码执行常数时间校验，消除长度差异和短路 && 带来的计时侧信道。
+// 密码支持 bcrypt 哈希（$2a$/$2b$/$2y$）与兼容旧配置的明文口令。
 func credentialsMatch(cfg *listener.ListenCfg, username, pswd string) bool {
 	u1 := sha256.Sum256([]byte(username))
 	u2 := sha256.Sum256([]byte(cfg.Auth.User))
+	userOK := subtle.ConstantTimeCompare(u1[:], u2[:])
+
+	if isBcryptHash(cfg.Auth.Pswd) {
+		// 无论用户名是否匹配都执行 bcrypt 校验，防止通过响应耗时枚举合法用户名。
+		passOK := 0
+		if bcrypt.CompareHashAndPassword([]byte(cfg.Auth.Pswd), []byte(pswd)) == nil {
+			passOK = 1
+		}
+		return (userOK & passOK) == 1
+	}
+
 	p1 := sha256.Sum256([]byte(pswd))
 	p2 := sha256.Sum256([]byte(cfg.Auth.Pswd))
-	return (subtle.ConstantTimeCompare(u1[:], u2[:]) & subtle.ConstantTimeCompare(p1[:], p2[:])) == 1
+	return (userOK & subtle.ConstantTimeCompare(p1[:], p2[:])) == 1
 }
 
 func unauthorized(cfg *listener.ListenCfg, ev *core.Event) {

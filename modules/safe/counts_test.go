@@ -51,8 +51,11 @@ func TestCountIPSetRestartsWindow(t *testing.T) {
 func TestCountLimitInsertSweepsAndCaps(t *testing.T) {
 	t.Run("new ip counts first request", func(t *testing.T) {
 		cl := NewCountLimit(0, 2, 1024)
-		if !cl.Insert("a") || !cl.Insert("a") {
-			t.Fatal("first two requests must pass")
+		if !cl.Insert("a") {
+			t.Fatal("first request must pass")
+		}
+		if !cl.Insert("a") {
+			t.Fatal("second request must pass")
 		}
 		if cl.Insert("a") {
 			t.Fatal("third request must be rejected")

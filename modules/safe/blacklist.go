@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -17,17 +18,19 @@ import (
 
 // BlacklistEntry 是黑名单的一条录入。
 type BlacklistEntry struct {
-	Raw    string   `json:"raw"`    // 原始录入形态（单 IP 或 "a-b" 段）
-	IPs    []string `json:"ips"`    // 展开后的 IP 列表
-	Source string   `json:"source"` // config（配置加载）| runtime（控制面添加）
+	Raw      string         `json:"raw"`                // 原始录入形态（单 IP、"a-b" 段或 CIDR）
+	IPs      []string       `json:"ips"`                // 展开后的单 IP 列表（CIDR 不展开）
+	Prefixes []netip.Prefix `json:"prefixes,omitempty"` // CIDR 前缀列表（直接按前缀匹配，不展开防 OOM）
+	Source   string         `json:"source"`             // config（配置加载）| runtime（控制面添加）
 }
 
-// Blacklist 是 IP 黑名单：按录入（单 IP 或段）管理，命中判断基于展开后的 IP。
+// Blacklist 是 IP 黑名单：单 IP 用 map O(1) 匹配，CIDR 网段直接按前缀匹配不展开。
 // 所有读写都持锁；录入来源区分 config/runtime，供控制面查询与 overlay 恢复。
 type Blacklist struct {
-	mu      sync.RWMutex
-	entries []BlacklistEntry
-	ipSet   map[string]struct{}
+	mu       sync.RWMutex
+	entries  []BlacklistEntry
+	ipSet    map[string]struct{}
+	prefixes []netip.Prefix
 }
 
 func NewBlacklist() *Blacklist {
@@ -38,18 +41,21 @@ func NewBlacklist() *Blacklist {
 
 func (b *Blacklist) rebuildIndexLocked() {
 	idx := make(map[string]struct{}, len(b.entries))
+	var prefixes []netip.Prefix
 	for _, e := range b.entries {
 		for _, ip := range e.IPs {
 			idx[normalizeIP(ip)] = struct{}{}
 		}
+		prefixes = append(prefixes, e.Prefixes...)
 	}
 	b.ipSet = idx
+	b.prefixes = prefixes
 }
 
-// Add 添加一条录入（单 IP、"a,b" 列表或 "a-b" 段）。
-// source 取 BlacklistSourceConfig 或 BlacklistSourceRuntime；重复录入返回错误。
+// Add 添加一条录入（单 IP、CIDR 网段、"a,b" 列表或 "a-b" 段）。
+// source 取 BlacklistSourceConfig 或 BlacklistSourceRuntime；重复录入或超出全局容量上限返回错误。
 func (b *Blacklist) Add(source, entry string) error {
-	ips, err := expandEntry(entry)
+	ips, prefixes, err := parseBlacklistEntry(entry)
 	if err != nil {
 		return err
 	}
@@ -61,13 +67,22 @@ func (b *Blacklist) Add(source, entry string) error {
 			return fmt.Errorf("重复的 IP 地址或范围: %s", entry)
 		}
 	}
-	b.entries = append(b.entries, BlacklistEntry{Raw: entry, IPs: ips, Source: source})
+	if len(b.ipSet)+len(ips) > maxBlacklistTotalIPs {
+		return fmt.Errorf("黑名单展开 IP 总数超过上限（%d），请改用 CIDR 网段", maxBlacklistTotalIPs)
+	}
+	b.entries = append(b.entries, BlacklistEntry{
+		Raw:      entry,
+		IPs:      ips,
+		Prefixes: prefixes,
+		Source:   source,
+	})
 	if b.ipSet == nil {
 		b.ipSet = make(map[string]struct{}, len(ips))
 	}
 	for _, ip := range ips {
 		b.ipSet[normalizeIP(ip)] = struct{}{}
 	}
+	b.prefixes = append(b.prefixes, prefixes...)
 	return nil
 }
 
@@ -100,11 +115,22 @@ func (b *Blacklist) removeReturningRaw(entry string) (string, error) {
 	return "", fmt.Errorf("IP 或 IP 段 %s 不在黑名单中", entry)
 }
 
-// Contains 报告 ip 是否命中黑名单（IPv4/IPv6 及 IPv4-mapped IPv6 归一化后 O(1) 比对）。
+// Contains 报告 ip 是否命中黑名单（IPv4/IPv6 及 IPv4-mapped IPv6 归一化后 O(1) 查表，再匹配 CIDR 前缀）。
 func (b *Blacklist) Contains(ip string) bool {
 	target := normalizeIP(ip)
 	b.mu.RLock()
 	_, ok := b.ipSet[target]
+	if !ok && len(b.prefixes) > 0 {
+		if addr, err := netip.ParseAddr(target); err == nil {
+			addr = addr.Unmap()
+			for _, p := range b.prefixes {
+				if p.Contains(addr) {
+					ok = true
+					break
+				}
+			}
+		}
+	}
 	b.mu.RUnlock()
 	return ok
 }
@@ -147,6 +173,7 @@ func blacklistInit() {
 	g_list.mu.Lock()
 	g_list.entries = next.entries
 	g_list.ipSet = next.ipSet
+	g_list.prefixes = next.prefixes
 	g_list.mu.Unlock()
 	runtimeOverlay.mu.Unlock()
 }
@@ -221,9 +248,12 @@ func parseIPRange(ipRange string) ([]string, error) {
 	return ips, nil
 }
 
-// maxIPRangeSize 限制一个 IP 段展开后的地址个数，
-// 防止 "0.0.0.0-255.255.255.255" 这类配置展开成数十亿个字符串。
-const maxIPRangeSize = 1 << 16
+// maxIPRangeSize 限制单个 IP 段或单条逗号组合录入展开后的最大地址数；
+// maxBlacklistTotalIPs 限制整张黑名单展开表总地址数，超大规模网段应使用 CIDR（不展开）。
+const (
+	maxIPRangeSize       = 1 << 16
+	maxBlacklistTotalIPs = 1 << 18
+)
 
 // 计算下一个 IP 地址
 func nextIP(ip net.IP) net.IP {
@@ -240,30 +270,46 @@ func nextIP(ip net.IP) net.IP {
 	return next
 }
 
-// expandEntry 把录入展开成 IP 列表：支持逗号分隔列表与 "a-b" 段。
-func expandEntry(entry string) ([]string, error) {
-	ips, err := parseIPList(entry)
+// parseBlacklistEntry 把录入解析为单 IP 列表（含上限防护）与 CIDR 前缀列表（不展开）。
+func parseBlacklistEntry(entry string) ([]string, []netip.Prefix, error) {
+	items, err := parseIPList(entry)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []string
-	for _, item := range ips {
+	var prefixes []netip.Prefix
+	for _, item := range items {
+		if strings.Contains(item, "/") {
+			p, err := netip.ParsePrefix(item)
+			if err != nil {
+				return nil, nil, fmt.Errorf("无效的 CIDR 网段: %s", item)
+			}
+			// 将 IPv4-mapped IPv6 前缀归一化到标准形态
+			prefixes = append(prefixes, p.Masked())
+			continue
+		}
 		if strings.Contains(item, "-") {
 			ranged, err := parseIPRange(item)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
+			}
+			if len(out)+len(ranged) > maxIPRangeSize {
+				return nil, nil, fmt.Errorf("单条黑名单展开总量超过上限（%d），请改用 CIDR 网段", maxIPRangeSize)
 			}
 			out = append(out, ranged...)
 			continue
 		}
 		parsed := net.ParseIP(item)
 		if parsed == nil {
-			return nil, fmt.Errorf("无效的 IP 地址: %s", item)
+			return nil, nil, fmt.Errorf("无效的 IP 地址: %s", item)
+		}
+		if len(out)+1 > maxIPRangeSize {
+			return nil, nil, fmt.Errorf("单条黑名单展开总量超过上限（%d）", maxIPRangeSize)
 		}
 		out = append(out, parsed.String())
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("空的 IP 录入")
+	if len(out) == 0 && len(prefixes) == 0 {
+		return nil, nil, fmt.Errorf("空的 IP 录入")
 	}
-	return out, nil
+	return out, prefixes, nil
 }

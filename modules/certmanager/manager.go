@@ -287,7 +287,8 @@ func sameNames(a, b []string) bool {
 }
 
 func newManager(cfg *config.AcmeConfig, names []string) (*Manager, error) {
-	if err := os.MkdirAll(cfg.Storage, 0o755); err != nil {
+	// ACME 存储目录包含账户私钥与签发证书私钥，收紧为 0700（SAFE-012）。
+	if err := os.MkdirAll(cfg.Storage, 0o700); err != nil {
 		return nil, fmt.Errorf("create acme storage %s: %w", cfg.Storage, err)
 	}
 
