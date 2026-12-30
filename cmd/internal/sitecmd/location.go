@@ -66,6 +66,7 @@ func newLocationAddCmd() *cobra.Command {
 	c.Flags().String("type", "proxy", cli.T("location 类型：local 或 proxy", "location type: local or proxy"))
 	c.Flags().String("root", "", cli.T("静态根目录（type=local，绝对路径）", "static root (type=local, absolute path)"))
 	c.Flags().String("proxy-pass", "", cli.T("上游地址，例如 http://127.0.0.1:9000", "upstream, e.g. http://127.0.0.1:9000"))
+	registerProxyLocationFlags(c)
 	c.Flags().Bool("dry-run", false, cli.T("只校验与展示差异，不写盘", "validate and show the diff only"))
 	c.Flags().Bool("yes", false, cli.T("确认新增（非 dry-run 时，脚本必须显式传入；终端中会询问 y/N）", "confirm the add (required in scripts; interactive terminals are asked y/N)"))
 	return c
@@ -85,6 +86,7 @@ func newLocationUpdateCmd() *cobra.Command {
 	c.Flags().String("type", "", cli.T("改成 local 或 proxy", "new type: local or proxy"))
 	c.Flags().String("root", "", cli.T("新的静态根目录（type=local）", "new static root (type=local)"))
 	c.Flags().String("proxy-pass", "", cli.T("新的上游地址（type=proxy）", "new upstream (type=proxy)"))
+	registerProxyLocationFlags(c)
 	c.Flags().Bool("dry-run", false, cli.T("只校验与展示差异，不写盘", "validate and show the diff only"))
 	c.Flags().Bool("yes", false, cli.T("确认修改（非 dry-run 时，脚本必须显式传入；终端中会询问 y/N）", "confirm the update (required in scripts; interactive terminals are asked y/N)"))
 	return c
@@ -195,6 +197,10 @@ func runLocationAdd(cmd *cobra.Command, args []string) error {
 		Site: name, URL: url, Type: typ, Root: rootFlag, ProxyPass: pass,
 		Banned: cli.BannedRoots(live),
 	}
+	var err error
+	if in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, _, err = readProxyLocationFlags(cmd); err != nil {
+		return err
+	}
 	if err := locationWriteYes(cmd, cli.T("在站点 "+name+" 新增路径 "+strings.TrimSpace(url), "add location "+strings.TrimSpace(url)+" to site "+name)); err != nil {
 		return err
 	}
@@ -223,6 +229,10 @@ func runLocationUpdate(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("proxy-pass") {
 		v, _ := cmd.Flags().GetString("proxy-pass")
 		in.ProxyPass = &v
+	}
+	var err error
+	if in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, _, err = readProxyLocationFlags(cmd); err != nil {
+		return err
 	}
 	if err := locationWriteYes(cmd, cli.T("更新站点 "+name+" 的路径 "+strings.TrimSpace(url), "update location "+strings.TrimSpace(url)+" of site "+name)); err != nil {
 		return err

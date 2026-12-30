@@ -543,3 +543,79 @@ func TestExtraPeerEditor(t *testing.T) {
 		t.Fatal("mixed upstream schemes accepted")
 	}
 }
+
+func TestPlanProxyTimeoutsAndBuffering(t *testing.T) {
+	bufOff := false
+	plan, err := planAdd(model.SiteInput{
+		Name:                "llm.example",
+		Listen:              "80",
+		Type:                "proxy",
+		ProxyPass:           "http://127.0.0.1:8000",
+		ProxyConnectTimeout: 5,
+		ProxyReadTimeout:    180,
+		ProxySendTimeout:    30,
+		ProxyBuffering:      &bufOff,
+	})
+	if err != nil {
+		t.Fatalf("planAdd: %v", err)
+	}
+	if len(plan) != 1 {
+		t.Fatalf("want single site add command, got %v", plan)
+	}
+	joined := strings.Join(plan[0], " ")
+	for _, want := range []string{
+		"--proxy-connect-timeout 5",
+		"--proxy-read-timeout 180",
+		"--proxy-send-timeout 30",
+		"--proxy-buffering=false",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %s", want, joined)
+		}
+	}
+
+	var detail model.SiteDetail
+	detail.Type = "proxy"
+	fillAdvanced(&detail, map[string]any{
+		"proxy_connect_timeout": float64(5),
+		"proxy_read_timeout":    float64(180),
+		"proxy_send_timeout":    float64(30),
+		"proxy_buffering":       false,
+	})
+	if detail.ProxyConnectTimeout != 5 || detail.ProxyReadTimeout != 180 ||
+		detail.ProxySendTimeout != 30 || detail.ProxyBuffering == nil || *detail.ProxyBuffering {
+		t.Fatalf("fillAdvanced got %+v", detail)
+	}
+
+	// 未改动时不生成更新参数。
+	if args, changed := planAdvanced(detail, model.SiteInput{
+		Type:                "proxy",
+		ProxyConnectTimeout: 5,
+		ProxyReadTimeout:    180,
+		ProxySendTimeout:    30,
+		ProxyBuffering:      &bufOff,
+	}); changed {
+		t.Fatalf("unexpected diff args: %v", args)
+	}
+
+	// 恢复默认（0 与开启缓冲）时生成清零与 --proxy-buffering=true 参数。
+	bufOn := true
+	args, changed := planAdvanced(detail, model.SiteInput{
+		Type:           "proxy",
+		ProxyBuffering: &bufOn,
+	})
+	if !changed {
+		t.Fatal("expected changed=true when resetting proxy timeouts and buffering")
+	}
+	resetJoined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--proxy-connect-timeout 0",
+		"--proxy-read-timeout 0",
+		"--proxy-send-timeout 0",
+		"--proxy-buffering=true",
+	} {
+		if !strings.Contains(resetJoined, want) {
+			t.Fatalf("missing %q in %s", want, resetJoined)
+		}
+	}
+}

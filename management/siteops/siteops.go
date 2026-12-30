@@ -63,7 +63,11 @@ type AddInput struct {
 	ZipMinLength *int
 	ZipSkipTypes *[]string
 	// CacheZone 是主配置 cache 段里的缓存区名；空串表示不启用缓存。
-	CacheZone string
+	CacheZone           string
+	ProxyConnectTimeout *int
+	ProxyReadTimeout    *int
+	ProxySendTimeout    *int
+	ProxyBuffering      *bool
 }
 
 // UpdateInput 是 site update 的白名单字段。未设置的指针表示不改。
@@ -87,8 +91,12 @@ type UpdateInput struct {
 	// CacheZone 三态：nil 不改；指向空串表示关闭缓存；否则写入缓存区名。
 	CacheZone *string
 	// SymlinkPolicy 三态：nil 不改；指向空串表示回到默认策略；否则写入取值。
-	SymlinkPolicy *string
-	Banned        []string
+	SymlinkPolicy       *string
+	ProxyConnectTimeout *int
+	ProxyReadTimeout    *int
+	ProxySendTimeout    *int
+	ProxyBuffering      *bool
+	Banned              []string
 	// 证书路径同样是三态：nil 不改；指向空串表示交回默认约定（首次 start 生成）。
 	SSLCertificate    *string
 	SSLCertificateKey *string
@@ -378,6 +386,9 @@ func Add(dirs []string, in AddInput) (string, error) {
 		loc.Index = []string{"index.html", "index.htm"}
 		loc.SymlinkPolicy = policy
 	}
+	if err := applyProxyOptionsToLocation(&loc, in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, true); err != nil {
+		return "", err
+	}
 	loc.ProxyCache = strings.TrimSpace(in.CacheZone)
 	// 压缩同时作用于静态与代理响应，两种站点都写入默认值。
 	zip, minLen, skip, err := addCompression(in)
@@ -478,6 +489,7 @@ func Update(dirs []string, liveMain string, in UpdateInput) (string, error) {
 				loc.Type = "local"
 				loc.Root = abs
 				loc.ProxyPass = ""
+				clearProxyOnlyLocationFields(loc)
 				if len(loc.Index) == 0 {
 					loc.Index = []string{"index.html", "index.htm"}
 				}
@@ -597,7 +609,9 @@ func validMIMEPattern(v string) bool {
 // 这里遇到空串或 "***" 就保留文件里的原密码，避免把真实口令写成星号。
 func applyAdvanced(cur *config.SiteInput, in UpdateInput) error {
 	if in.Zip == nil && in.ZipMinLength == nil && in.ZipSkipTypes == nil &&
-		in.Limit == nil && in.Auth == nil && in.CacheZone == nil && in.SymlinkPolicy == nil {
+		in.Limit == nil && in.Auth == nil && in.CacheZone == nil && in.SymlinkPolicy == nil &&
+		in.ProxyConnectTimeout == nil && in.ProxyReadTimeout == nil && in.ProxySendTimeout == nil &&
+		in.ProxyBuffering == nil {
 		return nil
 	}
 	loc := primaryLoc(cur)
@@ -679,6 +693,80 @@ func applyAdvanced(cur *config.SiteInput, in UpdateInput) error {
 		loc.ProxyCache = strings.TrimSpace(*in.CacheZone)
 	}
 
+	if err := applyProxyOptionsToLocation(loc, in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, false); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func clearProxyOnlyLocationFields(loc *config.SiteLocation) {
+	if loc == nil {
+		return
+	}
+	zero := 0
+	t := true
+	loc.ProxyCache = ""
+	loc.ProxyConnectTimeout = &zero
+	loc.ProxyReadTimeout = &zero
+	loc.ProxySendTimeout = &zero
+	loc.ProxyBuffering = &t
+}
+
+func applyProxyOptionsToLocation(loc *config.SiteLocation, connectTimeout, readTimeout, sendTimeout *int, buffering *bool, forCreate bool) error {
+	if loc == nil {
+		return nil
+	}
+	if connectTimeout == nil && readTimeout == nil && sendTimeout == nil && buffering == nil {
+		return nil
+	}
+	checkTimeout := func(flag string, v *int) (*int, error) {
+		if v == nil {
+			return nil, nil
+		}
+		if *v < 0 {
+			return nil, fmt.Errorf("%w: %s must be >= 0, got %d", ErrUsage, flag, *v)
+		}
+		if *v > 0 && loc.Type != "proxy" {
+			return nil, fmt.Errorf("%w: %s only applies to proxy locations", ErrUsage, flag)
+		}
+		if forCreate && *v == 0 {
+			return nil, nil
+		}
+		val := *v
+		return &val, nil
+	}
+	if v, err := checkTimeout("--proxy-connect-timeout", connectTimeout); err != nil {
+		return err
+	} else if connectTimeout != nil {
+		loc.ProxyConnectTimeout = v
+	}
+	if v, err := checkTimeout("--proxy-read-timeout", readTimeout); err != nil {
+		return err
+	} else if readTimeout != nil {
+		loc.ProxyReadTimeout = v
+	}
+	if v, err := checkTimeout("--proxy-send-timeout", sendTimeout); err != nil {
+		return err
+	} else if sendTimeout != nil {
+		loc.ProxySendTimeout = v
+	}
+	if buffering != nil {
+		if loc.Type != "proxy" && !*buffering {
+			return fmt.Errorf("%w: --proxy-buffering only applies to proxy locations", ErrUsage)
+		}
+		if forCreate {
+			if !*buffering {
+				f := false
+				loc.ProxyBuffering = &f
+			} else {
+				loc.ProxyBuffering = nil
+			}
+		} else if loc.Type == "proxy" || *buffering {
+			b := *buffering
+			loc.ProxyBuffering = &b
+		}
+	}
 	return nil
 }
 

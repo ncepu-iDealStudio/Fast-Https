@@ -210,6 +210,11 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			logging.ConsoleLog.Debug().Msgf("h2 write response: %v", err)
 		}
 	}
+	if out.streamAborted {
+		// 响应头已发出但流式正文在中途失败：通过 ErrAbortHandler 触发单流 RST_STREAM，
+		// 防止客户端把截断的 SSE / 下载流误判为正常结束，且不影响同连接上的其他 H2 流。
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // h2ExpectationOK 处理 HTTP/2 的 Expect 头：100-continue 由协议栈在
@@ -401,9 +406,10 @@ func readH2Body(r io.Reader, limit int, timeout time.Duration) ([]byte, error) {
 
 // h2ResponseWriter 把 response.Response 写出为 HTTP/2 响应。
 type h2ResponseWriter struct {
-	w       http.ResponseWriter
-	req     *http.Request
-	written bool
+	w             http.ResponseWriter
+	req           *http.Request
+	written       bool
+	streamAborted bool
 }
 
 func (s *h2ResponseWriter) write(ev *core.Event) error {
@@ -417,10 +423,12 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 		return nil
 	}
 	if res.BodyReader != nil {
+		rc := res.BodyReader
+		res.BodyReader = nil
 		defer func() {
-			_ = res.BodyReader.Close()
-			res.BodyReader = nil
+			_ = rc.Close()
 		}()
+		return s.writeWithReader(ev, res, rc)
 	}
 	// 与 HTTP/1.1 写出路径保持一致，统一补齐 security.headers 安全响应头。
 	response.ApplySecurityHeaders(res)
@@ -428,13 +436,23 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	if ev != nil && ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
 		response.ReplaceHeaderFold(res, "X-Request-ID", ev.RequestID)
 	}
+	s.copyHeaders(res, false)
+	s.w.WriteHeader(statusFromFirstLine(res.FirstLine))
 
+	if s.req.Method == http.MethodHead || len(res.Body) == 0 {
+		return nil
+	}
+	_, err := s.w.Write(res.Body)
+	return err
+}
+
+func (s *h2ResponseWriter) copyHeaders(res *response.Response, keepContentLength bool) {
 	for k, v := range res.Headers {
 		if isHopByHopHeader(k) {
 			continue
 		}
-		// HEAD 以及流式文件响应保留模块给出的 Content-Length；其余交给标准库按实际写出的字节数计算。
-		if strings.EqualFold(k, "Content-Length") && s.req.Method != http.MethodHead && res.BodyReader == nil {
+		// HEAD 与已知固定长度的流式响应保留 Content-Length；未知长度流与普通缓冲响应交由协议栈处理。
+		if strings.EqualFold(k, "Content-Length") && s.req.Method != http.MethodHead && !keepContentLength {
 			continue
 		}
 		if strings.EqualFold(k, "Set-Cookie") && len(res.SetCookies) > 1 {
@@ -445,26 +463,76 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 		}
 		s.w.Header().Set(k, v)
 	}
+}
 
-	// HTTP/2 流级错误（RST_STREAM 等）目前还分不清，不单独计数，留给后续步骤。
+func (s *h2ResponseWriter) writeWithReader(ev *core.Event, res *response.Response, rc io.ReadCloser) error {
+	response.ApplySecurityHeaders(res)
+	if ev != nil && ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
+		response.ReplaceHeaderFold(res, "X-Request-ID", ev.RequestID)
+	}
+	keepCL := res.BodyLength > 0 || !res.BodyStream
+	s.copyHeaders(res, keepCL)
 	s.w.WriteHeader(statusFromFirstLine(res.FirstLine))
 
+	flusher, canFlush := s.w.(http.Flusher)
+	if res.BodyStream && canFlush {
+		flusher.Flush()
+	}
 	if s.req.Method == http.MethodHead {
 		return nil
 	}
-	if res.BodyReader != nil {
+	if !res.BodyStream {
+		var r io.Reader = rc
 		if res.BodyLength > 0 {
-			_, err := io.Copy(s.w, io.LimitReader(res.BodyReader, res.BodyLength))
-			return err
+			r = io.LimitReader(rc, res.BodyLength)
 		}
-		_, err := io.Copy(s.w, res.BodyReader)
+		n, err := io.Copy(s.w, r)
+		if n > 0 {
+			res.StreamedBytes += uint64(n)
+		}
+		if err != nil {
+			s.streamAborted = true
+		}
 		return err
 	}
-	if len(res.Body) == 0 {
-		return nil
+
+	buf := make([]byte, 4096)
+	rem := res.BodyLength
+	fixed := rem > 0
+	for !fixed || rem > 0 {
+		want := len(buf)
+		if fixed && int64(want) > rem {
+			want = int(rem)
+		}
+		n, rerr := rc.Read(buf[:want])
+		if n > 0 {
+			wn, werr := s.w.Write(buf[:n])
+			if wn > 0 {
+				res.StreamedBytes += uint64(wn)
+				if fixed {
+					rem -= int64(wn)
+				}
+			}
+			if werr != nil {
+				s.streamAborted = true
+				return werr
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF && (!fixed || rem == 0) {
+				return nil
+			}
+			s.streamAborted = true
+			if rerr == io.EOF {
+				return io.ErrUnexpectedEOF
+			}
+			return rerr
+		}
 	}
-	_, err := s.w.Write(res.Body)
-	return err
+	return nil
 }
 
 // statusFromFirstLine 从 "HTTP/1.1 200 OK" 中取出状态码。

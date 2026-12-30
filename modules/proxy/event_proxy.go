@@ -47,7 +47,12 @@ type Proxy struct {
 	// readGotBytes 标记本次读上游是否已收到至少 1 字节响应数据，用于区分复用死连接可安全重试。
 	readGotBytes bool
 	// parsedRes 缓存 ReadKeepAlive 已解析好的响应头，避免 ChangeHeader 把完整响应转 string 二次解析。
-	parsedRes *response.Response
+	parsedRes       *response.Response
+	connectTimeout  time.Duration
+	readTimeout     time.Duration
+	sendTimeout     time.Duration
+	allowStream     bool
+	forceUnbuffered bool
 }
 
 // Register installs the reverse-proxy handlers for HTTP and HTTPS upstreams.
@@ -97,17 +102,26 @@ func dialUpstream(addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, e
 }
 
 func dialUpstreamContext(ctx context.Context, addr string, proxyType int, sslCfg config.ProxySSL) (*Proxy, error) {
+	return dialUpstreamContextWithTimeout(ctx, addr, proxyType, sslCfg, upstreamDialTimeout())
+}
+
+func dialUpstreamContextWithTimeout(ctx context.Context, addr string, proxyType int, sslCfg config.ProxySSL, timeout time.Duration) (*Proxy, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if timeout <= 0 {
+		timeout = upstreamDialTimeout()
+	}
 	p := &Proxy{
-		ProxyAddr: addr,
-		ProxyType: proxyType,
-		ProxySSL:  sslCfg,
-		poolKey:   upstreamPoolKey(addr, proxyType, sslCfg),
+		ProxyAddr:      addr,
+		ProxyType:      proxyType,
+		ProxySSL:       sslCfg,
+		poolKey:        upstreamPoolKey(addr, proxyType, sslCfg),
+		connectTimeout: timeout,
+		readTimeout:    timeout,
+		sendTimeout:    timeout,
 	}
 
-	timeout := upstreamDialTimeout()
 	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", p.ProxyAddr)
 	p.Read = p.read
@@ -122,7 +136,7 @@ func dialUpstreamContext(ctx context.Context, addr string, proxyType int, sslCfg
 	}
 	p.ProxyConn = conn
 	// 截止时间必须在 TLS 握手之前设置，防止恶意或慢速上游在握手阶段无限挂起。
-	p.ProxyConn.SetDeadline(time.Now().Add(timeout)) // proxy server time out
+	_ = p.ProxyConn.SetDeadline(time.Now().Add(timeout))
 
 	if p.ProxyType == config.PROXY_HTTPS {
 		tlsCfg, err := buildUpstreamTLSConfig(p.ProxyAddr, sslCfg)
@@ -146,8 +160,44 @@ func dialUpstreamContext(ctx context.Context, addr string, proxyType int, sslCfg
 		p.Write = p.writeSSL
 		p.Close = p.closeSSL
 	}
+	// 建连与握手完成后清除建连截止时间，后续发送与读取阶段按各自 send/read 超时独立刷新。
+	_ = p.ProxyConn.SetDeadline(time.Time{})
 
 	return p, nil
+}
+
+func (p *Proxy) applyLocationConfig(cfg *listener.ListenCfg, allowStream bool) {
+	if cfg != nil {
+		p.connectTimeout = cfg.EffectiveConnectTimeout()
+		p.readTimeout = cfg.EffectiveReadTimeout()
+		p.sendTimeout = cfg.EffectiveSendTimeout()
+		p.forceUnbuffered = cfg.ProxyBufferingDisabled
+	} else {
+		d := upstreamDialTimeout()
+		p.connectTimeout = d
+		p.readTimeout = d
+		p.sendTimeout = d
+		p.forceUnbuffered = false
+	}
+	p.allowStream = allowStream
+}
+
+func (p *Proxy) refreshReadDeadline() {
+	if p != nil && p.ProxyConn != nil && p.readTimeout > 0 {
+		_ = p.ProxyConn.SetReadDeadline(time.Now().Add(p.readTimeout))
+	}
+}
+
+func (p *Proxy) refreshSendDeadline() {
+	if p != nil && p.ProxyConn != nil && p.sendTimeout > 0 {
+		_ = p.ProxyConn.SetWriteDeadline(time.Now().Add(p.sendTimeout))
+	}
+}
+
+func (p *Proxy) clearSendDeadline() {
+	if p != nil && p.ProxyConn != nil && p.sendTimeout > 0 {
+		_ = p.ProxyConn.SetWriteDeadline(time.Time{})
+	}
 }
 
 func (p *Proxy) bindIO() {
@@ -197,7 +247,7 @@ func eventContext(ev *core.Event) context.Context {
 // connect to the server
 // init read write close handler
 func (p *Proxy) ProxyInit(ev *core.Event) error {
-	fresh, err := dialUpstreamContext(eventContext(ev), normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType, p.ProxySSL)
+	fresh, err := dialUpstreamContextWithTimeout(eventContext(ev), normalizeUpstreamAddr(p.ProxyAddr, p.ProxyType), p.ProxyType, p.ProxySSL, p.connectTimeout)
 	if err != nil {
 		return err
 	}
@@ -230,6 +280,7 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 
 		proxy := Newproxy(cfg.ProxyAddr, int(cfg.Type), cfg.ProxyCache != "")
 		proxy.ProxySSL = cfg.ProxySSL
+		proxy.applyLocationConfig(cfg, false)
 		if err := proxy.ProxyInit(ev); err != nil { // only one type error: `ProxyErrorDialUpstream`
 			return nil, err
 		}
@@ -240,8 +291,9 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 
 	addr := normalizeUpstreamAddr(cfg.ProxyAddr, int(cfg.Type))
 	poolKey := upstreamPoolKey(addr, int(cfg.Type), cfg.ProxySSL)
+	connectTimeout := cfg.EffectiveConnectTimeout()
 	p, err := upstreamPool().get(poolKey, func() (*Proxy, error) {
-		fresh, derr := dialUpstreamContext(eventContext(ev), addr, int(cfg.Type), cfg.ProxySSL)
+		fresh, derr := dialUpstreamContextWithTimeout(eventContext(ev), addr, int(cfg.Type), cfg.ProxySSL, connectTimeout)
 		if derr != nil {
 			return nil, derr
 		}
@@ -252,10 +304,10 @@ func getProxy(ev *core.Event, rr *core.RRcircle, cfg *listener.ListenCfg) (*Prox
 		return nil, err
 	}
 	p.ProxyNeedCache = cfg.ProxyCache != ""
+	p.applyLocationConfig(cfg, true)
+	p.ev = ev
 	if p.reused {
-		// 新的请求周期，刷新上游整体截止时间
-		p.ProxyConn.SetDeadline(time.Now().Add(config.Current().Proxy.UpstreamTimeoutDuration()))
-		p.ev = ev
+		_ = p.ProxyConn.SetDeadline(time.Time{})
 		p.respEmptyBody = false
 		p.respReadEOF = false
 		p.readGotBytes = false
@@ -308,6 +360,10 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 
 	firstLineDec := strings.Split(temp_res.FirstLine, " ")
 	if len(firstLineDec) < 2 {
+		if temp_res.BodyReader != nil {
+			_ = temp_res.BodyReader.Close()
+			temp_res.BodyReader = nil
+		}
 		logging.ConsoleLog.Error().Msgf("%s", string(tmpByte))
 		p.ProxyNeedClose = true
 		rr.Res = response.DefaultServerHeaderError()
@@ -332,6 +388,17 @@ func (p *Proxy) ChangeHeader(isKeepalive bool, tmpByte []byte, rr *core.RRcircle
 
 	temp_body := rr.Res.Body
 	rr.Res = temp_res
+
+	if rr.Res.BodyStream && rr.Res.BodyReader != nil {
+		if rr.Res.BodyLength > 0 {
+			rr.Res.DelHeader("Transfer-Encoding")
+			rr.Res.SetHeader("Content-Length", strconv.FormatInt(rr.Res.BodyLength, 10))
+		} else {
+			rr.Res.DelHeader("Content-Length")
+			rr.Res.DelHeader("Transfer-Encoding")
+		}
+		return head_code
+	}
 
 	if isKeepalive || reusedParsed {
 		rr.Res.Body = temp_body
@@ -425,8 +492,10 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 		}
 	} else {
 		rka := ReadKeepAlive{
-			TryNum: 0,
-			p:      p,
+			TryNum:          0,
+			p:               p,
+			allowStream:     p.allowStream && ev.Upgrade == "",
+			forceUnbuffered: p.forceUnbuffered,
 		}
 		logging.ConsoleLog.Debug().Msg("-----This is ReadKeepAlive")
 		err = rka.proxyKeepAlive()
@@ -440,7 +509,9 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 		}
 		p.parsedRes = rka.res
 		resData = rka.finalStr
-		ev.RR.Res.Body = rka.body
+		if rka.stream == nil {
+			ev.RR.Res.Body = rka.body
+		}
 		if rka.trailingBytes {
 			p.ProxyNeedClose = true
 		}
@@ -451,7 +522,9 @@ func (p *Proxy) readFromUpstreamServer(ev *core.Event) (resData []byte, err erro
 }
 
 func (p *Proxy) sendToUpstreamServer(req_data []byte) error {
+	defer p.clearSendDeadline()
 	for len(req_data) > 0 {
+		p.refreshSendDeadline()
 		n, err := p.Write(req_data)
 		if err != nil {
 			neterr, ok := err.(net.Error)
@@ -484,13 +557,21 @@ func (p *Proxy) sendToUpstreamServer(req_data []byte) error {
 func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) {
 	method, _, _ := bytes.Cut(req_data, []byte(" "))
 	reopen := func() error {
+		connTimeout, readTimeout, sendTimeout := p.connectTimeout, p.readTimeout, p.sendTimeout
+		allowStream, forceUnbuffered := p.allowStream, p.forceUnbuffered
+		curEv, needCache := p.ev, p.ProxyNeedCache
 		p.Close()
-		fresh, derr := dialUpstream(p.ProxyAddr, p.ProxyType, p.ProxySSL)
+		fresh, derr := dialUpstreamContextWithTimeout(eventContext(curEv), p.ProxyAddr, p.ProxyType, p.ProxySSL, connTimeout)
 		if derr != nil {
 			return derr
 		}
-		fresh.ev = p.ev
-		fresh.ProxyNeedCache = p.ProxyNeedCache
+		fresh.ev = curEv
+		fresh.ProxyNeedCache = needCache
+		fresh.connectTimeout = connTimeout
+		fresh.readTimeout = readTimeout
+		fresh.sendTimeout = sendTimeout
+		fresh.allowStream = allowStream
+		fresh.forceUnbuffered = forceUnbuffered
 		*p = *fresh
 		p.bindIO()
 		return p.sendToUpstreamServer(req_data)
@@ -524,11 +605,14 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 		return 0, err
 	}
 
-	if !ev.RR.Req.IsKeepalive() && ev.Upgrade == "" { // connection close
-		p.Close()
-	}
-
 	headCode := p.ChangeHeader(ev.RR.Req.IsKeepalive(), resData, &ev.RR)
+	if !ev.RR.Req.IsKeepalive() && ev.Upgrade == "" { // connection close
+		if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+			p.ProxyNeedClose = true
+		} else {
+			p.Close()
+		}
+	}
 	status, _ := strconv.Atoi(headCode)
 	// 这里只说明响应已经读完。HTTP 500 也算网络成功，不在这里改健康判断。
 	noteHTTPResponse(p.ProxyAddr, status)
@@ -546,9 +630,17 @@ func logProxyAccess(ev *core.Event, status, size int) {
 
 // writeProxyResponse 写出响应，并按连接可复用性决定是否关闭。
 func writeProxyResponse(ev *core.Event) {
+	defer func() {
+		if ev != nil && ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+			_ = ev.RR.Res.BodyReader.Close()
+			ev.RR.Res.BodyReader = nil
+		}
+	}()
 	if ev.RR.Req.IsKeepalive() {
-		ev.WriteResponse(nil)
 		ev.Reuse = true
+		if err := ev.WriteResponse(nil); err != nil || ev.IsClose {
+			ev.Reuse = false
+		}
 		return
 	}
 	ev.WriteResponseClose(nil)
@@ -581,7 +673,7 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	// 启用缓存时先查本地缓存，命中即直接回放，避免无意义建连或在全上游故障时无法服务有效缓存。
 	// 升级请求（如 WebSocket）禁止走代理缓存。
 	var pc *ProxyCache
-	if cfg.ProxyCache != "" && ev.Upgrade == "" {
+	if cfg.ProxyCache != "" && !cfg.ProxyBufferingDisabled && ev.Upgrade == "" {
 		zone, _ := config.Current().CacheZoneByName(cfg.ProxyCache)
 		pc = NewProxyCache(zone)
 		if status, ok := pc.Serve(ev); ok {
@@ -621,6 +713,9 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		ev.RR.Res != nil &&
 		strings.EqualFold(strings.TrimSpace(ev.RR.Res.GetHeader("Upgrade")), "websocket")
 	if upgraded {
+		if p.ProxyConn != nil {
+			_ = p.ProxyConn.SetDeadline(time.Time{})
+		}
 		ev.Upgraded = true
 		logProxyAccess(ev, status, len(ev.RR.Res.Body))
 		ev.WriteResponse(nil)
@@ -632,6 +727,12 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		ev.Upgraded = false
 		ev.RR.CircleData = nil
 		ev.RR.ProxyConnInit = false
+	}
+	if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+		// 流式响应由 BodyReader.Close 负责归还或关闭上游连接，跳过落盘缓存与整包压缩。
+		writeProxyResponse(ev)
+		logProxyAccess(ev, status, int(ev.RR.Res.StreamedBytes))
+		return
 	}
 	releaseProxy(p)
 	if pc != nil {

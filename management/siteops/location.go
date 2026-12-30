@@ -16,22 +16,30 @@ import (
 // LocationInput 是 site location add 的输入。
 // 额外 location 只支持基础字段：路径、类型、静态根或上游地址。
 type LocationInput struct {
-	Site      string
-	URL       string
-	Type      string // local | proxy
-	Root      string
-	ProxyPass string
-	Banned    []string
+	Site                string
+	URL                 string
+	Type                string // local | proxy
+	Root                string
+	ProxyPass           string
+	ProxyConnectTimeout *int
+	ProxyReadTimeout    *int
+	ProxySendTimeout    *int
+	ProxyBuffering      *bool
+	Banned              []string
 }
 
 // LocationUpdateInput 只改显式给出的字段。
 type LocationUpdateInput struct {
-	Site      string
-	URL       string
-	Type      *string
-	Root      *string
-	ProxyPass *string
-	Banned    []string
+	Site                string
+	URL                 string
+	Type                *string
+	Root                *string
+	ProxyPass           *string
+	ProxyConnectTimeout *int
+	ProxyReadTimeout    *int
+	ProxySendTimeout    *int
+	ProxyBuffering      *bool
+	Banned              []string
 }
 
 // normalizeLocationURL 校验路径写法：必须以 / 开头，不能用空白。
@@ -93,7 +101,11 @@ func buildLocation(in LocationInput) (config.SiteLocation, error) {
 		if !validProxyPass(pass) {
 			return config.SiteLocation{}, fmt.Errorf("%w: --proxy-pass must start with http:// or https://", ErrUsage)
 		}
-		return config.SiteLocation{URL: url, Type: "proxy", ProxyPass: pass}, nil
+		loc := config.SiteLocation{URL: url, Type: "proxy", ProxyPass: pass}
+		if err := applyProxyOptionsToLocation(&loc, in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, true); err != nil {
+			return config.SiteLocation{}, err
+		}
+		return loc, nil
 	case "local", "":
 		root := strings.TrimSpace(in.Root)
 		if root == "" {
@@ -103,10 +115,14 @@ func buildLocation(in LocationInput) (config.SiteLocation, error) {
 		if err != nil {
 			return config.SiteLocation{}, err
 		}
-		return config.SiteLocation{
+		loc := config.SiteLocation{
 			URL: url, Type: "local", Root: abs,
 			Index: []string{"index.html", "index.htm"},
-		}, nil
+		}
+		if err := applyProxyOptionsToLocation(&loc, in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, true); err != nil {
+			return config.SiteLocation{}, err
+		}
+		return loc, nil
 	default:
 		return config.SiteLocation{}, fmt.Errorf("%w: --type accepts local or proxy, got %q", ErrUsage, in.Type)
 	}
@@ -142,8 +158,10 @@ func UpdateLocation(dirs []string, liveMain string, in LocationUpdateInput) (str
 	if err := validateLocationPattern(url); err != nil {
 		return "", err
 	}
-	if in.Type == nil && in.Root == nil && in.ProxyPass == nil {
-		return "", fmt.Errorf("%w: location update requires at least one of --type, --root, --proxy-pass", ErrUsage)
+	if in.Type == nil && in.Root == nil && in.ProxyPass == nil &&
+		in.ProxyConnectTimeout == nil && in.ProxyReadTimeout == nil &&
+		in.ProxySendTimeout == nil && in.ProxyBuffering == nil {
+		return "", fmt.Errorf("%w: location update requires at least one of --type, --root, --proxy-pass, --proxy-*-timeout, --proxy-buffering", ErrUsage)
 	}
 	return site.Update(dirs, in.Site, func(cur *config.SiteInput) error {
 		idx := findLocationIndex(cur.Locations, url)
@@ -172,6 +190,9 @@ func UpdateLocation(dirs []string, liveMain string, in LocationUpdateInput) (str
 			if strings.TrimSpace(loc.ProxyPass) == "" {
 				return fmt.Errorf("%w: --proxy-pass is required for proxy locations", ErrUsage)
 			}
+			if err := applyProxyOptionsToLocation(loc, in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, false); err != nil {
+				return err
+			}
 		case "local", "":
 			if in.Root != nil {
 				abs, err := pathguard.CheckRoot(*in.Root, in.Banned)
@@ -181,6 +202,10 @@ func UpdateLocation(dirs []string, liveMain string, in LocationUpdateInput) (str
 				loc.Root = abs
 			}
 			loc.ProxyPass = ""
+			clearProxyOnlyLocationFields(loc)
+			if err := applyProxyOptionsToLocation(loc, in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, false); err != nil {
+				return err
+			}
 			if len(loc.Index) == 0 {
 				loc.Index = []string{"index.html", "index.htm"}
 			}
@@ -253,7 +278,11 @@ func SetExtraLocations(dirs []string, liveMain, name string, extras []config.Sit
 	for _, raw := range extras {
 		loc, err := buildLocation(LocationInput{
 			Site: name, URL: raw.URL, Type: raw.Type, Root: raw.Root, ProxyPass: raw.ProxyPass,
-			Banned: banned,
+			ProxyConnectTimeout: raw.ProxyConnectTimeout,
+			ProxyReadTimeout:    raw.ProxyReadTimeout,
+			ProxySendTimeout:    raw.ProxySendTimeout,
+			ProxyBuffering:      raw.ProxyBuffering,
+			Banned:              banned,
 		})
 		if err != nil {
 			return "", err
@@ -378,6 +407,18 @@ func locationBasicEdits(idx int, old, next config.SiteLocation) []jsonc.Edit {
 		if strings.TrimSpace(old.SymlinkPolicy) != "" {
 			edits = append(edits, locationMemberDelete(base, "symlink_policy"))
 		}
+		if next.ProxyConnectTimeout != nil {
+			edits = append(edits, locationMemberEdit(base, "proxy_connect_timeout", *next.ProxyConnectTimeout))
+		}
+		if next.ProxyReadTimeout != nil {
+			edits = append(edits, locationMemberEdit(base, "proxy_read_timeout", *next.ProxyReadTimeout))
+		}
+		if next.ProxySendTimeout != nil {
+			edits = append(edits, locationMemberEdit(base, "proxy_send_timeout", *next.ProxySendTimeout))
+		}
+		if next.ProxyBuffering != nil {
+			edits = append(edits, locationMemberEdit(base, "proxy_buffering", *next.ProxyBuffering))
+		}
 		return edits
 	}
 	if strings.TrimSpace(old.Root) != next.Root {
@@ -389,6 +430,18 @@ func locationBasicEdits(idx int, old, next config.SiteLocation) []jsonc.Edit {
 	// 代理专用字段在改成静态后不再生效，顺手清掉。
 	if strings.TrimSpace(old.ProxyCache) != "" {
 		edits = append(edits, locationMemberDelete(base, "proxy_cache"))
+	}
+	if old.ProxyConnectTimeout != nil {
+		edits = append(edits, locationMemberDelete(base, "proxy_connect_timeout"))
+	}
+	if old.ProxyReadTimeout != nil {
+		edits = append(edits, locationMemberDelete(base, "proxy_read_timeout"))
+	}
+	if old.ProxySendTimeout != nil {
+		edits = append(edits, locationMemberDelete(base, "proxy_send_timeout"))
+	}
+	if old.ProxyBuffering != nil {
+		edits = append(edits, locationMemberDelete(base, "proxy_buffering"))
 	}
 	if oldType == "proxy" {
 		edits = append(edits, locationMemberDelete(base, "proxy_set_header"))

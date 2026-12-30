@@ -55,6 +55,10 @@ const form = reactive({
   authRealm: '',
   // 缓存只选缓存区名；目录、容量与有效期都在主配置的 cache 段里。
   cacheZone: '',
+  proxyConnectTimeout: 0,
+  proxyReadTimeout: 0,
+  proxySendTimeout: 0,
+  proxyBuffering: true,
 });
 
 // 主配置里可用的缓存区，用于下拉选择。
@@ -164,7 +168,7 @@ watch(() => props.open, async (open) => {
       zipSkipTypes: 'image/*, video/*, audio/*, font/woff2, application/zip, application/gzip',
       limitRate: 0, limitBurst: 0, limitMem: 0,
       limitNodelay: false, authOn: false, authUser: '', authPass: '', authRealm: '',
-      cacheZone: '',
+      cacheZone: '', proxyConnectTimeout: 0, proxyReadTimeout: 0, proxySendTimeout: 0, proxyBuffering: true,
     });
     extraLocations.value = [];
     return;
@@ -219,6 +223,10 @@ watch(() => props.open, async (open) => {
     form.authPass = '';
     form.authRealm = d.authRealm ?? '';
     form.cacheZone = d.cacheZone ?? '';
+    form.proxyConnectTimeout = d.proxyConnectTimeout ?? 0;
+    form.proxyReadTimeout = d.proxyReadTimeout ?? 0;
+    form.proxySendTimeout = d.proxySendTimeout ?? 0;
+    form.proxyBuffering = d.proxyBuffering !== false;
     extraLocations.value = (d.locations ?? []).map((l) => ({ ...l }));
     info.value = [
       { k: t('dialog.site.index'), v: d.index ?? '' },
@@ -269,6 +277,10 @@ function buildPayload(): SiteInput {
     authRealm: form.authOn ? form.authRealm : '',
     // 缓存只服务于反向代理响应；静态站点写进去也不会生效，保存时清掉。
     cacheZone: form.type === 'proxy' ? form.cacheZone : '',
+    proxyConnectTimeout: form.type === 'proxy' ? toInt(form.proxyConnectTimeout) : 0,
+    proxyReadTimeout: form.type === 'proxy' ? toInt(form.proxyReadTimeout) : 0,
+    proxySendTimeout: form.type === 'proxy' ? toInt(form.proxySendTimeout) : 0,
+    proxyBuffering: form.type === 'proxy' ? form.proxyBuffering : true,
     locations: extraLocations.value.map((l) => ({
       url: l.url.trim(), type: l.type, root: l.root.trim(), proxyPass: l.proxyPass.trim(),
     })),
@@ -359,6 +371,10 @@ async function browseCert(kind: 'cert' | 'certKey'): Promise<void> {
 const primaryName = computed(() => form.name.trim().split(/\s+/)[0] || '<域名>');
 const certPlaceholder = computed(() => `./cert/${primaryName.value}.pem`);
 const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`);
+const proxySchemeOptions = [
+  { value: 'http://', label: 'http://' },
+  { value: 'https://', label: 'https://' },
+];
 </script>
 
 <template>
@@ -416,10 +432,7 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
           <div class="joined">
             <FhSelect
               :model-value="form.proxyScheme"
-              :options="[
-                { value: 'http://', label: 'http://' },
-                { value: 'https://', label: 'https://' },
-              ]"
+              :options="proxySchemeOptions"
               :aria-label="t('dialog.site.proto')"
               mono
               trigger-class="scheme"
@@ -616,6 +629,31 @@ const certKeyPlaceholder = computed(() => `./cert/${primaryName.value}-key.pem`)
           </label>
           <small class="field-note">{{ t('dialog.site.cacheZoneHint') }}</small>
           <small v-if="zones.length === 0" class="field-note">{{ t('dialog.site.cacheNone') }}</small>
+        </div>
+
+        <div v-if="form.type === 'proxy'" class="adv__block">
+          <div class="adv__title">{{ t('dialog.site.proxyTimeouts') }}</div>
+          <div class="adv__fields adv__fields--3">
+            <label class="stack-field">
+              <span>{{ t('dialog.site.proxyConnectTimeout') }}</span>
+              <input v-model.number="form.proxyConnectTimeout" type="number" min="0" />
+            </label>
+            <label class="stack-field">
+              <span>{{ t('dialog.site.proxyReadTimeout') }}</span>
+              <input v-model.number="form.proxyReadTimeout" type="number" min="0" />
+            </label>
+            <label class="stack-field">
+              <span>{{ t('dialog.site.proxySendTimeout') }}</span>
+              <input v-model.number="form.proxySendTimeout" type="number" min="0" />
+            </label>
+          </div>
+          <div class="check-row">
+            <label class="check-field">
+              <input v-model="form.proxyBuffering" type="checkbox" />
+              <span>{{ t('dialog.site.proxyBuffering') }}</span>
+            </label>
+          </div>
+          <small class="field-note">{{ t('dialog.site.proxyTimeoutsHint') }}</small>
         </div>
 
         <div class="adv__block adv__block--wide">

@@ -523,7 +523,7 @@
 ### 12.3 必须实现 / 补齐的功能
 
 - [x] **FEAT-001** [P1][功能缺失] 多上游 + 拨号失败切换（R8） — `docs/develop/plans/upstream-failover-plan.md` — 按该计划实施；先做“拨号失败试下一个”，再做被动健康检查与权重。
-- [ ] **FEAT-002** [P1][功能缺失] 可配置的代理超时：`proxy_connect_timeout`/`proxy_read_timeout`/`proxy_send_timeout` — `docs/nginx-core-gap.md` 第 3 节（当前读写固定 20 秒） — 按 location 配置（三端同步）。
+- [x] **FEAT-002** [P1][功能缺失] 可配置的代理超时：`proxy_connect_timeout`/`proxy_read_timeout`/`proxy_send_timeout`（含 `proxy_buffering` 与 SSE 无缓冲流式透传） — `docs/nginx-core-gap.md` 第 3 节 — 已按 location 配置落地并完成 CLI / 桌面端 / 文档三端同步。
 - [x] **FEAT-003** [P1][功能缺失] 真实客户端 IP（`real_ip`） — 同 SAFE-006。
 - [ ] **FEAT-004** [P1][功能缺失] TLS 协议/套件/HSTS/OCSP — 同 CFG-015、CFG-016。
 - [ ] **FEAT-005** [P1][功能缺失] 内置日志轮转 + reopen — 同 INF-020、CLI-039。

@@ -14,6 +14,7 @@ import (
 	"fast-https/runtime/metrics"
 	"fast-https/runtime/request"
 	"fast-https/runtime/response"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -115,6 +116,9 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 			if ev.RR.Res != nil {
 				line = ev.RR.Res.FirstLine
 				outBytes = uint64(len(ev.RR.Res.Body))
+				if outBytes == 0 && ev.RR.Res.StreamedBytes > 0 {
+					outBytes = ev.RR.Res.StreamedBytes
+				}
 			}
 		}
 		metrics.RequestEnd(line)
@@ -569,10 +573,14 @@ func applyInternalRewrite(target, origPath string) (string, bool) {
 }
 
 func EventWrite(ev *core.Event, _data []byte) error {
-	//fmt.Printf("%p", ev)
+	if ev != nil && ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+		return eventWriteStreamH1(ev)
+	}
+	return writeAllToClient(ev, ev.ResponseBytes())
+}
+
+func writeAllToClient(ev *core.Event, data []byte) error {
 	ev.SetWriteTimeout()
-	data := ev.ResponseBytes()
-	// data := []byte("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world")
 	for len(data) > 0 {
 		n, err := ev.Conn.Write(data)
 		if err != nil {
@@ -580,12 +588,136 @@ func EventWrite(ev *core.Event, _data []byte) error {
 			if ev.CheckIfTimeOut(err) {
 				logging.PrintWarn("Warn  --core " + ev.Conn.RemoteAddr().String() + " write timeout")
 				return err
-			} else { // other error can not handle temporarily
-				logging.PrintWarn("Error --core "+ev.Conn.RemoteAddr().String()+" writing to client ", err.Error())
-				return err
 			}
+			logging.PrintWarn("Error --core "+ev.Conn.RemoteAddr().String()+" writing to client ", err.Error())
+			return err
 		}
 		data = data[n:]
 	}
 	return nil
+}
+
+// eventWriteStreamH1 在 HTTP/1.x 连接上增量写出 BodyReader 流式响应：
+//   - BodyLength > 0：按固定 Content-Length 直写，若上游中途截断则立即断连防止 keep-alive 粘包；
+//   - BodyLength <= 0（HTTP/1.1）：按 Transfer-Encoding: chunked 逐块转发，仅正常 EOF 才发终止块 "0\r\n\r\n"；
+//   - BodyLength <= 0（HTTP/1.0）：HTTP/1.0 不支持 chunked，降级为 Connection: close 直写并在结束时关闭连接。
+func eventWriteStreamH1(ev *core.Event) error {
+	res := ev.RR.Res
+	rc := res.BodyReader
+	res.BodyReader = nil
+	defer func() { _ = rc.Close() }()
+
+	response.ApplySecurityHeaders(res)
+	if ev != nil && ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
+		response.ReplaceHeaderFold(res, "X-Request-ID", ev.RequestID)
+	}
+
+	if ev.RR.Req != nil && ev.RR.Req.Method == "HEAD" {
+		return writeAllToClient(ev, res.GenerateHeaderBytes())
+	}
+
+	isHTTP10 := ev.RR.Req != nil && ev.RR.Req.Protocol == "HTTP/1.0"
+	fixedLen := res.BodyLength > 0
+	if fixedLen {
+		res.DelHeader("Transfer-Encoding")
+		res.SetHeader("Content-Length", strconv.FormatInt(res.BodyLength, 10))
+	} else if isHTTP10 {
+		res.DelHeader("Content-Length")
+		res.DelHeader("Transfer-Encoding")
+		res.SetHeader("Connection", "close")
+		ev.Reuse = false
+	} else {
+		res.DelHeader("Content-Length")
+		res.SetHeader("Transfer-Encoding", "chunked")
+	}
+
+	if err := writeAllToClient(ev, res.GenerateHeaderBytes()); err != nil {
+		return err
+	}
+
+	buf := make([]byte, 4096)
+	if fixedLen {
+		rem := res.BodyLength
+		for rem > 0 {
+			want := len(buf)
+			if int64(want) > rem {
+				want = int(rem)
+			}
+			n, rerr := rc.Read(buf[:want])
+			if n > 0 {
+				if werr := writeAllToClient(ev, buf[:n]); werr != nil {
+					ev.Reuse = false
+					ev.Close()
+					return werr
+				}
+				res.StreamedBytes += uint64(n)
+				rem -= int64(n)
+			}
+			if rerr != nil {
+				if rerr == io.EOF && rem == 0 {
+					return nil
+				}
+				ev.Reuse = false
+				ev.Close()
+				if rerr == io.EOF {
+					return io.ErrUnexpectedEOF
+				}
+				return rerr
+			}
+		}
+		return nil
+	}
+
+	if isHTTP10 {
+		defer ev.Close()
+		for {
+			n, rerr := rc.Read(buf)
+			if n > 0 {
+				if werr := writeAllToClient(ev, buf[:n]); werr != nil {
+					return werr
+				}
+				res.StreamedBytes += uint64(n)
+			}
+			if rerr != nil {
+				if rerr == io.EOF {
+					return nil
+				}
+				return rerr
+			}
+		}
+	}
+
+	var chunkHead [24]byte
+	for {
+		n, rerr := rc.Read(buf)
+		if n > 0 {
+			hdr := strconv.AppendInt(chunkHead[:0], int64(n), 16)
+			hdr = append(hdr, '\r', '\n')
+			if werr := writeAllToClient(ev, hdr); werr != nil {
+				ev.Reuse = false
+				ev.Close()
+				return werr
+			}
+			if werr := writeAllToClient(ev, buf[:n]); werr != nil {
+				ev.Reuse = false
+				ev.Close()
+				return werr
+			}
+			if werr := writeAllToClient(ev, []byte("\r\n")); werr != nil {
+				ev.Reuse = false
+				ev.Close()
+				return werr
+			}
+			res.StreamedBytes += uint64(n)
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return writeAllToClient(ev, []byte("0\r\n\r\n"))
+			}
+			// 上游中途超时或异常断开：严禁发送终止块 "0\r\n\r\n"，直接关闭客户端连接以通知流截断。
+			ev.Reuse = false
+			ev.Close()
+			return rerr
+		}
+	}
 }

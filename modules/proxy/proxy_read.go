@@ -32,6 +32,7 @@ const (
 	parseNeedHeader
 	parseChunked
 	parseCloseDelimited
+	parseStream
 	// parseInterim 表示读到 1xx 中间响应（100 Continue / 103 Early Hints 等），
 	// 调用方应丢弃这段并继续读最终响应。101 是协议升级，不按中间响应处理。
 	parseInterim
@@ -56,6 +57,12 @@ type ReadKeepAlive struct {
 	readEOF bool
 	// gotBytes 表示已从上游读到至少 1 字节。
 	gotBytes bool
+	// allowStream 允许对 SSE 或无缓冲 location 启用流式 BodyReader 透传。
+	allowStream bool
+	// forceUnbuffered 对应 location 的 proxy_buffering=false。
+	forceUnbuffered bool
+	stream          io.ReadCloser
+	streamLen       int64
 }
 
 // tryToParse 解析已缓冲的上游响应头部，返回还需继续读取的正文字节数与解析状态。
@@ -112,6 +119,33 @@ func (rka *ReadKeepAlive) tryToParse(tmpData []byte) (int, parseState) {
 		rka.emptyBody = true
 		rka.trailingBytes = tmpLen > i+4
 		return 0, parseDone
+	}
+
+	if rka.allowStream && shouldStreamUpstreamResponse(res, code, rka.forceUnbuffered) {
+		initial := tmpData[i+4:]
+		if request.HasTransferEncodingToken(res.GetHeader("Transfer-Encoding"), "chunked") {
+			rka.stream = newChunkedStreamReader(rka.p, initial)
+			rka.streamLen = -1
+			return 0, parseStream
+		}
+		if clStr := res.GetHeader("Content-Length"); clStr != "" {
+			cl, err := strconv.ParseInt(strings.TrimSpace(clStr), 10, 64)
+			if err != nil || cl < 0 {
+				return 0, parseBadFraming
+			}
+			if cl == 0 {
+				rka.body = nil
+				rka.trailingBytes = len(initial) > 0
+				return 0, parseDone
+			}
+			rka.stream = newFixedLenStreamReader(rka.p, initial, cl)
+			rka.streamLen = cl
+			return 0, parseStream
+		}
+		rka.readEOF = true
+		rka.stream = newEOFStreamReader(rka.p, initial)
+		rka.streamLen = -1
+		return 0, parseStream
 	}
 
 	// RFC 9112 §6.3 规则 3：Transfer-Encoding 与 Content-Length 同时存在时优先按 Transfer-Encoding 解码。
@@ -255,6 +289,9 @@ func maxUpstreamHeader() int {
 }
 
 func (rka *ReadKeepAlive) Read(data []byte) (int, error) {
+	if rka.p != nil {
+		rka.p.refreshReadDeadline()
+	}
 	if rka.p.ProxyType == config.PROXY_HTTP {
 		return rka.p.ProxyConn.Read(data)
 	} else if rka.p.ProxyType == config.PROXY_HTTPS {
@@ -319,6 +356,12 @@ func (rka *ReadKeepAlive) proxyKeepAlive() error {
 		switch state {
 		case parseDone:
 			return nil
+		case parseStream:
+			rka.res.Body = nil
+			rka.res.BodyReader = rka.stream
+			rka.res.BodyLength = rka.streamLen
+			rka.res.BodyStream = true
+			return nil
 		case parseNeedMoreBody:
 			return rka.ReadBytes(need)
 		case parseChunked:
@@ -382,7 +425,11 @@ type ReadConnectionClose struct {
 
 // 短连接也按请求方法与最终响应帧读取。只有确实没有长度的响应才读到 EOF。
 func (rcc *ReadConnectionClose) proxyReadAll() ([]byte, error) {
-	r := ReadKeepAlive{p: rcc.p}
+	r := ReadKeepAlive{
+		p:               rcc.p,
+		allowStream:     rcc.p != nil && rcc.p.allowStream,
+		forceUnbuffered: rcc.p != nil && rcc.p.forceUnbuffered,
+	}
 	err := r.proxyKeepAlive()
 	rcc.p.readGotBytes = r.gotBytes
 	if err != nil {
@@ -392,6 +439,9 @@ func (rcc *ReadConnectionClose) proxyReadAll() ([]byte, error) {
 	rcc.p.respEmptyBody = r.emptyBody
 	if r.emptyBody {
 		r.res.DelHeader("Transfer-Encoding")
+	}
+	if r.stream != nil {
+		rcc.p.ProxyNeedClose = true
 	}
 	// 事件路径复用解析结果，避免把完整正文重新拼接、转成字符串再解析。
 	if ev := rcc.p.ev; ev != nil && ev.RR.Res != nil {

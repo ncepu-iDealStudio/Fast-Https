@@ -167,7 +167,44 @@ func locationAdvancedEdits(base []jsonc.Step, before, after SiteLocation) []json
 	// proxy_cache 只存缓存区名：清空即删键，改名即写入新名字。
 	edits = append(edits, stringFieldEditsAt(base, "proxy_cache", before.ProxyCache, after.ProxyCache)...)
 
+	edits = append(edits, positiveIntFieldEditsAt(base, "proxy_connect_timeout", before.ProxyConnectTimeout, after.ProxyConnectTimeout)...)
+	edits = append(edits, positiveIntFieldEditsAt(base, "proxy_read_timeout", before.ProxyReadTimeout, after.ProxyReadTimeout)...)
+	edits = append(edits, positiveIntFieldEditsAt(base, "proxy_send_timeout", before.ProxySendTimeout, after.ProxySendTimeout)...)
+	edits = append(edits, boolDefaultTrueEditsAt(base, "proxy_buffering", before.ProxyBuffering, after.ProxyBuffering, after.Type)...)
+
 	return edits
+}
+
+func positiveIntFieldEditsAt(base []jsonc.Step, key string, before, after *int) []jsonc.Edit {
+	if after == nil {
+		return nil
+	}
+	if *after <= 0 {
+		if before != nil {
+			return []jsonc.Edit{delEditAt(base, key)}
+		}
+		return nil
+	}
+	if before == nil || *before != *after {
+		return []jsonc.Edit{setEditAt(base, key, mustJSON(*after))}
+	}
+	return nil
+}
+
+func boolDefaultTrueEditsAt(base []jsonc.Step, key string, before, after *bool, afterType string) []jsonc.Edit {
+	if after == nil {
+		return nil
+	}
+	if *after {
+		if before != nil && (!*before || strings.TrimSpace(afterType) != "proxy") {
+			return []jsonc.Edit{delEditAt(base, key)}
+		}
+		return nil
+	}
+	if before == nil || *before {
+		return []jsonc.Edit{setEditAt(base, key, []byte("false"))}
+	}
+	return nil
 }
 
 // normalizeZip 去空项、去重、小写化，保持原有顺序。

@@ -50,12 +50,16 @@ type ListenCfg struct {
 	// ProxyPassPath 是 proxy_pass 的 URI 部分；非空时替换命中的 location 前缀。
 	ProxyPassPath string
 	// ProxyPeers 多于一个时按轮询选路。空切片表示只有 ProxyAddr。
-	ProxyPeers     []string
-	ProxySetHeader []config.Header
-	ProxySSL       config.ProxySSL
-	ProxyUpstream  config.ProxyUpstream
-	ProxyCache     string
-	AppFireWall    []string
+	ProxyPeers             []string
+	ProxySetHeader         []config.Header
+	ProxySSL               config.ProxySSL
+	ProxyUpstream          config.ProxyUpstream
+	ProxyCache             string
+	ProxyConnectTimeout    int
+	ProxyReadTimeout       int
+	ProxySendTimeout       int
+	ProxyBufferingDisabled bool
+	AppFireWall            []string
 	ReWrite        string
 	ReWriteStatus  int
 	ReWriteMode    string
@@ -83,6 +87,38 @@ type ListenCfg struct {
 	ForwardedForMaxHops int
 	TrustedProxies      []netip.Prefix
 	PreserveHost        bool
+	UpstreamTimeout     time.Duration
+}
+
+// EffectiveConnectTimeout 返回该 location 建立上游连接（含 TLS 握手）的超时。
+func (c *ListenCfg) EffectiveConnectTimeout() time.Duration {
+	if c != nil && c.ProxyConnectTimeout > 0 {
+		return time.Duration(c.ProxyConnectTimeout) * time.Second
+	}
+	return c.fallbackUpstreamTimeout()
+}
+
+// EffectiveReadTimeout 返回该 location 读取上游响应的单次读空闲超时。
+func (c *ListenCfg) EffectiveReadTimeout() time.Duration {
+	if c != nil && c.ProxyReadTimeout > 0 {
+		return time.Duration(c.ProxyReadTimeout) * time.Second
+	}
+	return c.fallbackUpstreamTimeout()
+}
+
+// EffectiveSendTimeout 返回该 location 向外写入上游请求的单次写超时。
+func (c *ListenCfg) EffectiveSendTimeout() time.Duration {
+	if c != nil && c.ProxySendTimeout > 0 {
+		return time.Duration(c.ProxySendTimeout) * time.Second
+	}
+	return c.fallbackUpstreamTimeout()
+}
+
+func (c *ListenCfg) fallbackUpstreamTimeout() time.Duration {
+	if c != nil && c.UpstreamTimeout > 0 {
+		return c.UpstreamTimeout
+	}
+	return config.Current().Proxy.UpstreamTimeoutDuration()
 }
 
 // listenerSnapshot 是请求路径读取的配置快照。
@@ -430,10 +466,15 @@ func processListenData(lisInfos *[]*Listener) {
 				data.ReWriteStatus = paths.RewriteStatus
 				data.ReWriteMode = paths.RewriteMode
 				data.ProxyCache = paths.ProxyCache
+				data.ProxyConnectTimeout = paths.ProxyConnectTimeout
+				data.ProxyReadTimeout = paths.ProxyReadTimeout
+				data.ProxySendTimeout = paths.ProxySendTimeout
+				data.ProxyBufferingDisabled = paths.ProxyBufferingDisabled
 				data.AllowMethods = paths.AllowMethods
 				data.ForwardedForMaxHops = proxy.ForwardedForMaxHops
 				data.TrustedProxies = proxy.TrustedPrefixes
 				data.PreserveHost = proxy.PreserveHost
+				data.UpstreamTimeout = proxy.UpstreamTimeoutDuration()
 				eachlisten.Cfg = append(eachlisten.Cfg, data)
 				Id = Id + 1
 			}
