@@ -2,6 +2,9 @@ package auth
 
 import (
 	"encoding/base64"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net"
 	"strings"
@@ -197,5 +200,54 @@ func TestAuthRealm(t *testing.T) {
 				t.Fatalf("response = %q, want it to contain %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestAuthBcryptPasswordVerification(t *testing.T) {
+	hash, err := HashPassword("my-secret-pw")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if !strings.HasPrefix(hash, "$2a$") && !strings.HasPrefix(hash, "$2b$") {
+		t.Fatalf("unexpected bcrypt hash prefix: %q", hash)
+	}
+	cfg := &listener.ListenCfg{
+		Auth: config.PathAuth{AuthType: "basic", User: "alice", Pswd: hash},
+	}
+
+	evOK, _ := newAuthEvent(t, "basic", "alice", hash, basic("alice", "my-secret-pw"))
+	if !AuthHandler(cfg, evOK) {
+		t.Fatal("valid bcrypt password must pass")
+	}
+
+	if got := reject401(t, cfg, basic("alice", "wrong-pw")); !strings.Contains(got, "401") {
+		t.Fatalf("wrong bcrypt password must return 401, got %q", got)
+	}
+	if got := reject401(t, cfg, basic("bob", "my-secret-pw")); !strings.Contains(got, "401") {
+		t.Fatalf("wrong username with valid bcrypt password must return 401, got %q", got)
+	}
+}
+
+// TestCredentialsMatchUsesConstantTimeCompare 回归断言 auth.go 必须调用 subtle.ConstantTimeCompare（SAFE-015）。
+func TestCredentialsMatchUsesConstantTimeCompare(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "auth.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse auth.go: %v", err)
+	}
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "subtle" && sel.Sel.Name == "ConstantTimeCompare" {
+			found = true
+			return false
+		}
+		return true
+	})
+	if !found {
+		t.Fatal("modules/auth/auth.go must use subtle.ConstantTimeCompare for credential comparison")
 	}
 }

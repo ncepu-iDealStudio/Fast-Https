@@ -10,9 +10,75 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
+
+// ensureWithinDir 校验 target 严格落在 baseDir 内部，防止路径污染越界写盘（SAFE-010）。
+func ensureWithinDir(baseDir, target string) error {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return err
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("site path %s escapes include dir %s", target, baseDir)
+	}
+	return nil
+}
+
+// writeValidatedSiteAtomic 用同目录唯一临时文件（防并发覆盖与 symlink 抢占）写入、设 0640 权限、
+// 校验通过后再原子 rename 到目标站点文件（SAFE-008/011）。
+func writeValidatedSiteAtomic(target string, data []byte) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create include dir: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp site file: %w", err)
+	}
+	tmp := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if runtime.GOOS != "windows" {
+		if err := tmpFile.Chmod(0o640); err != nil {
+			_ = tmpFile.Close()
+			return fmt.Errorf("chmod %s: %w", tmp, err)
+		}
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("sync %s: %w", tmp, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmp, err)
+	}
+	if err := config.ValidateNewSiteFile(tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		return fmt.Errorf("rename %s: %w", tmp, err)
+	}
+	cleanup = false
+	return nil
+}
 
 // namePattern 限制站点名就是文件名主干，避免生成 ../../etc/passwd 这类路径。
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
@@ -92,6 +158,9 @@ func Create(dirs []string, name string, in config.SiteInput, force bool) (string
 		return "", errors.New("主配置没有可用的 http.include 目录，请先在 fast-https.json 里配置 http.include")
 	}
 	target := Path(dirs[0], name)
+	if err := ensureWithinDir(dirs[0], target); err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(target); err == nil && !force {
 		return "", fmt.Errorf("站点文件已存在：%s（要覆盖请加 --force）", target)
 	}
@@ -100,20 +169,8 @@ func Create(dirs []string, name string, in config.SiteInput, force bool) (string
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", fmt.Errorf("create include dir: %w", err)
-	}
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return "", fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := config.ValidateNewSiteFile(tmp); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeValidatedSiteAtomic(target, data); err != nil {
 		return "", err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("rename %s: %w", tmp, err)
 	}
 	return target, nil
 }
@@ -176,17 +233,11 @@ func Update(dirs []string, name string, apply func(*config.SiteInput) error) (st
 	if err != nil {
 		return "", fmt.Errorf("改写 %s 失败：%w", path, err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return "", fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := config.ValidateNewSiteFile(tmp); err != nil {
-		_ = os.Remove(tmp)
+	if err := ensureWithinDir(filepath.Dir(path), path); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return "", fmt.Errorf("rename %s: %w", tmp, err)
+	if err := writeValidatedSiteAtomic(path, data); err != nil {
+		return "", err
 	}
 	return path, nil
 }

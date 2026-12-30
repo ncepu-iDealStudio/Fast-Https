@@ -198,19 +198,19 @@
 
 - [ ] **SAFE-001** [P1][性能] 每次限流检查都全量扫描 IP 桶 — `modules/safe/limit.go:91` — `sweepLocked` 在热路径 O(n)，大量客户端时成为 DoS 放大器 — 改为后台周期清扫或时间轮。
 - [ ] **SAFE-002** [P2][性能] 黑名单 `Contains` 双层线性遍历 — `modules/safe/blacklist.go:80` — 条目多时每请求开销线性增长 — 维护 IP 集合 + CIDR 前缀树。
-- [ ] **SAFE-003** [P2][安全] 单条黑名单录入展开总量无上限 — `modules/safe/blacklist.go:157` — 多段范围可累积成巨大列表，耗尽内存 — 对整条与全表设置上限，改存 CIDR 不展开。
+- [x] **SAFE-003** [P2][安全] 单条黑名单录入展开总量无上限 — `modules/safe/blacklist.go:157` — 多段范围可累积成巨大列表，耗尽内存 — 对整条与全表设置上限，改存 CIDR 不展开。
 - [ ] **SAFE-004** [P2][并发] WAF 引擎原子替换后立即关闭旧引擎 — `modules/appfirewall/waf.go:34` — 在途请求可能使用已关闭的引擎 — 引用计数或延迟关闭。
-- [ ] **SAFE-005** [P2][测试] `modules/safe/counts_test.go:54` 存在 `x || x` 恒等表达式 — staticcheck SA4000 — 断言写错导致测试无效 — 修正断言。
+- [x] **SAFE-005** [P2][测试] `modules/safe/counts_test.go:54` 存在 `x || x` 恒等表达式 — staticcheck SA4000 — 断言写错导致测试无效 — 修正断言。
 - [x] **SAFE-006** [P1][功能缺失] 无“可信代理下的真实 IP”用于限流/黑名单 — `docs/nginx-core-gap.md` 第 3 节 — `trusted_proxies` 只用于 XFF 转发（`config/internal/loader/convert.go:158`），限流与黑名单仍用连接地址；挂 CDN 时全部客户端被视为同一 IP — 实现 `real_ip_header` + `set_real_ip_from`，在安全模块统一取 `ClientIP`。
 - [ ] **SAFE-007** [P2][功能缺失] `Snapshot.LocationRejected` 无写入点，恒为 0 — `docs/product-design-latest.md` 第 8 节 — 对外暴露误导性数据 — 在 location 级拒绝处计数，并补测试。
-- [ ] **SAFE-008** [P2][安全] 站点写入固定 `.tmp` 文件名 — `modules/site/site.go:99,165` — 并发写互相覆盖、可被 symlink 抢占 — `os.CreateTemp` 同目录生成。
+- [x] **SAFE-008** [P2][安全] 站点写入固定 `.tmp` 文件名 — `modules/site/site.go:99,165` — 并发写互相覆盖、可被 symlink 抢占 — `os.CreateTemp` 同目录生成。
 - [ ] **SAFE-009** [P2][并发] 站点更新读-改-写无锁 — `modules/site/site.go:140` — 并发修改丢失更新 — 串行化或乐观版本检查。
-- [ ] **SAFE-010** [P2][安全] 站点文件写入点存在路径污染告警 — `modules/site/site.go:172`（G703） — 文件名来自用户输入 — 写入前统一用 `pathguard` 校验在 `conf.d` 内。
-- [ ] **SAFE-011** [P2][安全] 站点目录 0755、文件 0644 — `modules/site/site.go:95,99,172`（G301/G306） — 站点配置可能包含 Basic Auth 口令 — 目录 0750、文件 0640。
-- [ ] **SAFE-012** [P2][安全] certmanager 目录 0755 — `modules/certmanager/manager.go:285`（G301） — ACME 账户私钥目录应 0700。
+- [x] **SAFE-010** [P2][安全] 站点文件写入点存在路径污染告警 — `modules/site/site.go:172`（G703） — 文件名来自用户输入 — 写入前统一用 `pathguard` 校验在 `conf.d` 内。
+- [x] **SAFE-011** [P2][安全] 站点目录 0755、文件 0644 — `modules/site/site.go:95,99,172`（G301/G306） — 站点配置可能包含 Basic Auth 口令 — 目录 0750、文件 0640。
+- [x] **SAFE-012** [P2][安全] certmanager 目录 0755 — `modules/certmanager/manager.go:285`（G301） — ACME 账户私钥目录应 0700。
 - [ ] **SAFE-013** [P2][功能缺失] ACME 只支持 `http-01`/`tls-alpn-01`，不支持 `dns-01`（通配符） — `docs/nginx-core-gap.md` 证书行 — 通配符证书依赖外部客户端 — 评估接入 libdns 提供商（依赖已在图中）。
-- [ ] **SAFE-014** [P2][安全] Basic Auth 口令以明文存于站点文件 — `cli-monitor-followup.md` 第 5 节“`site show` 会打出口令” — 支持 bcrypt/htpasswd 哈希，`site show` 默认脱敏。
-- [ ] **SAFE-015** [P2][测试] `modules/auth` 覆盖率 100% 但未见常量时间比较的测试约束 — `modules/auth` — 补“使用 `subtle.ConstantTimeCompare`”的回归断言。
+- [x] **SAFE-014** [P2][安全] Basic Auth 口令以明文存于站点文件 — `cli-monitor-followup.md` 第 5 节“`site show` 会打出口令” — 支持 bcrypt/htpasswd 哈希，`site show` 默认脱敏（`modules/auth` 已支持 bcrypt 校验与 `HashPassword`）。
+- [x] **SAFE-015** [P2][测试] `modules/auth` 覆盖率 100% 但未见常量时间比较的测试约束 — `modules/auth` — 补“使用 `subtle.ConstantTimeCompare`”的回归断言。
 
 ---
 
