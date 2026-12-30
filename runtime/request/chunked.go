@@ -32,6 +32,39 @@ func (r *Request) HeaderFold(name string) string {
 // 未出现时返回 (0, false)，调用方据此区分「显式拒绝（q=0）」和「没提到」——
 // 这个区别在协商 Accept-Encoding 的 `*` 通配符时必须知道（RFC 7231 §5.3.4：
 // 显式写 q=0 的效果优先于 `*`）。同一 token 重复出现时取第一个。
+// parseQValue 按 RFC 9110 §12.4.2 校验 q 权重：范围 [0, 1] 且最多 3 位小数（RT-005）。
+func parseQValue(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	intPart, fracPart, hasDot := strings.Cut(s, ".")
+	if hasDot && len(fracPart) > 3 {
+		return 0, false
+	}
+	for i := 0; i < len(fracPart); i++ {
+		if fracPart[i] < '0' || fracPart[i] > '9' {
+			return 0, false
+		}
+	}
+	switch intPart {
+	case "0":
+	case "1":
+		for i := 0; i < len(fracPart); i++ {
+			if fracPart[i] != '0' {
+				return 0, false
+			}
+		}
+	default:
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 || v > 1 {
+		return 0, false
+	}
+	return v, true
+}
+
 func QValue(header, token string) (float64, bool) {
 	for _, part := range strings.Split(header, ",") {
 		part = strings.TrimSpace(part)
@@ -40,17 +73,23 @@ func QValue(header, token string) (float64, bool) {
 		}
 		name := part
 		val := 1.0
+		invalidQ := false
 		if i := strings.Index(part, ";"); i >= 0 {
 			name = strings.TrimSpace(part[:i])
 			for _, param := range strings.Split(part[i+1:], ";") {
 				param = strings.TrimSpace(param)
-				if strings.HasPrefix(param, "q=") {
-					parsed, err := strconv.ParseFloat(param[2:], 64)
-					if err == nil {
-						val = parsed
+				if len(param) >= 2 && (param[0] == 'q' || param[0] == 'Q') && param[1] == '=' {
+					parsed, ok := parseQValue(param[2:])
+					if !ok {
+						invalidQ = true
+						break
 					}
+					val = parsed
 				}
 			}
+		}
+		if invalidQ {
+			continue
 		}
 		if strings.EqualFold(name, token) {
 			return val, true
@@ -148,12 +187,68 @@ func ReadChunked(initial []byte, readMore func() ([]byte, error), max int) ([]by
 	}
 }
 
+// forbiddenTrailerFields 列出 RFC 9110 §6.5.1 禁止出现在 chunked trailer 中的首部字段（RT-002）。
+var forbiddenTrailerFields = map[string]struct{}{
+	"content-length":      {},
+	"transfer-encoding":   {},
+	"host":                {},
+	"trailer":             {},
+	"authorization":       {},
+	"proxy-authorization": {},
+	"cookie":              {},
+	"expect":              {},
+	"range":               {},
+	"max-forwards":        {},
+	"te":                  {},
+	"cache-control":       {},
+	"if-match":            {},
+	"if-none-match":       {},
+	"if-modified-since":   {},
+	"if-unmodified-since": {},
+	"if-range":            {},
+}
+
+func isValidTrailerLine(line []byte) bool {
+	colon := bytes.IndexByte(line, ':')
+	if colon <= 0 {
+		return false
+	}
+	name := line[:colon]
+	val := line[colon+1:]
+	for _, b := range name {
+		if !isTokenChar(b) {
+			return false
+		}
+	}
+	if _, forbidden := forbiddenTrailerFields[strings.ToLower(string(name))]; forbidden {
+		return false
+	}
+	for _, b := range val {
+		if (b < 0x20 && b != '\t') || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isTokenChar(b byte) bool {
+	if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	switch b {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
+}
+
 // consumeChunkTrailers 消费终止块 "0\r\n" 之后的可选 trailer 头与结束空行 "\r\n"。
+// 每次追加与每行切分均检查累计长度，防止单次大读取绕过 maxChunkTrailerSize（RT-003）。
 func consumeChunkTrailers(buf []byte, readMore func() ([]byte, error)) error {
 	total := 0
 	for {
 		for !bytes.Contains(buf, []byte("\r\n")) {
-			if len(buf) > maxChunkTrailerSize {
+			if total+len(buf) > maxChunkTrailerSize {
 				return ErrChunkedBody
 			}
 			more, err := readMore()
@@ -161,6 +256,9 @@ func consumeChunkTrailers(buf []byte, readMore func() ([]byte, error)) error {
 				return ErrChunkedBody
 			}
 			buf = append(buf, more...)
+			if total+len(buf) > maxChunkTrailerSize {
+				return ErrChunkedBody
+			}
 		}
 		line, rest, _ := bytes.Cut(buf, []byte("\r\n"))
 		buf = rest
@@ -168,7 +266,7 @@ func consumeChunkTrailers(buf []byte, readMore func() ([]byte, error)) error {
 			return nil
 		}
 		total += len(line) + 2
-		if total > maxChunkTrailerSize || bytes.IndexByte(line, ':') <= 0 || bytes.ContainsAny(line, "\r\n") {
+		if total > maxChunkTrailerSize || bytes.ContainsAny(line, "\r\n") || !isValidTrailerLine(line) {
 			return ErrChunkedBody
 		}
 	}
