@@ -74,7 +74,9 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 					Msg("reload updated listener; in-flight requests keep the previous config")
 			case old.LisType != each.LisType:
 				logging.ConsoleLog.Debug().Msgf("port %s listen type changed", each.Port)
-				old.Lfd.Close()
+				if closeErr := old.Lfd.Close(); closeErr != nil {
+					logging.ConsoleLog.Warn().Err(closeErr).Str("port", each.Port).Msg("reload: failed to close previous listener")
+				}
 				if err := each.tryOpenListener(); err != nil {
 					logging.ConsoleLog.Error().Msgf("reload failed to reopen port %s: %v", each.Port, err)
 					// 回滚必须构造新的 Listener 实例并放进 typeChanged，
@@ -99,7 +101,9 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 				// 先关旧 socket 再绑新 socket——SO_REUSEPORT 只在 linux/amd64
 				// 的 ReuseCallBack 里设置，其余平台同时绑同一端口会失败。
 				logging.ConsoleLog.Info().Msgf("port %s rebuilds TLS config: acme-tls/1 advertisement changed", each.Port)
-				old.Lfd.Close()
+				if closeErr := old.Lfd.Close(); closeErr != nil {
+					logging.ConsoleLog.Warn().Err(closeErr).Str("port", each.Port).Msg("reload: failed to close previous listener")
+				}
 				if err := each.tryOpenListener(); err != nil {
 					logging.ConsoleLog.Error().Msgf("reload failed to rebuild TLS listener on port %s: %v", each.Port, err)
 					reopened := old.cloneForRollback()

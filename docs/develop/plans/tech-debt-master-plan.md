@@ -49,7 +49,7 @@
 - [x] **BASE-001** [P0][测试] `runtime/request` 单测在 Linux 失败 — `runtime/request/keepalive_reset_test.go:33`、`runtime/request/testdata/*.http` — 夹具文件在 Linux 检出为 LF，`ParseHeader` 要求 CRLF，返回 `Unknow invalid`；Windows 因 `core.autocrlf` 才能通过 — 在 `.gitattributes` 增加 `*.http -text`（或 `eol=crlf`），并在 `tests/packaging` 的行尾守卫里加反向断言（这些夹具必须是 CRLF）。
 - [x] **BASE-002** [P0][测试] `modules/static` 路径穿越用例在 Linux 失败 — `modules/static/edge_cases_test.go:79` — 用例要求 `/a\..\..\etc\passwd` 在所有平台被拒，但 Linux 上反斜杠是合法文件名字符，实现只在 Windows 拒绝 — 明确产品语义：若要求跨平台一致则在 `static` 统一拒绝含 `\` 的路径；否则把该子用例加 `runtime.GOOS == "windows"` 条件。
 - [x] **BASE-003** [P0][缺陷] 代理缓存重启后读到旧条目。请求的 `no-cache` 曾同时阻止读取和刷新缓存。现允许可缓存的 GET 响应更新旧条目，仍禁止 `no-store` 写入。回归测试见 `tests/client_test/cache_zone_e2e_test.go`。
-- [ ] **BASE-004** [P0][测试] `cmd/internal/cachecmd`、`cmd/internal/sitecmd` 单测依赖宿主 80 端口空闲 — `cmd/internal/cachecmd/cache_test.go:64,100,128,163,178`、`cmd/internal/sitecmd/location_test.go:37`、`cmd/internal/sitecmd/site_test.go:114` — 写盘前的端口占用预检直接探测真实 80 端口，开发机或 CI 上只要有其它 Web 服务即失败 — 测试夹具改用随机高位端口，或把端口探测抽成可注入接口，在单测中替换。
+- [x] **BASE-004** [P0][测试] `cmd/internal/cachecmd`、`cmd/internal/sitecmd` 单测依赖宿主 80 端口空闲 — `cmd/internal/cachecmd/cache_test.go:64,100,128,163,178`、`cmd/internal/sitecmd/location_test.go:37`、`cmd/internal/sitecmd/site_test.go:114` — 写盘前的端口占用预检直接探测真实 80 端口，开发机或 CI 上只要有其它 Web 服务即失败 — 测试夹具改用随机高位端口，或把端口探测抽成可注入接口，在单测中替换。
 - [ ] **BASE-005** [P1][CI] 流水线未覆盖 Linux 下的上述失败 — `.workflow/go-test.yml:20-24` — 若 CI 只在 Windows 或未跑这些包，会长期带病合入 — CI 增加 `ubuntu-latest` 任务跑全量 `go test ./...`。
 - [ ] **BASE-006** [P1][构建] `desktop` 模块在没有 `frontend/dist` 时 `go vet`/`go test` 直接编译失败 — `desktop/main.go:14` — `//go:embed all:frontend/dist` 无文件即报错，后端单测无法独立运行（cli-monitor-followup V5 同源） — 提供 `frontend/dist/.keep` 占位或 build tag 拆分 embed，使 `go test ./internal/...` 不依赖前端构建。
 
@@ -101,9 +101,9 @@
 - [ ] **RT-060** [P2][可靠性] 启动期监听失败仍走 `Fatal()` 直接退出进程 — `runtime/listener/listener.go:126,519,543` — 热重载路径已改用返回错误的 `tryOpenListener` 并恢复旧监听（`runtime/listener/reload.go:81-101`，S-17 已修）；启动期 `os.Exit` 会跳过 defer 与日志刷写 — 让 `openListener`/`listenSsl` 返回错误，由启动流程统一退出并给出非 0 退出码。
 - [x] **RT-061** [P1][可靠性] 端口重复时 `Fatal("find current ports error")` — `runtime/listener/listener.go:256` — 防御性检查却用进程退出处理 — 返回错误并记录诊断。
 - [x] **RT-062** [P1][并发] `context.WithCancel` 返回的 cancel 未调用 — `runtime/listener/reload.go:22,123`、`runtime/listener/listener.go:437`（gosec G118） — 上下文泄漏 — 保存 cancel 并在替换/关闭时调用。
-- [ ] **RT-063** [P2][可维护性] `listenTcp` 未使用 — `runtime/listener/listener.go:516`（staticcheck U1000） — 死代码且内含 `Fatal` — 删除。
+- [x] **RT-063** [P2][可维护性] `listenTcp` 未使用 — `runtime/listener/listener.go:516`（staticcheck U1000） — 死代码且内含 `Fatal` — 删除。
 - [x] **RT-064** [P1][安全] TLS 配置显式设置已弃用的 `tls.Config.Rand` — `runtime/listener/listener.go:561`（SA1019） — 生产中应保持 nil — 删除该赋值，测试改用 `testing/cryptotest.SetGlobalRandom`。
-- [ ] **RT-065** [P2][可靠性] reload 时 `SetsockoptInt`/关闭错误被忽略 — `runtime/listener/reload.go:80,98`、`runtime/listener/linux_unix.go:16-17`（G104） — `SO_REUSEPORT` 设置失败时无提示 — 记录错误并在不支持时降级。
+- [x] **RT-065** [P2][可靠性] reload 时 `SetsockoptInt`/关闭错误被忽略 — `runtime/listener/reload.go:80,98`、`runtime/listener/linux_unix.go:16-17`（G104） — `SO_REUSEPORT` 设置失败时无提示 — 记录错误并在不支持时降级。
 - [ ] **RT-066** [P2][安全] 默认绑定所有网卡 — `runtime/server/server.go:113`（G102） — 若此处为内部端点则不应对外 — 核对用途；内部端点只绑定回环。
 - [x] **RT-067** [P2][功能缺失] 优雅停机等待时间写死 5 秒 — 见 `docs/nginx-core-gap.md` 第 4 节 — 长连接/大文件下载会被截断 — 增加 `shutdown_timeout` 配置项（CLI + 桌面 + 文档三端同步）。
 
@@ -124,8 +124,8 @@
 
 ### 2.6 其它
 
-- [ ] **RT-100** [P2][缺陷] `ParseTime` 忽略 `Atoi` 错误且不匹配时静默返回 0 — `infra/timeutil/timeutil.go:24`（G602） — 拼错的时长配置等于“0 秒” — 返回错误，由配置校验报告。
-- [ ] **RT-101** [P2][测试] `infra/timeutil` 覆盖率 0% — 同上 — 补表驱动测试。
+- [x] **RT-100** [P2][缺陷] `ParseTime` 忽略 `Atoi` 错误且不匹配时静默返回 0 — `infra/timeutil/timeutil.go:24`（G602） — 拼错的时长配置等于“0 秒” — 返回错误，由配置校验报告。
+- [x] **RT-101** [P2][测试] `infra/timeutil` 覆盖率 0% — 同上 — 补表驱动测试。
 
 ---
 
@@ -141,7 +141,7 @@
 - [ ] **PRX-008** [P2][可维护性] `tryToParse` 81 行 — `modules/proxy/proxy_read.go:47` — 状态机难以审查（S-09 中负数 `NeedRead` 撞状态码同源） — 拆分并以表驱动测试覆盖每个状态。
 - [ ] **PRX-009** [P2][性能] 连接池容量写死 `newConnPool(8, 30*time.Second)` — `modules/proxy/pool.go:17` — 高并发下池过小，空闲时间不可调 — 增加 `upstream_keepalive`/`keepalive_timeout` 配置。
 - [ ] **PRX-010** [P3][可维护性] `ProxyAddr string // TODO: upstream` — `modules/proxy/event_proxy.go:23` — 多上游未实现的占位注释 — 随 FEAT-001（多上游）一并处理。
-- [ ] **PRX-011** [P2][安全] `InsecureSkipVerify` 配置项可被打开 — `modules/proxy/tls.go:58`（G402） — 需审计日志与醒目告警 — 开启时启动日志 WARN，并在 `diagnose` 中列为风险项。
+- [x] **PRX-011** [P2][安全] `InsecureSkipVerify` 配置项可被打开 — `modules/proxy/tls.go:58`（G402） — 需审计日志与醒目告警 — 开启时启动日志 WARN，并在 `diagnose` 中列为风险项。
 - [x] **PRX-012** [P1][依赖] GO-2026-7051 可达：`ReadKeepAlive.Read → tls.Conn.Read → idna.ToASCII` — `modules/proxy/proxy_read.go:229` — 构造的主机名可导致 CPU 耗尽 — 升级 `golang.org/x/net` 至 ≥ v0.64.0（见 DEP-001）。
 
 ### 3.1 WebSocket / TCP 代理

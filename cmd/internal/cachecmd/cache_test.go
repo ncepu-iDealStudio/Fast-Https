@@ -25,7 +25,7 @@ func writeEnv(t *testing.T) (mainPath, sites string) {
 	body := fmt.Sprintf(`{
   "http": {
     "include": [%q],
-    "server": [{"listen": 80, "server_name": "a.local",
+    "server": [{"listen": 18080, "server_name": "a.local",
       "location": [{"url": "/", "type": "local", "root": "."}]}]
   }
 }`, sites)
@@ -99,7 +99,7 @@ func TestCacheDeleteRefusesReferencedZone(t *testing.T) {
 	if _, err := runCache(t, mainPath, "add", "--name", "edge", "--path", "./cache", "--valid", "any:10s"); err != nil {
 		t.Fatal(err)
 	}
-	site := `{"listen": 81, "server_name": "b.local",
+	site := `{"listen": 18081, "server_name": "b.local",
   "location": [{"url": "/", "type": "proxy", "proxy_pass": "http://127.0.0.1:8081", "proxy_cache": "edge"}]}`
 	if err := os.WriteFile(filepath.Join(sites, "b.json"), []byte(site), 0o644); err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestCacheDeletePurgeOnlyWhenAsked(t *testing.T) {
 // 校验按候选树语义把证书缺失降级为告警，不能因为证书挡住无关改动。
 func TestCacheOpsTolerateMissingAutoCert(t *testing.T) {
 	mainPath, sites := writeEnv(t)
-	site := `{"listen": [80, "443 ssl h2"], "server_name": "localhost",
+	site := `{"listen": [18082, "18443 ssl h2"], "server_name": "localhost",
   "ssl_certificate": "./cert/localhost.pem",
   "ssl_certificate_key": "./cert/localhost-key.pem",
   "location": [{"url": "/", "type": "local", "root": "./httpdoc/root"}]}`

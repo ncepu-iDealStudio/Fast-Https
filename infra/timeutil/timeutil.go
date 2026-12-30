@@ -4,35 +4,55 @@
 package timeutil
 
 import (
+	"errors"
+	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var durationPattern = regexp.MustCompile(`^(?:([0-9]+)d)?(?:([0-9]+)h)?(?:([0-9]+)m)?(?:([0-9]+)s)?$`)
 
-// ParseTime 将 "1d20h30m10s" 形式的时长字符串转换为秒数；非法格式返回 0。
-func ParseTime(timeStr string) int {
-	timeStr = strings.TrimSpace(timeStr)
-	if timeStr == "" {
-		return 0
+// ParseDuration 将 "1d20h30m10s" 形式的时长字符串解析为秒数，格式非法或溢出时返回明确错误（RT-100）。
+func ParseDuration(timeStr string) (int, error) {
+	trimmed := strings.TrimSpace(timeStr)
+	if trimmed == "" {
+		return 0, errors.New("empty duration string")
 	}
-	expect := []time.Duration{24 * time.Hour, time.Hour, time.Minute, time.Second}
-	matches := durationPattern.FindStringSubmatch(timeStr)
+	unitSeconds := [...]int64{86400, 3600, 60, 1}
+	matches := durationPattern.FindStringSubmatch(trimmed)
 	if len(matches) == 0 {
-		return 0
+		return 0, fmt.Errorf("invalid duration %q (expected e.g. 1d2h30m10s)", timeStr)
 	}
-	duration := time.Duration(0)
-	for i, d := range matches {
-		if i == 0 || d == "" {
+	var total int64
+	matchedAny := false
+	for i := 1; i < len(matches); i++ {
+		if matches[i] == "" {
 			continue
 		}
-		temp, err := strconv.Atoi(d)
-		if err != nil || temp < 0 {
-			return 0
+		matchedAny = true
+		val, err := strconv.ParseInt(matches[i], 10, 64)
+		if err != nil || val < 0 {
+			return 0, fmt.Errorf("invalid duration component %q in %q", matches[i], timeStr)
 		}
-		duration += time.Duration(temp) * expect[i-1]
+		unit := unitSeconds[i-1]
+		if val > math.MaxInt64/unit || total > math.MaxInt64-val*unit {
+			return 0, fmt.Errorf("duration overflow: %q", timeStr)
+		}
+		total += val * unit
 	}
-	return int(duration.Seconds())
+	if !matchedAny || total > math.MaxInt {
+		return 0, fmt.Errorf("invalid duration %q", timeStr)
+	}
+	return int(total), nil
+}
+
+// ParseTime 将 "1d20h30m10s" 形式的时长字符串转换为秒数；非法格式返回 0。
+func ParseTime(timeStr string) int {
+	sec, err := ParseDuration(timeStr)
+	if err != nil {
+		return 0
+	}
+	return sec
 }

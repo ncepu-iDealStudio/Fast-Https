@@ -13,7 +13,10 @@ import (
 )
 
 func TestBusinessByteCounters(t *testing.T) {
-	l := listenTcp("127.0.0.1:0", false)
+	l, err := tryListenTcp("127.0.0.1:0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer l.Close()
 	client, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
 	if err != nil {

@@ -555,15 +555,6 @@ func comparePorts(curr_ports, new_ports []string) (added, removed, common []stri
 	return added, removed, common
 }
 
-// tcp listen
-func listenTcp(laddr string, reuse bool) net.Listener {
-	listener, err := tryListenTcp(laddr, reuse)
-	if err != nil {
-		logging.ConsoleLog.Fatal().Msgf("Error listen: %v", err)
-	}
-	return listener
-}
-
 func tryListenTcp(laddr string, reuse bool) (net.Listener, error) {
 	logging.PrintInfo("Listen ", laddr)
 
