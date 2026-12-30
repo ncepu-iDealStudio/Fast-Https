@@ -24,19 +24,26 @@ func Unmarshal(data []byte, v any) error {
 type FlexString string
 
 func (s *FlexString) UnmarshalJSON(b []byte) error {
-	if len(b) > 0 && b[0] == '"' {
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
 		var v string
-		if err := json.Unmarshal(b, &v); err != nil {
+		if err := json.Unmarshal(trimmed, &v); err != nil {
 			return err
 		}
 		*s = FlexString(v)
 		return nil
 	}
-	var f float64
-	if err := json.Unmarshal(b, &f); err != nil {
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&num); err != nil {
 		return err
 	}
-	*s = FlexString(strconv.FormatFloat(f, 'f', -1, 64))
+	v, err := strconv.ParseInt(num.String(), 10, 64)
+	if err != nil {
+		return fmt.Errorf("listen must be an integer or string, got %s", num.String())
+	}
+	*s = FlexString(strconv.FormatInt(v, 10))
 	return nil
 }
 

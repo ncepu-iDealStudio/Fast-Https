@@ -188,11 +188,7 @@ func TestWarnHTTP01ConsidersIncludedSites(t *testing.T) {
 			}
 			cert := filepath.Join(dir, "site.pem")
 			key := filepath.Join(dir, "site-key.pem")
-			for _, path := range []string{cert, key} {
-				if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
-					t.Fatalf("write %s: %v", path, err)
-				}
-			}
+			writeTestCertPair(t, cert, key, 0o600)
 
 			site := fmt.Sprintf(`{
   "listen": %s,
@@ -729,11 +725,7 @@ func TestTreeCertResolvedFromLiveDir(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(live, "cert"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"dep.example.pem", "dep.example-key.pem"} {
-		if err := os.WriteFile(filepath.Join(live, "cert", name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeTestCertPair(t, filepath.Join(live, "cert", "dep.example.pem"), filepath.Join(live, "cert", "dep.example-key.pem"), 0o600)
 
 	warnings, err := ValidateConfigTree(cand, live)
 	if err != nil {
@@ -792,12 +784,7 @@ func TestTreeValidateAcceptsRuntimeCert(t *testing.T) {
 	certDir := t.TempDir()
 	cert := filepath.Join(certDir, "s7-runtime.pem")
 	key := filepath.Join(certDir, "s7-runtime-key.pem")
-	if err := os.WriteFile(cert, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(key, []byte("y"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTestCertPair(t, cert, key, 0o600)
 	site := fmt.Sprintf(`{
   "listen": ["8443 ssl"],
   "server_name": "ssl.example",
@@ -859,11 +846,7 @@ func TestValidateProxy(t *testing.T) {
 // 要么证书/私钥成对且文件存在。
 func TestValidateDefaultCertificate(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"default.pem", "default-key.pem"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeTestCertPair(t, filepath.Join(dir, "default.pem"), filepath.Join(dir, "default-key.pem"), 0o600)
 	writeConfig := func(t *testing.T, tlsBody string) string {
 		t.Helper()
 		body := `{"tls": ` + tlsBody + `,

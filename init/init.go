@@ -22,7 +22,9 @@ func InitSystem() {
 	logging.ConsoleLog.Info().Msg("config initialization finished")
 
 	// logging initialization
-	_ = logging.Open(config.Current().LogRoot)
+	if err := logging.Open(config.Current().LogRoot); err != nil {
+		logging.ConsoleLog.Warn().Err(err).Str("log_root", config.Current().LogRoot).Msg("file logging initialization failed; continuing with console logger only")
+	}
 	logging.ConsoleLog.Info().Msg("message initialization finished")
 
 	// cert  initialization

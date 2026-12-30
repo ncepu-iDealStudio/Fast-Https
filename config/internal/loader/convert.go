@@ -351,41 +351,47 @@ func normalizeMIMETypes(types []string) []string {
 	return out
 }
 
-// normalizeMethods 统一成大写并去掉空白，让配置写成 get 也能工作；
+// normalizeMethods 统一成大写、去空白并按首次出现去重，让配置写成 get 也能工作；
 // HTTP 方法本身大小写敏感，但配置里的大小写手滑不该变成 405。
 func normalizeMethods(methods []string) []string {
 	if len(methods) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(methods))
+	seen := make(map[string]bool, len(methods))
 	for _, method := range methods {
 		trimmed := strings.ToUpper(strings.TrimSpace(method))
-		if trimmed == "" {
+		if trimmed == "" || seen[trimmed] {
 			continue
 		}
+		seen[trimmed] = true
 		out = append(out, trimmed)
 	}
 	return out
 }
 
 func parseZip(zip []string) uint16 {
-	var zipType uint16 = model.ZIP_NONE
-	if len(zip) == 1 {
-		if zip[0] == "br" {
-			zipType = model.ZIP_BR
-		}
-		if zip[0] == "gzip" {
-			zipType = model.ZIP_GZIP
-		}
-	} else if len(zip) == 2 {
-		if zip[0] == "gzip" && zip[1] == "br" {
-			zipType = model.ZIP_GZIP_BR
-		}
-		if zip[1] == "gzip" && zip[0] == "br" {
-			zipType = model.ZIP_GZIP_BR
+	var hasGzip, hasBr bool
+	for _, raw := range zip {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "gzip":
+			hasGzip = true
+		case "br":
+			hasBr = true
+		default:
+			return model.ZIP_NONE
 		}
 	}
-	return zipType
+	switch {
+	case hasGzip && hasBr:
+		return model.ZIP_GZIP_BR
+	case hasGzip:
+		return model.ZIP_GZIP
+	case hasBr:
+		return model.ZIP_BR
+	default:
+		return model.ZIP_NONE
+	}
 }
 
 func parsePathType(typeStr, proxyPass string) uint16 {
