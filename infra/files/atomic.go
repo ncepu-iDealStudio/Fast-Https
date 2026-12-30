@@ -58,6 +58,7 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	for i := 0; i < attempts; i++ {
 		renameErr = os.Rename(tmp, path)
 		if renameErr == nil {
+			syncDir(dir)
 			return nil
 		}
 		if i+1 < attempts {
@@ -66,4 +67,18 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	_ = os.Remove(tmp)
 	return fmt.Errorf("rename %s: %w", tmp, renameErr)
+}
+
+// syncDir 在 Unix 上对父目录做 best-effort fsync，确保 rename 后的目录项在断电时已持久化。
+// 部分虚拟文件系统（如 tmpfs）不支持目录 fsync，忽略其返回值。
+func syncDir(dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	df, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = df.Sync()
+	_ = df.Close()
 }

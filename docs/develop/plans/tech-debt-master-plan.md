@@ -147,13 +147,13 @@
 ### 3.1 WebSocket / TCP 代理
 
 - [x] **PRX-020** [P1][缺陷] WebSocket 双向转发忽略短写 — `modules/websocket/websocket.go:67,107` — 短写时帧数据丢失 — 用 `io.Copy` 或完整写循环。
-- [ ] **PRX-021** [P2][可靠性] 只在 EOF 时半关闭，其他错误直接关闭且另一方向可能仍阻塞 — `modules/websocket/websocket.go:47` — 协程与 FD 泄漏风险 — 用 errgroup/ctx 协调两方向退出。
-- [ ] **PRX-022** [P2][性能] 转发缓冲仅 1 KiB — `modules/websocket/websocket.go:39` — 系统调用多 — 32 KiB 池化缓冲。
-- [ ] **PRX-023** [P2][可靠性] WebSocket 错误被忽略 — `modules/websocket/websocket.go:43,85`（G104）。
-- [ ] **PRX-024** [P2][可维护性] `WebSocketHandler` 106 行 — `modules/websocket/websocket.go:15` — 拆分握手与转发。
-- [ ] **PRX-025** [P2][可靠性] TCP 代理 10 处错误未处理 — `modules/proxy_tcp/event_proxy_tcp.go:32,44,50,60,63,74,83,89,100,104`（G104） — FD 泄漏不可见 — 统一 `defer` 关闭并记录。
-- [ ] **PRX-026** [P2][可维护性] `ProxyEventTcp` 97 行，与 websocket 转发逻辑重复 — `modules/proxy_tcp/event_proxy_tcp.go:12` — 抽取共享的双向 pipe 工具（performance-followup PERF-060 同一项）。
-- [ ] **PRX-027** [P2][可观测性] TCP/WebSocket 隧道无字节数、时长统计 — 同上 — 访问日志与 metrics 缺失 — 在隧道结束时记录。
+- [x] **PRX-021** [P2][可靠性] 只在 EOF 时半关闭，其他错误直接关闭且另一方向可能仍阻塞 — `modules/websocket/websocket.go:47` — 协程与 FD 泄漏风险 — 用 errgroup/ctx 协调两方向退出。
+- [x] **PRX-022** [P2][性能] 转发缓冲仅 1 KiB — `modules/websocket/websocket.go:39` — 系统调用多 — 32 KiB 池化缓冲。
+- [x] **PRX-023** [P2][可靠性] WebSocket 错误被忽略 — `modules/websocket/websocket.go:43,85`（G104）。
+- [x] **PRX-024** [P2][可维护性] `WebSocketHandler` 106 行 — `modules/websocket/websocket.go:15` — 拆分握手与转发。
+- [x] **PRX-025** [P2][可靠性] TCP 代理 10 处错误未处理 — `modules/proxy_tcp/event_proxy_tcp.go:32,44,50,60,63,74,83,89,100,104`（G104） — FD 泄漏不可见 — 统一 `defer` 关闭并记录。
+- [x] **PRX-026** [P2][可维护性] `ProxyEventTcp` 97 行，与 websocket 转发逻辑重复 — `modules/proxy_tcp/event_proxy_tcp.go:12` — 抽取共享的双向 pipe 工具（performance-followup PERF-060 同一项）。
+- [x] **PRX-027** [P2][可观测性] TCP/WebSocket 隧道无字节数、时长统计 — 同上 — 访问日志与 metrics 缺失 — 在隧道结束时记录。
 
 ---
 
@@ -275,16 +275,16 @@
 
 ### 8.2 infra/files
 
-- [ ] **INF-010** [P1][可靠性] 原子写入忽略 `Chmod` 失败 — `infra/files/atomic.go:35-37` — 敏感文件可能以错误权限发布 — 返回错误。
-- [ ] **INF-011** [P2][可靠性] rename 前未 `Sync` 临时文件、rename 后未同步父目录 — `infra/files/atomic.go:25-44` — 断电丢数据 — 补 fsync。
+- [x] **INF-010** [P1][可靠性] 原子写入忽略 `Chmod` 失败 — `infra/files/atomic.go:35-37` — 敏感文件可能以错误权限发布 — 返回错误。
+- [x] **INF-011** [P2][可靠性] rename 前未 `Sync` 临时文件、rename 后未同步父目录 — `infra/files/atomic.go:25-44` — 断电丢数据 — 补 fsync。
 - [ ] **INF-012** [P2][可靠性] 原子替换不保留属主/扩展属性 — `infra/files/atomic.go:22-44` — root 运行改写后属主变化 — 明确策略并在 Unix 上 `Chown`。
 - [ ] **INF-013** [P2][安全] `MkdirAll` 固定 0755 — `infra/files/atomic.go:17-20`（G301） — 由调用方指定权限。
 
 ### 8.3 infra/logging
 
-- [ ] **INF-020** [P1][可靠性] 文件日志无内置轮转 — `infra/logging/logger.go:197-240` — 归档/Docker/Windows 形态没有 logrotate，长期运行耗尽磁盘 — 内置按大小/天轮转与保留数（Linux 包形态可保留 logrotate），提供 `reopen` 信号（见 FEAT-012）。
-- [ ] **INF-021** [P1][并发] reload 关闭旧日志文件时旧 logger 可能仍在写 — `infra/logging/logger.go:169-193` — 写入已关闭文件 — 引用计数或延迟关闭。
-- [ ] **INF-022** [P1][并发] `openLogSet` 在新文件全部打开前就发布 logger — `infra/logging/logger.go:197-227` — 部分失败时违反“失败保留旧日志” — 先构建完整集合再一次性发布。
+- [x] **INF-020** [P1][可靠性] 文件日志无内置轮转 — `infra/logging/logger.go:197-240` — 归档/Docker/Windows 形态没有 logrotate，长期运行耗尽磁盘 — 内置按大小/天轮转与保留数（Linux 包形态可保留 logrotate），提供 `reopen` 信号（见 FEAT-012）。
+- [x] **INF-021** [P1][并发] reload 关闭旧日志文件时旧 logger 可能仍在写 — `infra/logging/logger.go:169-193` — 写入已关闭文件 — 引用计数或延迟关闭。
+- [x] **INF-022** [P1][并发] `openLogSet` 在新文件全部打开前就发布 logger — `infra/logging/logger.go:197-227` — 部分失败时违反“失败保留旧日志” — 先构建完整集合再一次性发布。
 - [ ] **INF-023** [P2][安全] 日志目录 0755、文件 0644 — `infra/logging/logger.go:205,248`（G301/G302） — 访问日志含 IP、URL、可能的 token — 目录 0750、文件 0640。
 - [ ] **INF-024** [P2][性能] 控制台错误镜像每条日志 JSON 解码再编码 — `infra/logging/logger.go:105-146` — 告警风暴时 CPU 放大 — 事件构造时直接双写。
 - [ ] **INF-025** [P2][缺陷] `consoleWriter.Write` 忽略镜像写入错误 — `infra/logging/logger.go:99-117` — 计数并限频告警。
