@@ -932,3 +932,38 @@ go run ./tools/wafhealth --request-id "<REQUEST_ID>" < /tmp/fasthttps-v8-reload-
 | P0-A CMDi (CWE-78) 组件+服务回归 | **开发自测通过**（排除他规代触发） | `PASS / FAIL / 未测` | `__________` | 真实授权渗透案例待补 |
 | P0-B 服务级四阶段跨模式热重载（2 轮） | **开发自测通过**（32/32 观测点） | `PASS / FAIL / 未测` | `__________` | 需附 4 阶段原始截图 |
 | 18 类合法业务误报回归（105 子测试） | **开发自测通过**（0 误报） | `PASS / FAIL / 未测` | `__________` | — |
+
+
+---
+
+## 第八章 V9.0 新增功能与全量 13 类检测器验收指引（2026-12-31）
+
+> **交接说明**：本章基于 `ncepu-iDealStudio/Fast-Https` `develop` Commit `06ce3f1b94b6e1f71cd24eebb954edb74c4d262d`（已合入 PR #90 ~ #95），供独立测试人员一键验收 V9.0 新增的 `server.config_sha256`、`security.request_id_header` 与其余 10 类 WAF 检测器回归。
+
+### 8.1 一键复现与验收命令
+
+```bash
+# 1. 验证 P0-01 脱敏配置摘要（单元测试 + 敏感泄露检查 + 并发 + 性能基准）
+go test -race -v ./config/internal/model -run "TestEffectiveConfigSHA256|TestCanonicalRedactedConfig"
+go test -bench=BenchmarkEffectiveConfigSHA256 -benchmem ./config/internal/model
+go test -race -v ./runtime/metrics -run TestSnapshotIncludesConfigSHA256AndRetainsOnFailure
+
+# 2. 验证 P0-01 + P0-B 真实进程四阶段热重载配置摘要一致性（需 127.0.0.1:9088 空闲）
+FASTHTTPS_E2E_WAF_RELOAD=1 \
+FASTHTTPS_WAF_RELOAD_EVIDENCE_DIR=/tmp/fasthttps-v9-reload-evidence \
+go test -timeout 60s -v -count=1 ./tests/client_test -run TestWAFServiceCrossModeReloadE2E
+
+# 3. 验证 P0-02 可选 X-Request-ID 回传、防伪造/防缓存泄露及日志关联
+go test -race -v ./modules/appfirewall -run TestRequestIDCorrelationAcrossH1H2AndModes
+
+# 4. 验证全部 13 类检测器单检测器隔离回归与 18 类合法业务零误报
+go test -race -v ./modules/appfirewall -run "TestCoreDetectors|TestRemainingTenDetectorsRegression|TestWAFBenignCorpus"
+```
+
+### 8.2 V9.0 独立 QA 验收回传表
+
+| 验收编号 | 验收项目 | 开发自测状态（马曦晨） | 独立 QA 结论 | 独立 QA 签字 / 日期 | 备注 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| V9-QA-01 | P0-01 `server.config_sha256` 脱敏、切换、失败保留与恢复 | **开发自测通过**（PR #91/#92） | `PASS / FAIL / 未测` | `__________` | 核对 `phases.json` 四阶段摘要 |
+| V9-QA-02 | P0-02 `security.request_id_header` 开关、防伪造与 `wafhealth` 联用 | **开发自测通过**（PR #93/#95） | `PASS / FAIL / 未测` | `__________` | 核对 403 响应头与 `safe.log` 一致 |
+| V9-QA-03 | 其余 10 类 WAF 检测器隔离回归与正常业务零误报 | **开发自测通过**（PR #94） | `PASS / FAIL / 未测` | `__________` | 真实授权渗透案例待独立补充 |

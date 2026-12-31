@@ -665,3 +665,43 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
 
 - 在全部 13 类检测器开启下，合法业务回归语料由 9 类扩充至 **18 类**（覆盖中文 JSON、表单、富文本、Markdown、URL 中文查询、Multipart 上传、Webhook、WebSocket 握手、带撇号姓名 `O'Brien`/`D'Angelo`/`O'Connor`、SQL 教学文本、Go 安装说明、常规文件名、带会话 Cookie 的 API、嵌套中文订单 JSON、日期范围查询与合法 GraphQL 查询）。
 - 实测结果：单模式 35 个 H1/H2 组合 × 3 模式 = **105/105 PASS**，误报数 **0/35**（样本误报率 `0.0%`，仅代表该 18 类受控语料，不外推全网业务），正文篡改数为 0。
+
+
+---
+
+## V9.0 增量更新：两项批准功能落地与全部 13 类检测器隔离回归（2026-12-31）
+
+> **基线声明**：本节在 V7/V8.0 累计报告基础上增量维护，对应 `ncepu-iDealStudio/Fast-Https` `develop` Commit `06ce3f1b94b6e1f71cd24eebb954edb74c4d262d`。本轮所有新提交、PR、作者自审与合并记录均严格执行简体中文规范。
+
+### V9.1 统一安全防护案例记录（`SEC-CASE-20261231-01` ~ `03`）
+
+#### 【案例编号】`SEC-CASE-20261231-01`：运行时生效配置摘要（`server.config_sha256`）
+- **1. 风险名称**：热重载失败后磁盘配置与内存生效安全策略不一致引发的“误以为防护已开启”运维风险。
+- **2. 技术来源**：Caddy Admin API 官方文档（https://caddyserver.com/docs/api ，2026-12-31 查阅）；NGINX Control 官方文档（https://nginx.org/en/docs/control.html ，2026-12-31 查阅）；V8.0 同机实机对照记录。
+- **3. 风险原理**：当运维人员将磁盘配置改为 `enforce` 或引入语法错误导致重载失败时，服务继续保留旧策略，若缺乏内存生效配置指纹，易误判防护状态；同时配置指纹绝不能暴露密码、私钥或 Token。
+- **4. Fast-Https 原有防护情况**：原有 `/runtime`（`runtime/metrics/snapshot.go`）仅提供 `config_generation` 与 `waf.mode`，缺少全局脱敏配置摘要。
+- **5. 防护升级**：新增 `config/internal/model/digest.go`（脱敏规范化计算，排除 Basic Auth 口令、ACME EAB 密钥、证书私钥路径及敏感代理头），在 `runtime/metrics` 暴露只读 `server.config_sha256`，仅在 `ServerInit` 与 `reload` 成功时更新（`7,912 ns/op`），重载失败保留旧摘要。
+- **6. 实测证据**：单元测试（含敏感泄露检测与并发读写）、`TestWAFServiceCrossModeReloadE2E` 两轮真实进程四阶段验证（`A: b3e4a011… → B: c8db7df2… → C失败保留: c8db7df2… → D恢复: b3e4a011…`），原始日志位于 `实测证据/V9.0/p0-01-config-sha256/`。
+- **7. GitHub 工作留痕**：PR [#91](https://github.com/ncepu-iDealStudio/Fast-Https/pull/91)（`85767b3` → 合并 `2bf2291`）、PR [#92](https://github.com/ncepu-iDealStudio/Fast-Https/pull/92)（`8c047ce` → 合并 `3c5f091`），合并后 `-race` 与 E2E 复测全过。
+- **8. 最终结论**：**已验证（开发自测与真实进程 E2E 通过，待独立 QA 签收）**。
+
+#### 【案例编号】`SEC-CASE-20261231-02`：可选请求追踪与安全事件关联（`security.request_id_header`）
+- **1. 风险名称**：拒绝响应（403/405/429）缺少可关联单号导致的误报复核困难与日志归因盲区。
+- **2. 技术来源**：雷池 SafeLine 官方仓库（https://github.com/chaitin/SafeLine ，2026-12-31 查阅）；Fast-Https `tools/wafhealth` 既有离线分析能力（PR #67）。
+- **3. 风险原理**：若直接信任客户端传入的 `X-Request-ID`，攻击者可伪造或注入日志；若缓存响应未覆盖 `X-Request-ID`，会向后续用户泄露他人追踪标识。
+- **4. Fast-Https 原有防护情况**：`safe.log` 已有 GuardianWAF 内部 `request_id`，但 HTTP 响应头未回传，且 `modules/safe` 路由限流与 `access.log` 未共享同一请求 ID。
+- **5. 防护升级**：新增 `security.request_id_header`（默认 `false`）；在 `core/event.go` 由 `crypto/rand` 生成 UUID v4；在 `EventHandler` 入口为每条 H1/H2 请求重置并生成；在 H1/H2 响应出口通过 `response.ReplaceHeaderFold` 大小写无关覆盖写出 `X-Request-ID`；同步贯通 `modules/appfirewall/waf.go`、`modules/safe/safe.go` 与 `runtime/dynlog/dynlog.go`；明确建连前黑名单/限流与解析阶段 413/431 无法生成 ID 的边界。
+- **6. 实测证据**：`TestRequestIDCorrelationAcrossH1H2AndModes`（`-race` PASS，覆盖开关关闭兼容、H1/H2、防客户端伪造、覆盖上游旧头、405、内部改写、WAF `enforce`/`monitor` 与 16 并发唯一性），及 `tools/wafhealth --request-id fd260fad-779a-46fd-a5ef-f9896f10c2da` 一键定位实测，原始日志位于 `实测证据/V9.0/p0-02-request-id/`。
+- **7. GitHub 工作留痕**：PR [#93](https://github.com/ncepu-iDealStudio/Fast-Https/pull/93)（`d72b1c8` → 合并 `d4b0dc3`）、PR [#95](https://github.com/ncepu-iDealStudio/Fast-Https/pull/95)（`dce800f` → 合并 `06ce3f1`）。
+- **8. 最终结论**：**已验证（开发自测与多协议 `-race` 集成通过，待独立 QA 签收）**。
+
+#### 【案例编号】`SEC-CASE-20261231-03`：其余 10 类 WAF 检测器单检测器隔离回归（补齐全部 13/13 类）
+- **1. 风险名称**：NoSQL 注入、模板注入、LDAP 注入、本地文件包含、XXE、SSRF、开放重定向、HTTP 请求走私、CRLF 注入与 GraphQL 资源滥用。
+- **2. 技术来源**：MITRE CWE（CWE-943/1336/90/22/611/918/601/444/113/400，2026-12-31 查阅）；GuardianWAF `v0.7.0` 官方实现（`github.com/guardianwaf/guardianwaf`）。
+- **3. 风险原理与职责边界**：上述 10 类属于应用层输入/协议边界风险；WAF 承担入口特征评分与阻断，业务后端仍需承担参数化查询、XML 禁用外部实体、出站白名单与 GraphQL 深度限制等纵深防御责任。
+- **4. 原有情况与本轮升级**：原有 `TestDetectorEvidenceContract` 仅覆盖良性配置契约；本轮新增 `modules/appfirewall/extended_detectors_regression_test.go`（PR #94），对全部 10 类执行单检测器隔离验证、三模式 × H1/H2 一致性与 10 类正常业务零误报验证。
+- **5. 实测结果汇总（组件层隔离得分，全部 0 误报、0 正文篡改）**：
+  - `nosqli`(70) · `ssti`(115) · `ldapi`(130) · `lfi`(155) · `xxe`(270) · `ssrf`(160) · `openredirect`(120) · `smuggling`(100) · `crlf`(75) · `graphql`(60)。
+  - 结合 V8.0 `sqli`(55) · `xss`(95) · `cmdi`(75)，**13/13 类检测器均具备同一版本单检测器隔离回归与正常业务对照**；全部 13 类的**独立授权真实渗透案例层**与**独立 QA 签收层**仍如实保留未验收/待签收状态，不修改 `tools/loadlab/waf_coverage.py` 保护。
+- **6. GitHub 工作留痕**：PR [#94](https://github.com/ncepu-iDealStudio/Fast-Https/pull/94)（`cdf58f0` → 合并 `e87f333`），合并后 `go test -race ./modules/appfirewall/...` 全绿（1.688s）。
+- **7. 最终结论**：**组件层已验证（13/13）；服务层首批 3 类已验证；独立授权攻击案例与独立 QA 签收待补齐**。
