@@ -36,3 +36,12 @@
 ## 三、V9.0 新增贡献台账（2026-12-31 起，全中文提交规范）
 
 > 本表随 V9.0 原子化 PR 合入持续追加。
+
+| PR 编号 | 分类 | 中文标题与工作摘要 | 作者提交 SHA | 合并 Commit SHA | 合并后复测 |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| [#90](https://github.com/ncepu-iDealStudio/Fast-Https/pull/90) | 文档更新 | 文档：建立马曦晨历史安全与竞品贡献中文索引（并更新 PR #63~#89 为中文标题） | `00d01a5` | `96be755` | `git diff --check` PASS |
+| [#91](https://github.com/ncepu-iDealStudio/Fast-Https/pull/91) | 新增产品功能 | 功能：新增运行时生效配置摘要与脱敏规范化计算（P0-01 `server.config_sha256`） | `85767b3` | `2bf2291` | `-race` & 双平台编译 PASS |
+| [#92](https://github.com/ncepu-iDealStudio/Fast-Https/pull/92) | 测试改进 | 测试：补充运行时生效配置摘要热重载一致性端到端验证（两轮四阶段 32 观测点） | `8c047ce` | `3c5f091` | 真实进程 E2E PASS (2.393s) |
+| [#93](https://github.com/ncepu-iDealStudio/Fast-Https/pull/93) | 新增产品功能 | 功能：新增可选请求追踪标识与安全事件关联能力（P0-02 `security.request_id_header`） | `d72b1c8` | `d4b0dc3` | 5 核心包 `-race` & 双平台编译 PASS |
+| [#94](https://github.com/ncepu-iDealStudio/Fast-Https/pull/94) | 测试改进 | 测试：补充其余十类 WAF 检测器隔离回归与多协议一致性验证（补齐 13/13 类） | `cdf58f0` | `e87f333` | `-race` PASS (1.688s) |
+| [#95](https://github.com/ncepu-iDealStudio/Fast-Https/pull/95) | 文档更新 | 文档：补充运行配置摘要、请求追踪与拒绝来源速查说明（`15-appfirewall.md`、`20-runtime.md`） | `dce800f` | `06ce3f1` | `git diff --check` PASS |

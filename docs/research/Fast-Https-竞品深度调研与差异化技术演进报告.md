@@ -510,3 +510,42 @@ flowchart LR
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **001（扩充）** | 无效重载后如何一眼确认内存中跑的是哪份策略 | Caddy `/config/` 直接暴露内存生效配置 | `/runtime` 已有 `config_generation`、`last_reload_ok`、`reload_failed_total`、`waf.mode` | 在 `/runtime` 的 `server` 或 `waf` 分段增加只读 `config_sha256`（脱敏摘要，不暴露敏感明文） | 需人工比对时间戳与日志确认生效文件 | 低 / 零破坏（schema v1 仅增字段） | 新手 3 分钟内核对生效配置准确率 | **待 Leader 决策** |
 | **002（沿用）** | 收到 403/405/429 后如何快速定位拒绝原因并辅助误报复核 | SafeLine 拦截事件自带关联 ID 与一键局部加白 | `wafhealth --request-id` 已支持离线归因，但 403 响应未带 `request_id`、部分前置拒绝无 ID | 可选配置在 403 响应头回传脱敏 `X-Request-ID`（默认关或仅回传随机 UUID），并在文档补充拒绝来源速查表 | 需人工按时间窗对齐 `access.log` 与 `safe.log` | 低 / 需评审响应头暴露边界 | 新手 3 分钟内拒绝归因准确率 | **待 Leader 决策** |
+
+
+---
+
+## V9.0 增量更新：两项竞品能力正式落地与主流开源项目生态追踪（2026-12-31）
+
+> **基线声明**：本节在 V7/V8.0 累计内容基础上增量维护，对应 `ncepu-iDealStudio/Fast-Https` `develop` Commit `06ce3f1b94b6e1f71cd24eebb954edb74c4d262d`。V8.0 两项待决建议（001、002）已获正式批准并于本轮全部完成编码、测试与合并；本轮新调研的候选方向继续保持**待决状态**，待马曦晨与 Leader 决策。
+
+### V9.1 主流开源竞品 GitHub 实时生态快照（2026-12-31 实查）
+
+| 开源项目 | 官方仓库 | GitHub Stars（2026-12-31） | 最近代码推送（UTC） | 开源许可证 | 产品定位与 Fast-Https 边界对比 |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **Caddy** | `caddyserver/caddy` | `80,641` | `2026-12-31` | `Apache-2.0` | Go 单二进制 + 自动 HTTPS + Admin API 运行配置可见性（P0-01 借鉴对象） |
+| **Traefik** | `traefik/traefik` | `66,274` | `2026-12-30` | `MIT` | 云原生边缘路由器，重动态服务发现与 K8s Ingress（超出 Fast-Https 单机轻量化定位） |
+| **NGINX** | `nginx/nginx` | `34,762` | `2026-12-29` | `BSD-2-Clause` | C 语言高性能 Web 服务器与反向代理，`nginx -t` 预检标杆 |
+| **雷池 SafeLine** | `chaitin/SafeLine` | `23,776` | `2026-12-28` | `GPL-3.0` | 语义分析独立 WAF 网关，安全事件单号归因与精细加白体验标杆（P0-02 借鉴对象） |
+| **Apache APISIX** | `apache/apisix` | `17,498` | `2026-12-30` | `Apache-2.0` | 基于 OpenResty + etcd 的分布式 API 网关（重依赖外部存储，不符合 Fast-Https 单二进制定位） |
+| **HAProxy** | `haproxy/haproxy` | `7,088` | `2026-12-30` | `GPL-2.0 / LGPL-2.1` | 极高吞吐 L4/L7 负载均衡器（配置表达偏底层，无嵌入式 Web WAF 定位） |
+| **GuardianWAF** | `GuardianWAF/GuardianWAF` | `43` | `2026-12-22` | `MIT` | 纯 Go 零外部依赖嵌入式 WAF 引擎（Fast-Https 当前依赖 `v0.7.0`，需持续关注上游维护与自建回归） |
+
+> **说明**：“雷神”尚未确认唯一官方项目身份，继续与“雷池 SafeLine”严格区分并单独保留待核。
+
+### V9.2 两项已批准竞品改进的落地总结
+
+1. **P0-01 运行时生效配置摘要（借鉴 Caddy 运行配置可见性，取消待决 → 已落地）**
+   - **解决了什么问题**：配置文件在磁盘被修改或热重载失败后，用户无法一眼确认服务内存中实际运行的策略版本。
+   - **落地方案与代码**：在 `config/internal/model/digest.go` 实现脱敏规范化有效配置摘要 `EffectiveConfigSHA256`（排除 Basic Auth 密码、ACME EAB 密钥、证书私钥路径与敏感代理头），在 `runtime/metrics` 暴露只读 `server.config_sha256`，仅在 `ServerInit` 与 `reload` 成功时更新（`7,912 ns/op`，请求热路径零开销），重载失败保留旧摘要。
+   - **真实效果与 PR**：PR [#91](https://github.com/ncepu-iDealStudio/Fast-Https/pull/91)（`85767b3` → 合并 `2bf2291`）、PR [#92](https://github.com/ncepu-iDealStudio/Fast-Https/pull/92)（`8c047ce` → 合并 `3c5f091`），真实 Linux 进程两轮四阶段实测验证 `A(b3e4a011...) → B(c8db7df2...) → C失败保留(c8db7df2...) → D恢复(b3e4a011...)`。
+2. **P0-02 请求追踪与安全事件关联（借鉴雷池 SafeLine 事件单号归因，取消待决 → 已落地）**
+   - **解决了什么问题**：客户端收到 403/405/429 后难以快速定位对应 `safe.log`、`access.log` 与 `tools/wafhealth` 裁决。
+   - **落地方案与代码**：在 `security` 段新增可选开关 `request_id_header`（默认 `false` 兼容存量）；服务端在 `EventHandler` 入口独立生成 `crypto/rand` UUID v4（绝不信任客户端传入头），在 H1/H2 响应出口通过 `response.ReplaceHeaderFold` 大小写无关覆盖写入 `X-Request-ID` 防止上游或缓存泄露旧标识，并贯通 WAF `safe.log`、`modules/safe` 拒绝日志与 `access.log`。
+   - **真实效果与 PR**：PR [#93](https://github.com/ncepu-iDealStudio/Fast-Https/pull/93)（`d72b1c8` → 合并 `d4b0dc3`）、PR [#95](https://github.com/ncepu-iDealStudio/Fast-Https/pull/95)（`dce800f` → 合并 `06ce3f1`）；实测客户端 403 响应头 `X-Request-ID` 直接传入 `go run ./tools/wafhealth --request-id <ID> < safe.log` 精确输出 `{"decision":"blocked","score":55,"detectors":["sqli"]}`。
+
+### V9.3 下一阶段新竞品候选建议（待 Leader 决策）
+
+| 建议编号 | 候选方向 | 竞品参考 | 最小可行方案（待决） | 维护成本 / 定位契合度 | 当前状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **003** | 首次部署安全配置引导（`config waf init` / 预设模板） | Caddy 零配置默认安全、SafeLine 向导 | CLI 提供 `monitor` 观察期推荐模板与拒绝速查提示，不引入常驻 Web 控制台 | 低 / 高契合单二进制定位 | **待 Leader 决策** |
+| **004** | 安全事件按检测器/路由的轻量离线汇总 | SafeLine 攻击统计面板 | 扩展 `tools/wafhealth --summary < safe.log` 离线统计各检测器命中与前窗抑制，不侵入服务端热路径 | 低 / 高契合轻量化定位 | **待 Leader 决策** |
