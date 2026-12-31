@@ -780,3 +780,49 @@ go test -run '^$' -bench '^BenchmarkWAFLogBookkeeping$' -benchmem ./modules/appf
 - 端到端 / 微基准 / 进程资源逐轮测量：[`Fast-Https-端到端-逐轮测量.csv`](./benchmark-data/Fast-Https-端到端-逐轮测量.csv)、[`Fast-Https-微基准-逐轮测量.csv`](./benchmark-data/Fast-Https-微基准-逐轮测量.csv)、[`Fast-Https-进程资源-逐轮测量.csv`](./benchmark-data/Fast-Https-进程资源-逐轮测量.csv)
 - 安全日志限频微基准逐轮数据：[`benchmark-data/waf-log-window-20261229.csv`](./benchmark-data/waf-log-window-20261229.csv)
 - 隔离实测原始证据库与 SHA-256 清单：[`security-evidence/README.md`](./security-evidence/README.md)
+
+
+---
+
+## V10.0 全量源码审计、缺陷修复与阶段完成度评估（2026-12-31）
+
+> **审计基线**：`ncepu-iDealStudio/Fast-Https` `develop` Commit `fa71a8d5f1118c0c466b552787752db272ed09a8`。
+
+### 一、全量源码审计发现与已修复缺陷（PR #99）
+
+1. **缺陷 1（已修复）— HTTP/1.1 静态资源直写路径漏写 `X-Request-ID`**：
+   - **根因**：`modules/static/static.go`（200/206 流式直写与 304/416 无正文直写）绕过了 `core.Event.ResponseBytes()`，仅补写安全响应头而遗漏 `X-Request-ID`，导致开启 `security.request_id_header: true` 后静态响应与反向代理/HTTP/2 行为不一致。
+   - **修复与验证**：抽取 `applyStaticResponseHeaders(ev)` 统一补齐安全头与 `X-Request-ID`（开启时经 `ReplaceHeaderFold` 覆盖），新增 `modules/static/request_id_test.go` 锁定 200/304 开启与关闭兼容（`-race` PASS）。
+2. **缺陷 2（已修复）— `ssl h2` 监听端口回落 HTTP/1.1 时安全日志协议字段失真**：
+   - **根因**：`runtime/events/events_h2.go` 中 `fillRequest` 硬编码 `req.Protocol = "HTTP/2"`，导致 ALPN 回落至 HTTP/1.1 的 TLS 请求在 `safe.log` 中被误记为 `"proto":"HTTP/2"`。
+   - **修复与验证**：保持 `ev.RR.Req.H2` 写出通道语义不变，在 `fillRequest` 中按 `r.ProtoMajor`/`r.ProtoMinor` 如实填充 `req.Protocol`，`modules/appfirewall/adapter.go` 优先按 `req.Protocol` 判定；`TestRequestIDCorrelationAcrossH1H2AndModes` 已锁定 H1 记 `"HTTP/1.1"`、H2 记 `"HTTP/2"`（PR #99，`81f1a55` → 合并 `8ad0b01`）。
+
+### 二、五层安全验收进度更新（PR #100 补齐后）
+
+本轮新增 `TestRemainingDetectorsServiceH1H2Regression`（PR #100，`04b2b49` → 合并 `fa71a8d`），完成其余 9 类检测器 × 3 模式 × H1/H2 共 **108 个服务级观测点 + 36 条 `safe.log` 按 `X-Request-ID` 交叉核对**，并以原始 TCP 报文验证 `smuggling`（TE+CL 冲突）在 HTTP/1.1 协议解析层返回 `400` 拒绝（严格区分协议层 400 与 WAF 403）。
+
+| 验收层级 | 覆盖度（分母 13） | 当前事实状态 |
+| :--- | :---: | :--- |
+| 1. 源码与配置能力确认 | **13 / 13** | 全部通过 `TestDetectorEvidenceContract` 与配置校验 |
+| 2. 单检测器组件回归 | **13 / 13** | 全部具备单检测器隔离命中与正常业务 0 误报回归（PR #85、#94） |
+| 3. 真实服务级防御性回归 | **13 / 13** | 12 类经真实 TLS H1/H2 + 模拟后端 + `safe.log` + `X-Request-ID` 验证；`smuggling` 经原始 TCP 验证 HTTP/1.1 解析层 400 阻断（PR #85、#100） |
+| 4. 授权真实攻击案例证据 | **0 / 13** | **未验收**：缺当前版本独立授权真实渗透脱敏记录（保留 `waf_coverage.py` 保护） |
+| 5. 独立测试人员验收 | **0 / 13** | **待签收**：尚未收回独立 QA 复测结果与原始截图 |
+
+### 三、微基准复验（同机 3 轮，2026-12-31，Go 1.27.5）
+
+- `BenchmarkWAFLogBookkeeping/single`：`48.27 ~ 50.31 ns/op`，`0 B/op`，`0 allocs/op`
+- `BenchmarkWAFLogBookkeeping/full`：`55.35 ~ 58.05 ns/op`，`0 B/op`，`0 allocs/op`（仅度量限频记账微基准，不外推为整站吞吐提升）
+- `BenchmarkEffectiveConfigSHA256`：`5,998 ~ 6,227 ns/op`，`3453 B/op`，`22 allocs/op`（仅启动与重载成功时调用，请求热路径 0 开销）
+
+### 四、安全防护完成度客观评估（百分制：**72 / 100**）
+
+| 评估维度 | 满分 | 实得分 | 扣分原因与源码/证据依据 | 下一步改进方法 |
+| :--- | :---: | :---: | :--- | :--- |
+| 安全架构与检测边界 | 15 | **14** | 扣 1 分：全链路安全边界清晰且已修复静态直写与 H2 协议日志缺陷（PR #99），但 `security.request_id_header` 尚未接入 CLI/桌面端配置入口 | 同步在 `cmd/` 与 `desktop/` 补齐 `request_id_header` 配置入口 |
+| 风险研究与来源质量 | 15 | **13** | 扣 2 分：已覆盖 13 类 CWE/RFC/PortSwigger 链接与 50 项漏洞映射 CSV，但近期 HackerOne Hacktivity 与 GitHub Advisories 具体案例深度拆解偏少 | 持续跟踪并补充近期 Web 服务器/代理高危公开案例分析 |
+| 防护机制与缺陷治理 | 20 | **17** | 扣 3 分：核心缺陷治理扎实，但底层检测依赖 GuardianWAF `v0.7.0`（社区 43 Stars 较小），缺少自定义规则 DSL 扩展能力 | 持续评估上游更新与本地规则扩展可行性 |
+| 服务级验证及授权真实攻击证据 | 30 | **13** | **扣 17 分**：虽已完成 13/13 类服务级防御性回归与真实进程热重载 E2E，但 **0/13 类具备授权真实渗透拦截记录、0/13 类完成独立 QA 签收**，按验收标准严格扣分 | 协同独立安全测试人员在授权隔离环境执行真实渗透并归档签收证据 |
+| 误报、性能与稳定性 | 10 | **8** | 扣 2 分：18 类正常业务（105 子测试）0 误报，微基准稳定，但缺少长稳压测（数小时持续混合流量 + 高频热重载内存曲线） | 补充长稳压测与独立 server RSS 监控曲线 |
+| 文档及测试交接质量 | 10 | **7** | 扣 3 分：已整合为唯一安全报告并内嵌一键验收命令与 QA 签收表，但尚未回收实际 QA 签收记录与原始终端截屏 | 推动 QA 团队按附录执行验收并回传真实终端/浏览器截图 |
+| **合计** | **100** | **72** | — | — |
