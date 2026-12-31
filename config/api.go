@@ -4,6 +4,7 @@ import (
 	"fast-https/config/internal/acme"
 	"fast-https/config/internal/cacheconf"
 	"fast-https/config/internal/loader"
+	"fast-https/config/internal/model"
 	"fast-https/config/internal/paths"
 	"fast-https/config/internal/proxyconf"
 	"fast-https/config/internal/scan"
@@ -45,6 +46,9 @@ func DataPath(path string) string { return paths.DataPath(path) }
 
 // SetDefault 补齐系统级默认值并把相对路径解析成绝对路径。
 func SetDefault(cfg *Fast_Https) { loader.SetDefault(cfg) }
+
+// EffectiveConfigSHA256 返回内存生效配置脱敏规范化表示的 SHA-256 摘要（64 位小写 hex）。
+func EffectiveConfigSHA256(cfg *Fast_Https) string { return model.EffectiveConfigSHA256(cfg) }
 
 // acme 段读写。
 func PreviewACMESection(path string, c *AcmeConfig) ([]byte, error) {

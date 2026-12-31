@@ -52,6 +52,7 @@ type ServerInfo struct {
 	Version           string `json:"version,omitempty"`
 	StartedAt         string `json:"started_at,omitempty"`
 	ConfigGeneration  uint64 `json:"config_generation"`
+	ConfigSHA256      string `json:"config_sha256,omitempty"`
 	LastReloadOK      *bool  `json:"last_reload_ok,omitempty"`
 	LastReloadAt      string `json:"last_reload_at,omitempty"`
 	ReloadFailedTotal uint64 `json:"reload_failed_total"`
@@ -124,6 +125,7 @@ func TakeSnapshot() Snapshot {
 		PID:               PID(),
 		Version:           Version(),
 		ConfigGeneration:  Generation(),
+		ConfigSHA256:      ConfigSHA256(),
 		ReloadFailedTotal: ReloadFailedTotal(),
 		StopTimeoutTotal:  StopTimeoutTotal(),
 	}
