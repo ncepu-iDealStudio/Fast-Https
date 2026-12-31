@@ -56,6 +56,9 @@ func TestFillRequestMapsFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.Proto = "HTTP/2.0"
+	r.ProtoMajor = 2
+	r.ProtoMinor = 0
 	r.Header.Set("User-Agent", "h2-client")
 	r.Header.Set("Accept", "text/html")
 

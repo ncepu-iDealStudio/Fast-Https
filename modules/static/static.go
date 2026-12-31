@@ -209,7 +209,7 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 			log.Size(0)
 			return 1
 		}
-		response.ApplySecurityHeaders(ev.RR.Res)
+		applyStaticResponseHeaders(ev)
 		ev.SetWriteTimeout()
 		if _, err := ev.Conn.Write(ev.RR.Res.GenerateHeaderBytes()); err != nil {
 			return -10
@@ -377,8 +377,8 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		return 1
 	}
 
-	// 静态文件直接写连接，绕过了 core.WriteResponse，这里补一次安全响应头。
-	response.ApplySecurityHeaders(ev.RR.Res)
+	// 静态文件直接写连接，绕过了 core.WriteResponse，这里补齐安全响应头与可选 X-Request-ID。
+	applyStaticResponseHeaders(ev)
 	ev.SetWriteTimeout()
 	if _, err := ev.Conn.Write(ev.RR.Res.GenerateHeaderBytes()); err != nil {
 		if file != nil {
@@ -776,4 +776,14 @@ func StaticEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	}
 
 	dynlog.Log(&log, ev)
+}
+
+func applyStaticResponseHeaders(ev *core.Event) {
+	if ev == nil || ev.RR.Res == nil {
+		return
+	}
+	response.ApplySecurityHeaders(ev.RR.Res)
+	if ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
+		response.ReplaceHeaderFold(ev.RR.Res, "X-Request-ID", ev.RequestID)
+	}
 }
