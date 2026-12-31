@@ -89,6 +89,7 @@ func ServerInit() *Server {
 	publishListeners(s.Listens)
 
 	initModules()
+	metrics.SetConfigSHA256(config.EffectiveConfigSHA256(config.Current()))
 	metrics.MarkRunning()
 
 	// 在监听器与模块全部初始化完毕且 Wg 已置位后再注册信号监听，
@@ -391,6 +392,7 @@ func (s *Server) Reload() {
 	// 开启新增端口的监听协程开始处理事件
 	s.RunAdded(lisAdded)
 	publishListeners(lisAll)
+	metrics.SetConfigSHA256(config.EffectiveConfigSHA256(config.Current()))
 	metrics.NoteReloadSuccess()
 
 	logging.ConsoleLog.Info().Msg("========= server reload  end  ========")

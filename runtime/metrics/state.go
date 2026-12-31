@@ -45,6 +45,7 @@ var (
 	pid                  atomic.Int64
 	version              atomic.Value // string
 	configGeneration     atomic.Uint64
+	configSHA256         atomic.Value // string
 	lastReloadOK         atomic.Bool
 	lastReloadAtUnixNano atomic.Int64
 	reloadFailedTotal    atomic.Uint64
@@ -54,6 +55,7 @@ var (
 func init() {
 	state.Store(int32(StateStarting))
 	version.Store("")
+	configSHA256.Store("")
 }
 
 // State 返回当前生命周期。
@@ -128,6 +130,18 @@ func Generation() uint64 {
 	return configGeneration.Load()
 }
 
+// SetConfigSHA256 记录当前已成功生效配置的脱敏 SHA-256 摘要。
+// 仅在进程初始启动就绪或配置热重载成功后调用；重载失败时不得覆盖旧摘要。
+func SetConfigSHA256(digest string) {
+	configSHA256.Store(digest)
+}
+
+// ConfigSHA256 返回当前已成功生效配置的脱敏 SHA-256 摘要。
+func ConfigSHA256() string {
+	v, _ := configSHA256.Load().(string)
+	return v
+}
+
 // LastReloadOK 是最近一次 reload 是否成功。从未 reload 时为 false。
 func LastReloadOK() bool {
 	return lastReloadOK.Load()
@@ -159,6 +173,7 @@ func ResetForTest() {
 	pid.Store(0)
 	version.Store("")
 	configGeneration.Store(0)
+	configSHA256.Store("")
 	lastReloadOK.Store(false)
 	lastReloadAtUnixNano.Store(0)
 	reloadFailedTotal.Store(0)
