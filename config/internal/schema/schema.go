@@ -169,12 +169,16 @@ type Path struct {
 	Rewrite        string          `json:"rewrite"`
 	RewriteStatus  int             `json:"rewrite_status,omitempty"`
 	RewriteMode    string          `json:"rewrite_mode,omitempty"`
-	ProxyPass      ProxyPassList   `json:"proxy_pass"`
-	ProxySetHeader []model.Header         `json:"proxy_set_header"`
-	ProxySSL       model.ProxySSL         `json:"proxy_ssl"`
-	ProxyUpstream  model.ProxyUpstream    `json:"proxy_upstream"`
-	HealthCheck    model.ProxyHealthCheck `json:"health_check"`
-	AppFireWall    []string        `json:"appfirewall"`
+	ProxyPass           ProxyPassList          `json:"proxy_pass"`
+	ProxySetHeader      []model.Header         `json:"proxy_set_header"`
+	ProxySSL            model.ProxySSL         `json:"proxy_ssl"`
+	ProxyUpstream       model.ProxyUpstream    `json:"proxy_upstream"`
+	HealthCheck         model.ProxyHealthCheck `json:"health_check"`
+	ProxyConnectTimeout int                    `json:"proxy_connect_timeout,omitempty"`
+	ProxyReadTimeout    int                    `json:"proxy_read_timeout,omitempty"`
+	ProxySendTimeout    int                    `json:"proxy_send_timeout,omitempty"`
+	ProxyBuffering      *bool                  `json:"proxy_buffering,omitempty"`
+	AppFireWall         []string               `json:"appfirewall"`
 	ProxyCache     CacheRef        `json:"proxy_cache"`
 	Limit          model.PathLimit `json:"limit"`
 	Auth           model.PathAuth  `json:"auth"`

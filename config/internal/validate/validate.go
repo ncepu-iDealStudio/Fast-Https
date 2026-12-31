@@ -666,6 +666,10 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 			return err
 		}
 
+		if err := validateLocationProxyOptions(typeStr, loc, where, i); err != nil {
+			return err
+		}
+
 		if err := validateLocationAuth(&loc.Auth, where, i); err != nil {
 			return err
 		}
@@ -798,6 +802,37 @@ func validateLocationHealthCheck(typeStr, proxyPass string, hc *model.ProxyHealt
 	for _, code := range hc.ExpectStatus {
 		if code < 100 || code > 599 {
 			return fmt.Errorf("%s: location[%d].health_check.expect_status contains invalid status code: %d", where, index, code)
+		}
+	}
+	return nil
+}
+
+// validateLocationProxyOptions 校验 location 级代理超时与缓冲开关（FEAT-002）。
+func validateLocationProxyOptions(typeStr string, loc *schema.Path, where string, index int) error {
+	if loc == nil {
+		return nil
+	}
+	if loc.ProxyConnectTimeout < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_connect_timeout must be >= 0, got %d", where, index, loc.ProxyConnectTimeout)
+	}
+	if loc.ProxyReadTimeout < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_read_timeout must be >= 0, got %d", where, index, loc.ProxyReadTimeout)
+	}
+	if loc.ProxySendTimeout < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_send_timeout must be >= 0, got %d", where, index, loc.ProxySendTimeout)
+	}
+	if typeStr != "proxy" {
+		if loc.ProxyConnectTimeout != 0 {
+			return fmt.Errorf("%s: location[%d].proxy_connect_timeout is only valid for type \"proxy\"", where, index)
+		}
+		if loc.ProxyReadTimeout != 0 {
+			return fmt.Errorf("%s: location[%d].proxy_read_timeout is only valid for type \"proxy\"", where, index)
+		}
+		if loc.ProxySendTimeout != 0 {
+			return fmt.Errorf("%s: location[%d].proxy_send_timeout is only valid for type \"proxy\"", where, index)
+		}
+		if loc.ProxyBuffering != nil {
+			return fmt.Errorf("%s: location[%d].proxy_buffering is only valid for type \"proxy\"", where, index)
 		}
 	}
 	return nil

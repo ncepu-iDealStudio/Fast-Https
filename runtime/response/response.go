@@ -43,11 +43,16 @@ type Response struct {
 	Headers    map[string]string
 	SetCookies []string
 	Body       []byte
-	// BodyReader 用于 HTTP/2 等不能直接写底层 socket 的流式大响应（如静态大文件）。
-	// 非空时由写出层流式拷贝并负责关闭，避免整文件读入内存（STA-005）。
+	// BodyReader 用于流式写出响应体（HTTP/2 静态大文件、反向代理 SSE / 无缓冲流式响应）。
+	// 非空时由写出层流式拷贝并负责关闭，避免整段正文缓存在内存（STA-005 / FEAT-002）。
 	BodyReader io.ReadCloser
-	// BodyLength > 0 时限制从 BodyReader 读取的最大字节数（用于 Range 响应）。
+	// BodyLength > 0 时表示已知固定响应体字节数（Range / Content-Length）；
+	// BodyStream 为 true 且 BodyLength <= 0 时表示未知总长度的流式响应（HTTP/1.1 走 chunked）。
 	BodyLength int64
+	// BodyStream 标记无缓冲实时流式响应（如 SSE 或 proxy_buffering=false），写出层每块立即刷新。
+	BodyStream bool
+	// StreamedBytes 记录写出层从 BodyReader 实际写出的正文字节数，供访问日志与指标统计。
+	StreamedBytes uint64
 }
 
 func ResponseInit() *Response {

@@ -65,6 +65,7 @@ func addSiteWriteCommands(root *cobra.Command) {
 	add.Flags().String("cache-zone", "", cli.T(
 		"启用代理缓存并指定主配置 cache 段里的缓存区名；留空表示不缓存",
 		"enable proxy caching with a cache zone name from the main config cache section; empty disables"))
+	registerProxyLocationFlags(add)
 
 	upd := &cobra.Command{
 		Use:   "update <name>",
@@ -117,6 +118,7 @@ func addSiteWriteCommands(root *cobra.Command) {
 	upd.Flags().String("symlink-policy", "", cli.T(
 		"静态根符号链接策略：check-at-load / reject / allow；传空表示回到默认",
 		"static root symlink policy: check-at-load / reject / allow; empty restores the default"))
+	registerProxyLocationFlags(upd)
 
 	del := &cobra.Command{
 		Use:          "delete <name>",
@@ -236,6 +238,10 @@ func collectAddInput(cmd *cobra.Command, live string, banned []string) (siteops.
 				v = nil
 			}
 			in.ZipSkipTypes = &v
+		}
+		var err error
+		if in.ProxyConnectTimeout, in.ProxyReadTimeout, in.ProxySendTimeout, in.ProxyBuffering, _, err = readProxyLocationFlags(cmd); err != nil {
+			return siteops.AddInput{}, err
 		}
 		return in, nil
 	}
@@ -359,8 +365,17 @@ func RunUpdate(cmd *cobra.Command, args []string) error {
 		in.SymlinkPolicy = &v
 		changed = true
 	}
+	if ct, rt, st, buf, ok, err := readProxyLocationFlags(cmd); err != nil {
+		return err
+	} else if ok {
+		in.ProxyConnectTimeout = ct
+		in.ProxyReadTimeout = rt
+		in.ProxySendTimeout = st
+		in.ProxyBuffering = buf
+		changed = true
+	}
 	if !changed {
-		return cli.UsageError(fmt.Errorf("update requires at least one of --listen, --server-name, --root, --proxy-pass, --tls, --ssl-certificate, --ssl-certificate-key, --zip, --zip-min-length, --zip-skip-types, --limit-*, --auth-*, --cache-zone, --symlink-policy"))
+		return cli.UsageError(fmt.Errorf("update requires at least one of --listen, --server-name, --root, --proxy-pass, --tls, --ssl-certificate, --ssl-certificate-key, --zip, --zip-min-length, --zip-skip-types, --limit-*, --auth-*, --cache-zone, --symlink-policy, --proxy-*-timeout, --proxy-buffering"))
 	}
 	// 确认放在参数校验之后：没写任何更新字段时直接报用法错误，不要让用户白确认一次。
 	if err := siteWriteYes(cmd, cli.T("更新站点 "+name, "update site "+name)); err != nil {
@@ -449,6 +464,51 @@ func readCacheZoneFlag(cmd *cobra.Command) (*string, bool) {
 	v, _ := cmd.Flags().GetString("cache-zone")
 	v = strings.TrimSpace(v)
 	return &v, true
+}
+
+func registerProxyLocationFlags(cmd *cobra.Command) {
+	cmd.Flags().Int("proxy-connect-timeout", 0, cli.T(
+		"代理建连与 TLS 握手超时（秒），0 表示沿用全局 proxy.upstream_timeout",
+		"proxy connect and TLS handshake timeout in seconds; 0 uses global proxy.upstream_timeout"))
+	cmd.Flags().Int("proxy-read-timeout", 0, cli.T(
+		"代理读上游响应空闲超时（秒），0 表示沿用全局 proxy.upstream_timeout",
+		"proxy upstream read idle timeout in seconds; 0 uses global proxy.upstream_timeout"))
+	cmd.Flags().Int("proxy-send-timeout", 0, cli.T(
+		"代理向上游发送请求写超时（秒），0 表示沿用全局 proxy.upstream_timeout",
+		"proxy upstream send write timeout in seconds; 0 uses global proxy.upstream_timeout"))
+	cmd.Flags().Bool("proxy-buffering", true, cli.T(
+		"是否缓冲上游响应（默认 true；false 时流式直通，text/event-stream 始终自动流式直通）",
+		"buffer upstream responses (default true; false streams immediately, text/event-stream always streams)"))
+}
+
+func readProxyLocationFlags(cmd *cobra.Command) (connectTimeout, readTimeout, sendTimeout *int, buffering *bool, changed bool, err error) {
+	f := cmd.Flags()
+	readTimeoutFlag := func(name string) (*int, error) {
+		if !f.Changed(name) {
+			return nil, nil
+		}
+		v, _ := f.GetInt(name)
+		if v < 0 {
+			return nil, cli.UsageError(fmt.Errorf("--%s must be >= 0", name))
+		}
+		changed = true
+		return &v, nil
+	}
+	if connectTimeout, err = readTimeoutFlag("proxy-connect-timeout"); err != nil {
+		return
+	}
+	if readTimeout, err = readTimeoutFlag("proxy-read-timeout"); err != nil {
+		return
+	}
+	if sendTimeout, err = readTimeoutFlag("proxy-send-timeout"); err != nil {
+		return
+	}
+	if f.Changed("proxy-buffering") {
+		v, _ := f.GetBool("proxy-buffering")
+		buffering = &v
+		changed = true
+	}
+	return
 }
 
 // ensureCacheZone 在写站点前确认缓存区已定义：站点只存区名，

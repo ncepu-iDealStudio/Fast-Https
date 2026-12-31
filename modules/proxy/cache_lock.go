@@ -71,6 +71,15 @@ func fetchCoalesced(cfg *listener.ListenCfg, pc *ProxyCache, ev *core.Event, key
 		if err != nil {
 			return nil, err
 		}
+		if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+			// 上游返回 text/event-stream 等流式响应：不进共享缓存，由 leader 独立流式写出，等待者各自回源。
+			return &coalescedResult{
+				status:    status,
+				firstLine: ev.RR.Res.FirstLine,
+				shareable: false,
+				leaderEv:  ev,
+			}, nil
+		}
 		releaseProxy(p)
 		cacheable := pc.cacheableResponse(ev.RR.Res, status)
 		if cacheable {
@@ -104,6 +113,11 @@ func fetchCoalesced(cfg *listener.ListenCfg, pc *ProxyCache, ev *core.Event, key
 		return true
 	}
 	if res.leaderEv == ev {
+		if ev.RR.Res != nil && ev.RR.Res.BodyReader != nil {
+			writeProxyResponse(ev)
+			logProxyAccess(ev, res.status, int(ev.RR.Res.StreamedBytes))
+			return true
+		}
 		compressResponse(cfg, ev)
 		logProxyAccess(ev, res.status, len(ev.RR.Res.Body))
 		writeProxyResponse(ev)

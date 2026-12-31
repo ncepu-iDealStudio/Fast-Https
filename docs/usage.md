@@ -224,8 +224,8 @@ fast-https site delete blog --yes
 
 - **site add**：`--domain` 必填，站点名由域名规范化得到；`--root` 或 `--proxy-pass` 二选一。同一域名可在不同端口分别建站。若默认文件已由该域名的启用站点使用，新站点名会附加端口，例如 `example.com-8081`。用 JSON 输出中的 `data.site_name` 确认实际名称。同域名端口重叠、文件名被其他站点占用或与停用站点重名时返回退出码 10。`--root` 必须是已存在的目录，不能含 `..`，也不能指向配置、证书、状态或日志目录。非 dry-run 在脚本/非终端中必须 `--yes`，在终端里会询问 `y/N`。新建站点默认开启 `br+gzip` 压缩（阈值 1 KB，跳过图片/音视频/字体/压缩包），见 6.4。
 - 多上游可用 `--proxy-pass '["http://a:80","http://b:80"]'`。同一组地址的协议和 URI 路径必须相同。桌面端在反代地址框中用空格分隔完整 URL。
-- **site update**：只允许 `--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`、`--ssl-certificate*`，以及主 location 上的高级配置 `--zip`、`--zip-min-length`、`--zip-skip-types`、`--limit-*`、`--auth-*`、`--cache-*`、`--symlink-policy`。内联在主配置 `http.server[]` 里的站点返回退出码 11。注释与未建模字段由补丁保留。
-- **site location**：`list / add / update / delete / set` 管理主 location 之外的路径（例如 `/api` 反代）；`add/update` 用 `--url`、`--type`、`--root`、`--proxy-pass`，所有写子命令在脚本/非终端中都需要 `--yes`，终端中会询问 `y/N`。主 location `/` 不允许删除。
+- **site update**：只允许 `--listen`、`--server-name`、`--root`、`--proxy-pass`、`--tls`、`--ssl-certificate*`，以及主 location 上的高级配置 `--zip`、`--zip-min-length`、`--zip-skip-types`、`--limit-*`、`--auth-*`、`--cache-*`、`--symlink-policy`、`--proxy-connect-timeout`、`--proxy-read-timeout`、`--proxy-send-timeout`、`--proxy-buffering`。内联在主配置 `http.server[]` 里的站点返回退出码 11。注释与未建模字段由补丁保留。
+- **site location**：`list / add / update / delete / set` 管理主 location 之外的路径（例如 `/api` 反代）；`add/update` 用 `--url`、`--type`、`--root`、`--proxy-pass`（`type=proxy` 时同样支持 `--proxy-*-timeout` 与 `--proxy-buffering`），所有写子命令在脚本/非终端中都需要 `--yes`，终端中会询问 `y/N`。主 location `/` 不允许删除。
 - **符号链接策略**：`site add/update` 的 `--symlink-policy` 取 `check-at-load`（默认）、`reject`、`allow`，只对 `local` 站点生效；`site update --symlink-policy=` 传空串表示删掉该键、回到默认。代理站点带此参数返回退出码 2。
 - **site disable / enable**：把 `<name>.json` 改名为 `<name>.json.disabled` 或改回（`include` 只加载 `*.json`）。`site list --json` 里停用站点为 `enabled: false`。
 - **site delete**：脚本/非终端中必须 `--yes`，终端中会询问 `y/N`。只删站点配置文件，不删内容目录、证书、私钥；配置仍留在版本快照里，可用 `config rollback` 找回。
@@ -318,6 +318,10 @@ Linux / macOS 上 `stop` 发送 `SIGTERM`，服务会关闭监听并等在途请
 | `proxy_upstream` | 使用 `policy` 选择轮询、加权轮询、最少连接或 IP 哈希。可设置 `max_fails` 与 `fail_timeout` 控制被动熔断 |
 | `proxy_pass` | `type: proxy` 时的上游地址，必须带 `http://` 或 `https://` |
 | `proxy_set_header` | 请求头改写，格式 `[{"HeaderKey": "X-Real-IP", "HeaderValue": "$remote_addr"}]` |
+| `proxy_connect_timeout` | `type: proxy` 建连与 TLS 握手超时（秒），`0` 或省略时用顶层 `proxy.upstream_timeout`（默认 20） |
+| `proxy_send_timeout` | `type: proxy` 向上游发送请求单次写超时（秒），`0` 或省略时用顶层 `proxy.upstream_timeout` |
+| `proxy_read_timeout` | `type: proxy` 读上游响应相邻两次读之间的空闲超时（秒），`0` 或省略时用顶层 `proxy.upstream_timeout` |
+| `proxy_buffering` | `type: proxy` 是否缓冲上游响应，默认 `true`；设为 `false` 时流式直通。`Content-Type: text/event-stream`（SSE）与 `X-Accel-Buffering: no` 始终自动流式直通 |
 | `proxy_cache` | 代理缓存，见 6.5 |
 | `zip` | 响应压缩，取值 `gzip`、`br`，可同时配置。旧配置里的 MIME 类型请从 `zip` 移除，仅需排除的类型放入 `zip_skip_types` |
 | `zip_min_length` | 最小压缩阈值（字节），`0` 表示不限制 |

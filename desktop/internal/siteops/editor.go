@@ -159,6 +159,20 @@ func planAdd(in SiteInput) ([][]string, error) {
 		// 缓存区随 site add 一起写入：区名写错时建站直接失败，不会留下半个站点。
 		add = append(add, "--cache-zone", zone)
 	}
+	if p.typ == "proxy" {
+		if in.ProxyConnectTimeout > 0 {
+			add = append(add, "--proxy-connect-timeout", strconv.Itoa(in.ProxyConnectTimeout))
+		}
+		if in.ProxyReadTimeout > 0 {
+			add = append(add, "--proxy-read-timeout", strconv.Itoa(in.ProxyReadTimeout))
+		}
+		if in.ProxySendTimeout > 0 {
+			add = append(add, "--proxy-send-timeout", strconv.Itoa(in.ProxySendTimeout))
+		}
+		if !proxyBufferingEnabled(in.ProxyBuffering) {
+			add = append(add, "--proxy-buffering=false")
+		}
+	}
 	if p.tls {
 		add = append(add, "--tls")
 	}
@@ -404,6 +418,13 @@ func fillAdvanced(d *SiteDetail, loc map[string]any) {
 	if zone, ok := loc["proxy_cache"].(string); ok {
 		d.CacheZone = strings.TrimSpace(zone)
 	}
+	d.ProxyConnectTimeout = cli.Int(loc, "proxy_connect_timeout")
+	d.ProxyReadTimeout = cli.Int(loc, "proxy_read_timeout")
+	d.ProxySendTimeout = cli.Int(loc, "proxy_send_timeout")
+	if _, exists := loc["proxy_buffering"]; exists {
+		b := cli.Bool(loc, "proxy_buffering")
+		d.ProxyBuffering = &b
+	}
 }
 
 // planUpdate 比较弹窗当前值与 site show 的原值，翻译成 site update 的参数。
@@ -508,7 +529,34 @@ func planAdvanced(cur SiteDetail, in SiteInput) ([]string, bool) {
 		changed = true
 	}
 
+	if strings.TrimSpace(in.Type) == "proxy" || strings.TrimSpace(in.Type) == "" && strings.TrimSpace(cur.Type) == "proxy" {
+		if cur.ProxyConnectTimeout != in.ProxyConnectTimeout {
+			args = append(args, "--proxy-connect-timeout", strconv.Itoa(in.ProxyConnectTimeout))
+			changed = true
+		}
+		if cur.ProxyReadTimeout != in.ProxyReadTimeout {
+			args = append(args, "--proxy-read-timeout", strconv.Itoa(in.ProxyReadTimeout))
+			changed = true
+		}
+		if cur.ProxySendTimeout != in.ProxySendTimeout {
+			args = append(args, "--proxy-send-timeout", strconv.Itoa(in.ProxySendTimeout))
+			changed = true
+		}
+		if proxyBufferingEnabled(cur.ProxyBuffering) != proxyBufferingEnabled(in.ProxyBuffering) {
+			if proxyBufferingEnabled(in.ProxyBuffering) {
+				args = append(args, "--proxy-buffering=true")
+			} else {
+				args = append(args, "--proxy-buffering=false")
+			}
+			changed = true
+		}
+	}
+
 	return args, changed
+}
+
+func proxyBufferingEnabled(v *bool) bool {
+	return v == nil || *v
 }
 
 // 新建站点时压缩与缓存区直接随 site add 写入，剩下的字段才需要补 site update。
@@ -535,7 +583,9 @@ func hasAdvanced(in SiteInput) bool {
 	return len(in.Zip) > 0 || in.ZipMinLength > 0 || len(in.ZipSkipTypes) > 0 ||
 		strings.TrimSpace(in.SymlinkPolicy) != "" ||
 		in.LimitRate > 0 || in.LimitBurst > 0 || in.LimitMem > 0 ||
-		in.LimitNodelay || in.AuthOn || strings.TrimSpace(in.CacheZone) != ""
+		in.LimitNodelay || in.AuthOn || strings.TrimSpace(in.CacheZone) != "" ||
+		in.ProxyConnectTimeout > 0 || in.ProxyReadTimeout > 0 || in.ProxySendTimeout > 0 ||
+		!proxyBufferingEnabled(in.ProxyBuffering)
 }
 
 // zipArgs 生成响应压缩参数。空列表用 --zip= 表示清除，

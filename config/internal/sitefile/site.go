@@ -52,9 +52,13 @@ type SiteLocation struct {
 	ZipMinLength *int `json:"zip_min_length,omitempty"`
 	// ZipSkipTypes 是跳过压缩的 MIME 类型；nil 表示不改，空列表表示删键回内置清单。
 	ZipSkipTypes *[]string        `json:"zip_skip_types,omitempty"`
-	Limit        *model.PathLimit `json:"limit,omitempty"`
-	Auth         *model.PathAuth  `json:"auth,omitempty"`
-	ProxyCache   string           `json:"proxy_cache,omitempty"`
+	Limit               *model.PathLimit `json:"limit,omitempty"`
+	Auth                *model.PathAuth  `json:"auth,omitempty"`
+	ProxyCache          string           `json:"proxy_cache,omitempty"`
+	ProxyConnectTimeout *int             `json:"proxy_connect_timeout,omitempty"`
+	ProxyReadTimeout    *int             `json:"proxy_read_timeout,omitempty"`
+	ProxySendTimeout    *int             `json:"proxy_send_timeout,omitempty"`
+	ProxyBuffering      *bool            `json:"proxy_buffering,omitempty"`
 }
 
 // 站点编辑接口保留单地址文本，多地址以 JSON 数组文本传给 CLI。

@@ -119,7 +119,12 @@ type SiteInput struct {
 	AuthRealm    string   `json:"authRealm"`
 	// CacheZone 是主配置 cache 段里的缓存区名；空串表示不启用缓存。
 	// 目录、容量与有效期都属于缓存区，站点只引用名字。
-	CacheZone string `json:"cacheZone"`
+	CacheZone           string `json:"cacheZone"`
+	ProxyConnectTimeout int    `json:"proxyConnectTimeout"`
+	ProxyReadTimeout    int    `json:"proxyReadTimeout"`
+	ProxySendTimeout    int    `json:"proxySendTimeout"`
+	// ProxyBuffering 表示是否缓冲上游响应；nil 或 true 为开启（默认），false 为无缓冲流式直通。
+	ProxyBuffering *bool `json:"proxyBuffering,omitempty"`
 	// Locations 是主 location 之外的额外路径，桌面端整体替换。
 	Locations []SiteLocation `json:"locations"`
 }
@@ -160,7 +165,11 @@ type SiteDetail struct {
 	AuthRealm    string   `json:"authRealm"`
 	// CacheZone 是主配置 cache 段里的缓存区名；空串表示不启用缓存。
 	// 目录、容量与有效期都属于缓存区，站点只引用名字。
-	CacheZone string `json:"cacheZone"`
+	CacheZone           string `json:"cacheZone"`
+	ProxyConnectTimeout int    `json:"proxyConnectTimeout"`
+	ProxyReadTimeout    int    `json:"proxyReadTimeout"`
+	ProxySendTimeout    int    `json:"proxySendTimeout"`
+	ProxyBuffering      *bool  `json:"proxyBuffering,omitempty"`
 	// Locations 是主 location 之外的额外路径，编辑弹窗按列表回填。
 	Locations []SiteLocation `json:"locations"`
 }

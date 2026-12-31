@@ -101,9 +101,13 @@ type redactedPathSnapshot struct {
 	ProxyPassPath  string           `json:"proxy_pass_path,omitempty"`
 	ProxySetHeader []Header         `json:"proxy_set_header,omitempty"`
 	ProxySSL       redactedProxySSL `json:"proxy_ssl"`
-	ProxyUpstream  ProxyUpstream    `json:"proxy_upstream"`
-	HealthCheck    ProxyHealthCheck `json:"health_check"`
-	AppFireWall    []string         `json:"appfirewall,omitempty"`
+	ProxyUpstream          ProxyUpstream    `json:"proxy_upstream"`
+	HealthCheck            ProxyHealthCheck `json:"health_check"`
+	ProxyConnectTimeout    int              `json:"proxy_connect_timeout,omitempty"`
+	ProxyReadTimeout       int              `json:"proxy_read_timeout,omitempty"`
+	ProxySendTimeout       int              `json:"proxy_send_timeout,omitempty"`
+	ProxyBufferingDisabled bool             `json:"proxy_buffering_disabled,omitempty"`
+	AppFireWall            []string         `json:"appfirewall,omitempty"`
 	ProxyCache     string           `json:"proxy_cache,omitempty"`
 	Limit          PathLimit        `json:"limit"`
 	AuthEnabled    bool             `json:"auth_enabled"`
@@ -231,9 +235,13 @@ func CanonicalRedactedConfig(cfg *Fast_Https) ([]byte, error) {
 							ServerName:         strings.TrimSpace(p.ProxySSL.ServerName),
 							InsecureSkipVerify: p.ProxySSL.InsecureSkipVerify,
 						},
-						ProxyUpstream: p.ProxyUpstream,
-						HealthCheck:   p.HealthCheck,
-						AppFireWall:   sortedTrimmed(p.AppFireWall),
+						ProxyUpstream:          p.ProxyUpstream,
+						HealthCheck:            p.HealthCheck,
+						ProxyConnectTimeout:    p.ProxyConnectTimeout,
+						ProxyReadTimeout:       p.ProxyReadTimeout,
+						ProxySendTimeout:       p.ProxySendTimeout,
+						ProxyBufferingDisabled: p.ProxyBufferingDisabled,
+						AppFireWall:            sortedTrimmed(p.AppFireWall),
 						ProxyCache:    p.ProxyCache,
 						Limit:         p.Limit,
 						AuthEnabled:   !p.Auth.IsZero(),

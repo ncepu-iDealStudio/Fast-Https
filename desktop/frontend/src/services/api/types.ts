@@ -33,6 +33,11 @@ export interface SiteInput {
   authRealm: string;
   /** 主配置 cache 段里的缓存区名；空串表示不启用缓存。 */
   cacheZone: string;
+  /** location 级代理超时（秒，0 沿用全局 proxy.upstream_timeout）与缓冲开关。 */
+  proxyConnectTimeout?: number;
+  proxyReadTimeout?: number;
+  proxySendTimeout?: number;
+  proxyBuffering?: boolean;
   /** 主 location 之外的额外路径（/api 反代、/static 子目录）。 */
   locations: SiteLocation[];
 }

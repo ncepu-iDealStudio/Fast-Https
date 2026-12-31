@@ -51,7 +51,7 @@ Fast-Https 已经能当一台小型 Web 服务器用：多端口监听、静态�
 | 运行计数 | `stub_status` 看连接和请求 | 本机回环 JSON 快照含连接、请求、2xx/3xx/4xx/5xx、耗时直方图和上游失败计数。`status` 仍只回答进程是否存活。限流与黑名单拒绝次数仍在进程内 `Snapshot` | 已落地自有接口。不做 Nginx 兼容文本 |
 | 上游故障转移 | 多个地址，拨号失败试下一个 | 支持多地址轮询、拨号失败切换和手动摘除。发送后仅允许幂等请求在部分故障下重试 | 暂无权重调度 |
 | 重写引擎 | `rewrite` 正则替换，`last` / `break`，多种状态码 | 只有固定 301 | 暂缓完整引擎。301 保持现状 |
-| 代理超时和缓冲 | `proxy_connect_timeout`、`proxy_read_timeout`、缓冲开关 | 连接建立后有固定 20 秒读写 deadline，不能按 location 配置；拨号本身没有超时，上游不响应时受操作系统 TCP 超时约束 | 完整配置暂缓；拨号超时应单独补 |
+| 代理超时和缓冲 | `proxy_connect_timeout`、`proxy_read_timeout`、缓冲开关 | 支持顶层 `proxy.upstream_timeout`（默认 20 秒）及按 location 的 `proxy_connect_timeout`、`proxy_send_timeout`、`proxy_read_timeout` 与 `proxy_buffering`；`text/event-stream`（SSE）与 `proxy_buffering: false` 增量流式直通 | 已落地 |
 | 可信代理和真实 IP | `real_ip`、`set_real_ip_from` | 限流和黑名单使用连接上的地址，前面挂 CDN 或负载均衡时所有客户端会被认成同一个 IP | 有反代层时必须做，纯直连可等 |
 | 代理缓存 | `proxy_cache`、过期、陈旧响应、清理 | 缓存区在主配置 `cache` 段定义（目录/容量/有效期），站点用 `proxy_cache` 引用区名；键固定 `$host$request_uri` 并带区名前缀。已支持状态码到有效期的匹配、命中回放、只缓存 GET/HEAD、`Set-Cookie` 剥离与 `max_size` 软上限。仍缺 `proxy_cache_lock` 请求合并和 purge 接口 | 按需补缺项，不整体重写 |
 | 证书自动申请 | 常配合外部 ACME 客户端 | `acme` 配置段内置 ACME：后台申请与续期、签发成功热替换、失败回落自签。只实现 `http-01` 与 `tls-alpn-01` | 已落地。`dns-01`（通配符）仍用外部客户端 |

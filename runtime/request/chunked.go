@@ -160,7 +160,7 @@ func ReadChunked(initial []byte, readMore func() ([]byte, error), max int) ([]by
 			return nil, ErrChunkedBody
 		}
 		if n == 0 {
-			if err := consumeChunkTrailers(buf, readMore); err != nil {
+			if _, err := ConsumeChunkTrailers(buf, readMore); err != nil {
 				return nil, err
 			}
 			return out.Bytes(), nil
@@ -242,32 +242,33 @@ func isTokenChar(b byte) bool {
 	return false
 }
 
-// consumeChunkTrailers 消费终止块 "0\r\n" 之后的可选 trailer 头与结束空行 "\r\n"。
+// ConsumeChunkTrailers 消费终止块 "0\r\n" 之后的可选 trailer 头与结束空行 "\r\n"，
+// 并返回结束空行之后尚未消费的剩余字节（供上游连接池判断是否存在多余尾随数据）。
 // 每次追加与每行切分均检查累计长度，防止单次大读取绕过 maxChunkTrailerSize（RT-003）。
-func consumeChunkTrailers(buf []byte, readMore func() ([]byte, error)) error {
+func ConsumeChunkTrailers(buf []byte, readMore func() ([]byte, error)) ([]byte, error) {
 	total := 0
 	for {
 		for !bytes.Contains(buf, []byte("\r\n")) {
 			if total+len(buf) > maxChunkTrailerSize {
-				return ErrChunkedBody
+				return nil, ErrChunkedBody
 			}
 			more, err := readMore()
 			if err != nil || len(more) == 0 {
-				return ErrChunkedBody
+				return nil, ErrChunkedBody
 			}
 			buf = append(buf, more...)
 			if total+len(buf) > maxChunkTrailerSize {
-				return ErrChunkedBody
+				return nil, ErrChunkedBody
 			}
 		}
 		line, rest, _ := bytes.Cut(buf, []byte("\r\n"))
 		buf = rest
 		if len(line) == 0 {
-			return nil
+			return buf, nil
 		}
 		total += len(line) + 2
 		if total > maxChunkTrailerSize || bytes.ContainsAny(line, "\r\n") || !isValidTrailerLine(line) {
-			return ErrChunkedBody
+			return nil, ErrChunkedBody
 		}
 	}
 }
