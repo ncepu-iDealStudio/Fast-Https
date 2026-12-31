@@ -1,4 +1,49 @@
-# Fast-Https 安全防护体系建设、实测证据与后续演进报告
+# Fast-Https Web 防火墙安全防护报告
+
+> **文档定位**：本文是 Fast-Https 项目的唯一正式 Web 防火墙安全防护技术文档，整合了安全架构、防护机制、技术来源、实测证据与测试人员验收说明，采用长期累计维护模式。当前对应基线：`ncepu-iDealStudio/Fast-Https` `develop`（GuardianWAF `v0.7.0`，Go `1.27.5`，2026-12-31）。
+
+## 防护能力总表（以当前源码与实测为准）
+
+| 安全风险 | 防护机制 | 技术来源 | 当前验证状态 | 实测证据 |
+| :--- | :--- | :--- | :--- | :--- |
+| **SQL 注入** (`sqli`) | GuardianWAF v0.7.0 `sqli` 词法/规则评分检测 + `enforce`/`monitor`/`disabled` 裁决 | [MITRE CWE-89](https://cwe.mitre.org/data/definitions/89.html) · [GuardianWAF v0.7.0](https://github.com/GuardianWAF/GuardianWAF) | 组件层已验证（score=55）；H1/H2 服务层已验证；真实渗透/独立 QA 待签收 | `modules/appfirewall/core_detectors_regression_test.go` · [`security-evidence/`](./security-evidence/README.md) |
+| **跨站脚本** (`xss`) | GuardianWAF v0.7.0 `xss` 检测 + `document.go` 合法 `text/plain` JSON 文档复核（`document_rechecked`） | [MITRE CWE-79](https://cwe.mitre.org/data/definitions/79.html) · [GuardianWAF v0.7.0](https://github.com/GuardianWAF/GuardianWAF) | 组件层已验证（score=95）；H1/H2 服务层与文档复核已验证；独立 QA 待签收 | `modules/appfirewall/core_detectors_regression_test.go` · `document_test.go` |
+| **命令注入** (`cmdi`) | GuardianWAF v0.7.0 `cmdi` 单检测器隔离评分与阻断 | [MITRE CWE-78](https://cwe.mitre.org/data/definitions/78.html) · [GuardianWAF v0.7.0](https://github.com/GuardianWAF/GuardianWAF) | 组件层已验证（score=75）；H1/H2 服务层已验证；独立 QA 待签收 | `modules/appfirewall/core_detectors_regression_test.go` |
+| **本地文件包含 / 路径穿越** (`lfi`) | GuardianWAF `lfi` 检测 + `modules/static` 路径规范化与隐藏文件拒绝 | [MITRE CWE-22](https://cwe.mitre.org/data/definitions/22.html) · [OWASP CRS](https://github.com/coreruleset/coreruleset) | 组件层单检测器隔离已验证（score=155，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **服务端请求伪造** (`ssrf`) | GuardianWAF `ssrf` 语义/元数据地址检测 | [MITRE CWE-918](https://cwe.mitre.org/data/definitions/918.html) · [PortSwigger SSRF](https://portswigger.net/web-security/ssrf) | 组件层单检测器隔离已验证（score=160，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **XML 外部实体** (`xxe`) | GuardianWAF `xxe` DOCTYPE/ENTITY 检测 | [MITRE CWE-611](https://cwe.mitre.org/data/definitions/611.html) · [PortSwigger XXE](https://portswigger.net/web-security/xxe) | 组件层单检测器隔离已验证（score=270，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **模板注入** (`ssti`) | GuardianWAF `ssti` 模板表达式检测 | [MITRE CWE-1336](https://cwe.mitre.org/data/definitions/1336.html) · [PortSwigger SSTI](https://portswigger.net/web-security/server-side-template-injection) | 组件层单检测器隔离已验证（score=115，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **NoSQL 注入** (`nosqli`) | GuardianWAF `nosqli` 操作符注入检测 | [MITRE CWE-943](https://cwe.mitre.org/data/definitions/943.html) · [PortSwigger NoSQLi](https://portswigger.net/web-security/nosql-injection) | 组件层单检测器隔离已验证（score=70，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **LDAP 注入** (`ldapi`) | GuardianWAF `ldapi` 过滤器通配符注入检测 | [MITRE CWE-90](https://cwe.mitre.org/data/definitions/90.html) | 组件层单检测器隔离已验证（score=130，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **开放重定向** (`openredirect`) | GuardianWAF `openredirect` 外链跳转检测 | [MITRE CWE-601](https://cwe.mitre.org/data/definitions/601.html) | 组件层单检测器隔离已验证（score=120，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **HTTP 请求走私** (`smuggling`) | 协议层 `runtime/request` 严格解析 + GuardianWAF `smuggling` TE/CL 冲突检测 | [RFC 9112 §6.3](https://datatracker.ietf.org/doc/html/rfc9112#section-6.3) · [MITRE CWE-444](https://cwe.mitre.org/data/definitions/444.html) | 协议层与组件层隔离已验证（score=100，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` · `runtime/request/chunked_spec_test.go` |
+| **CRLF 注入** (`crlf`) | GuardianWAF `crlf` 响应拆分检测 + 安全日志路径控制字符清理 | [MITRE CWE-113](https://cwe.mitre.org/data/definitions/113.html) | 组件层隔离已验证（score=75，0 误报）；日志清洗 Fuzz 已通过 | `modules/appfirewall/extended_detectors_regression_test.go` · `log_path_test.go` |
+| **GraphQL 资源风险** (`graphql`) | GuardianWAF `graphql` 深度嵌套与内省查询检测 | [MITRE CWE-400](https://cwe.mitre.org/data/definitions/400.html) | 组件层隔离已验证（score=60，0 误报）；独立 QA 待签收 | `modules/appfirewall/extended_detectors_regression_test.go` |
+| **热重载策略一致性与配置摘要** | 原子指针切换 + 在途引用计数 + 双层无效配置拒载 + `/runtime` 脱敏 `server.config_sha256` | [Caddy Admin API](https://caddyserver.com/docs/api) · [NGINX Control](https://nginx.org/en/docs/control.html) | 真实 Linux 服务进程两轮四阶段（32 观测点）已通过 | `tests/client_test/waf_reload_e2e_test.go` · `config/internal/model/digest_test.go` |
+| **请求追踪与安全事件归因** | 可选 `security.request_id_header` + 服务端 UUID v4 + `ReplaceHeaderFold` 防缓存泄露 + `tools/wafhealth` | [雷池 SafeLine](https://github.com/chaitin/SafeLine) | H1/H2、防伪造、405、内部改写与 16 并发 `-race` 已通过 | `modules/appfirewall/request_id_correlation_test.go` · `tools/wafhealth/` |
+
+> **防护与验收边界说明**：`tools/loadlab/waf_coverage.py` 统计保护与分母 `13` 保持不变；组件级/服务级已审查无害回归不替代具备明确授权的真实渗透验收与独立 QA 签收。网络层抗 DDoS、WebSocket 升级后数据帧与纯 TCP 流量不在应用层 WAF 覆盖范围内。
+
+```text
+外部请求 (HTTP/1.1 & HTTP/2)
+   ↓
+连接级黑名单 / 全局限流 (modules/safe) → [建连阶段拒连，无 X-Request-ID]
+   ↓
+HTTP 解析与大小校验 (runtime/request) → [413/431 前置拒绝，无 X-Request-ID]
+   ↓
+EventHandler 生成服务端唯一 RequestID (core/event.go)
+   ↓
+Location 路由 / 内部改写循环 → 路由限流 (429) → 方法限制 (405) → Basic 认证 (401)
+   ↓
+WAF 安全检测 (modules/appfirewall: GuardianWAF v0.7.0 + document.go 复核)
+   ├── disabled → 零开销直接放行
+   ├── monitor  → 记录 safe.log (waf_monitor + request_id) 并放行
+   └── enforce  → 达阈值写 safe.log (waf_block + request_id) 返回 403（后端收达 0）
+   ↓
+静态资源 / 反向代理响应出口 → 补齐安全头 & 可选覆盖 X-Request-ID → 写入 access.log
+```
+
+---
 
 **作者**：马曦晨（GoLang-King）  
 **文档版本**：v2.0  
@@ -29,31 +74,6 @@
 
 ---
 
-## 2. 本人职责及工作范围
-
-根据 2026-12-19 项目组会分工与仓库实际提交记录，本人（马曦晨 / GoLang-King）担任 Fast-Https 项目的 **WAF 与应用安全建设负责人** 及 **竞品调研负责人**。为确保工程贡献归属客观准确，下表严格区分本人实际交付与团队其他成员已有能力。
-
-### 2.1 本人负责并已合入的工作范围
-
-| PR 编号 | 合并 Commit | 所属模块与职责范围 | 核心交付内容 |
-| --- | --- | --- | --- |
-| PR #18 | `ba8db6c` | WAF 引擎、HTTP 协议安全、限流与 ACL、CLI/桌面端 | GuardianWAF `v0.6.0`→`v0.7.0` 升级（13 检测器）、修复 `monitor` 失效与反写测试、per-location 策略隔离、阈值/灵敏度/排除规则、引用计数热重载、日志脱敏与 `/runtime` `waf` 统计、S-12a/S-12b/IPv4-IPv6 归一化、S-01a/b/c & S-06a & S-08a & S-22a、CLI `config waf` + 桌面端 GUI + 双语 i18n |
-| PR #21 | `91c5397` | 日志安全、观测工具、回归验证、依赖加固 | WAF 安全日志 UTF-8 有效且 `<=256` 字节截断 + 控制字符/Unicode 行分隔符过滤 + Fuzz、离线健康摘要工具 `tools/wafhealth`、51 次跨模式良性回归、Go 1.27.5 与 `x/net` 依赖加固 |
-| PR #56 | `a04a0c1` | 跨平台构建修复 | 补齐非 Windows 平台 `windowsReservedPath` 空实现（`runtime/request/normalize_other.go`），恢复 Linux/macOS 编译 |
-| PR #57 | `2a2d3c2` | WAF 真实 IP 提取对齐 | 对齐 `SAFE-006`，使 WAF `clientIP` 支持 `real_ip_header` 与 `set_real_ip_from`，保持非受信伪造拦截与 XFF 非法项中止 |
-| PR #58 | `9a67cd1` | WAF 排除路径防绕过加固 | 规范化 WAF 排除路径，封堵 `//`、`/.`、`/a/..`、`?`、`\`、控制字符等根路径全局免检绕过变体 |
-| PR #59 | `19a94bd` | 竞品深度调研与演进规划 | 交付《Fast-Https 竞品深度调研与差异化技术演进报告》v2.0 |
-| PR #60 | `f9fc088` | 独立安全验证与证据库 | 新增本地隔离验证工具 `tools/wafverify` 与真实攻击拦截证据库 `docs/research/security-evidence/`（60/60 PASS、8 张高清截图、SHA256 清单） |
-
-### 2.2 团队其他成员已有能力（仅作上下文引用，不计入本人新增）
-
-- **真实 IP 公共模块（SAFE-006）**：`modules/safe/realip.go` 由团队成员 `yechen653` 实现；本人在 PR #57 中将 WAF 的客户端 IP 提取逻辑与其对齐，未重复造轮子。
-- **多上游负载均衡与被动熔断（FEAT-001）**：由团队反代与核心路由成员实现，构成反向代理上游容错基础。
-- **TLS 协议与密码套件配置（CFG-015）**：`ssl_protocols`、`ssl_ciphers` 及上游 TLS 证书校验由团队网络与配置成员维护。
-- **Windows 保留设备名路径拦截**：`runtime/request/normalize_windows.go` 中的 Windows 设备名及尾点/尾空格拦截由团队成员 `yaoguo` 提交；本人在 PR #56 中补充了非 Windows 构建标签文件以修复跨平台编译。
-- **控制面覆盖层与运维生态**：`modules/safe/control.go` 控制面热更新接口、智能运维 Agent、FHS 日志轮转（PR #51）及桌面端运行监控面板由团队其他成员负责维护，本人在加固过程中严格保持上述接口兼容。
-
----
 
 ## 3. 安全威胁模型
 
@@ -293,7 +313,7 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
    - 按 UTF-8 rune 边界截断至总长 `<= 256` 字节（含截断标记），避免切断中文字符引发下游 JSON 解析异常。该不变量经 `FuzzWAFLogPathInvariants` 连续模糊测试 77,286 次（3s）/ 210,884 次（10s）零违规。
 2. **单 IP 限频防日志洪水**：
    - 按“源 IP + 事件类型”维度每秒最多写 20 条。键仍保留时，下一次换窗口并写出日志可携带此前抑制数 `suppressed_prev_sec`；满表未接纳的新键不承诺有逐键抑制摘要。
-   - **2026-12-29 增量（LOG-003，评审中）**：4,096 槽满后，同一秒窗口至多清理一次；相隔至少两个秒窗口未更新的槽可回收，仍满则抑制新键日志，不改变 WAF 放行/阻断、事件字段或配置。满表已有键微基准中位数 36,521 → 56.17 ns/op；单键 45.57 → 48.29 ns/op，四组均 0 B/op。只测限频记账，不是站点吞吐提升。详见[原始逐轮数据](./waf-log-window-20261229.csv)。
+   - **2026-12-29 增量（LOG-003，评审中）**：4,096 槽满后，同一秒窗口至多清理一次；相隔至少两个秒窗口未更新的槽可回收，仍满则抑制新键日志，不改变 WAF 放行/阻断、事件字段或配置。满表已有键微基准中位数 36,521 → 56.17 ns/op；单键 45.57 → 48.29 ns/op，四组均 0 B/op。只测限频记账，不是站点吞吐提升。详见[原始逐轮数据](./benchmark-data/waf-log-window-20261229.csv)。
 3. **无高基数 `/runtime` `waf` 统计分段（`modules/appfirewall/stats.go`）**：
    - 仅使用固定维度原子计数器，不按 URL 或客户端 IP 建表，暴露 `enabled`、`mode`、`block_threshold`、`log_threshold`、`detectors`、`exclusions_count`、`policy_engines`、`inspected_total`、`blocked_total`、`monitored_total`、`logged_total`、`passed_total` 及固定 13 键的 `by_detector`。
 4. **离线健康摘要工具 `tools/wafhealth`（PR #21）**：
@@ -561,21 +581,6 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
 
 ---
 
-## 15. Git 贡献与 PR 索引
-
-以下为本人在上游仓库 `https://github.com/ncepu-iDealStudio/Fast-Https` 中已合入 `develop` 分支的全部 7 个 PR 追溯记录：
-
-| PR 编号 | PR 链接 | 合并 Commit SHA | 主题摘要 | 核心变更文件 |
-| --- | --- | --- | --- | --- |
-| PR #18 | [ncepu-iDealStudio/Fast-Https#18](https://github.com/ncepu-iDealStudio/Fast-Https/pull/18) | `ba8db6c` | WAF 引擎升级重构、协议安全与限流加固、全栈配置同步 | `modules/appfirewall/{waf,mapping,adapter,stats}.go`、`modules/safe/{counts,limit,safe,blacklist}.go`、`runtime/request/{parse,normalize}.go`、`runtime/events/{events,events_h2}.go`、`config/internal/model/waf.go`、`cmd/internal/configcmd/waf.go`、`desktop/internal/configops/editor.go` |
-| PR #21 | [ncepu-iDealStudio/Fast-Https#21](https://github.com/ncepu-iDealStudio/Fast-Https/pull/21) | `91c5397` | 日志 UTF-8 截断与 Fuzz、离线工具 `wafhealth`、良性回归与依赖加固 | `modules/appfirewall/{adapter.go,log_path_test.go,benign_corpus_test.go}`、`tools/wafhealth/{main.go,main_test.go}`、`go.mod`、`go.sum` |
-| PR #56 | [ncepu-iDealStudio/Fast-Https#56](https://github.com/ncepu-iDealStudio/Fast-Https/pull/56) | `a04a0c1` | 修复非 Windows 平台 `windowsReservedPath` 缺失导致的编译失败 | `runtime/request/normalize_other.go` |
-| PR #57 | [ncepu-iDealStudio/Fast-Https#57](https://github.com/ncepu-iDealStudio/Fast-Https/pull/57) | `2a2d3c2` | 对齐 `SAFE-006`，WAF 客户端 IP 支持 `real_ip_header` 与 `set_real_ip_from` | `modules/appfirewall/adapter.go`、`modules/appfirewall/realip_test.go` |
-| PR #58 | [ncepu-iDealStudio/Fast-Https#58](https://github.com/ncepu-iDealStudio/Fast-Https/pull/58) | `9a67cd1` | 规范化 WAF 排除路径，封堵根路径全局免检绕过变体 | `config/internal/model/waf.go`、`config/internal/model/waf_test.go`、`modules/appfirewall/mapping.go` |
-| PR #59 | [ncepu-iDealStudio/Fast-Https#59](https://github.com/ncepu-iDealStudio/Fast-Https/pull/59) | `19a94bd` | 《Fast-Https 竞品深度调研与差异化技术演进报告》v2.0 | `docs/research/Fast-Https-竞品调研与技术演进报告.md` |
-| PR #60 | [ncepu-iDealStudio/Fast-Https#60](https://github.com/ncepu-iDealStudio/Fast-Https/pull/60) | `f9fc088` | 本地隔离验证工具 `tools/wafverify` 与真实攻击拦截证据库 | `tools/wafverify/{main.go,main_test.go,README.md}`、`docs/research/security-evidence/**` |
-
----
 
 ## 16. 后续建设路线图
 
@@ -610,8 +615,8 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
 | [`security-evidence/logs/safe.log`](./security-evidence/logs/safe.log) | 实测过程产生的真实脱敏安全日志（28 行 JSONL） | `632e0b6fe1e37bda` |
 | [`security-evidence/logs/backend_received.jsonl`](./security-evidence/logs/backend_received.jsonl) | 模拟后端实际接收请求记录（34 行，0 条 `enforce` 攻击） | `f23a32fb2e1f2975` |
 | [`security-evidence/environment/env.json`](./security-evidence/environment/env.json) | 运行环境、版本、CPU 与 WAF 配置快照 | `0593e591baa96059` |
-| [`Fast-Https-竞品调研与技术演进报告.md`](./Fast-Https-竞品调研与技术演进报告.md) | 竞品深度调研与差异化演进报告 v2.0（PR #59） | — |
-| [`Fast-Https-公开漏洞防护映射.csv`](./Fast-Https-公开漏洞防护映射.csv) | 50 项公开安全公告防护覆盖映射表（PR #21） | — |
+| [`Fast-Https-竞品调研报告.md`](./Fast-Https-竞品调研报告.md) | 竞品调研与技术演进正式报告（整合归档） | — |
+| [`Fast-Https-公开漏洞防护映射.csv`](./benchmark-data/Fast-Https-公开漏洞防护映射.csv) | 50 项公开安全公告防护覆盖映射表（PR #21） | — |
 
 ### 17.2 外部标准、规范与安全公告参考
 
@@ -629,16 +634,6 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
 
 > **基线声明**：本节在 V7 既有报告基础上累计维护，对应 `ncepu-iDealStudio/Fast-Https` `develop` 最新提交 `78fe905ae0f3d3fedb5e8ab9c68acb397d9927e6`（GuardianWAF `v0.7.0`，Go `1.27.5`）。所有结论严格区分组件层、服务层、真实授权攻击案例层与独立 QA 签收层，不修改 `tools/loadlab/waf_coverage.py` 的统计保护（分母保持 13）。
 
-### V8.1 V8.0 实际工程贡献索引（全部经个人 Fork 原子化 PR 合入 `develop`）
-
-| 序号 | PR | 类型 | 作者提交 SHA | 合并提交 SHA | 变更文件 | 核心工程价值 | 合并后复测 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | [#84](https://github.com/ncepu-iDealStudio/Fast-Https/pull/84) | `docs` | `dbbef15` | `48a6e56` | `docs/product-design-latest.md` | 校准 Rewrite、可信代理/真实 IP、`/runtime` 快照三处过期边界描述并消除全文矛盾 | `git diff --check` PASS |
-| 2 | [#85](https://github.com/ncepu-iDealStudio/Fast-Https/pull/85) | `test` | `5acb592` | `776c5eb` | `modules/appfirewall/core_detectors_regression_test.go` | 新增 SQLi/XSS/CMDi 单检测器隔离、PR #64 文档复核区分与真实 H1/H2 服务级 36 点回归测试 | `go test -race` PASS (1.334s) |
-| 3 | [#87](https://github.com/ncepu-iDealStudio/Fast-Https/pull/87) | `test` | `6f2410f` | `65c8c06` | `tests/client_test/waf_reload_e2e_test.go` | 新增真实 Linux 服务进程 WAF 跨模式四阶段热重载 E2E（双层无效配置拒载 + 两轮独立启动 + H1/H2 共 32 点） | `FASTHTTPS_E2E_WAF_RELOAD=1` PASS (2.920s) |
-| 4 | [#88](https://github.com/ncepu-iDealStudio/Fast-Https/pull/88) | `test` | `86c23f2` | `78fe905` | `modules/appfirewall/benign_corpus_test.go` | 扩充合法业务误报回归语料（9 类→18 类，单模式 17→35 组合，合计 105 子测试，0 误报） | `go test -race` PASS (1.451s) |
-
-> **关于 `fix(waf)` 说明**：本轮在 `sqli`/`xss`/`cmdi` 回归、服务级跨模式热重载及 18 类合法业务对照中均**未发现新的产品行为偏差**（所有断言首次在既有生产代码上即按契约通过），遵循“原本正确的行为记为已有能力、不人为制造缺陷”原则，未提交多余生产代码改动。
 
 ### V8.2 首批三类核心防护原理、源码归属与分层判定
 
@@ -705,3 +700,83 @@ WAF 不能替代协议解析层的严谨性。针对 `docs/develop/plans/securit
   - 结合 V8.0 `sqli`(55) · `xss`(95) · `cmdi`(75)，**13/13 类检测器均具备同一版本单检测器隔离回归与正常业务对照**；全部 13 类的**独立授权真实渗透案例层**与**独立 QA 签收层**仍如实保留未验收/待签收状态，不修改 `tools/loadlab/waf_coverage.py` 保护。
 - **6. GitHub 工作留痕**：PR [#94](https://github.com/ncepu-iDealStudio/Fast-Https/pull/94)（`cdf58f0` → 合并 `e87f333`），合并后 `go test -race ./modules/appfirewall/...` 全绿（1.688s）。
 - **7. 最终结论**：**组件层已验证（13/13）；服务层首批 3 类已验证；独立授权攻击案例与独立 QA 签收待补齐**。
+
+
+---
+
+## 附录：测试人员验收说明（原测试交接手册整合）
+
+> 原独立《测试交接与攻击验证手册》的全部有效验收步骤、日志核对方式、截图要求与独立 QA 签收模板已整合至此节，不再单独维护第三份报告。
+
+### 1. 测试环境要求与配置准备
+
+- **运行环境**：Linux / Windows 本地隔离回环环境（`127.0.0.1`），Go `1.27.5`（与 `go.mod` 一致），切勿对生产环境或未授权外部目标执行测试。
+- **端口要求**：执行服务级热重载 E2E 时需确保 `127.0.0.1:9088`（`/runtime` 快照端口）空闲；测试均在独立 `t.TempDir()` 运行，不修改仓库 `config/fast-https.json`。
+- **防护与追踪配置示例**：
+```json
+{
+  "security": {
+    "request_id_header": true
+  },
+  "waf": {
+    "mode": "enforce",
+    "detectors": ["sqli", "xss", "cmdi"],
+    "block_threshold": 50,
+    "log_threshold": 25
+  }
+}
+```
+
+### 2. 一键验收命令
+
+```bash
+# 1. 验证 P0-01 脱敏配置摘要（单元测试 + 敏感泄露检查 + 并发 + 性能基准）
+go test -race -v ./config/internal/model -run "TestEffectiveConfigSHA256|TestCanonicalRedactedConfig"
+go test -bench=BenchmarkEffectiveConfigSHA256 -benchmem ./config/internal/model
+go test -race -v ./runtime/metrics -run TestSnapshotIncludesConfigSHA256AndRetainsOnFailure
+
+# 2. 验证真实 Linux 服务级 WAF 四阶段跨模式热重载 + 配置摘要一致性（两轮独立启动，32 观测点）
+FASTHTTPS_E2E_WAF_RELOAD=1 \
+FASTHTTPS_WAF_RELOAD_EVIDENCE_DIR=/tmp/fasthttps-reload-evidence \
+go test -timeout 60s -v -count=1 ./tests/client_test -run TestWAFServiceCrossModeReloadE2E
+
+# 3. 验证 P0-02 可选 X-Request-ID 回传、防伪造/防缓存泄露及 safe.log/access.log 关联
+go test -race -v ./modules/appfirewall -run TestRequestIDCorrelationAcrossH1H2AndModes
+
+# 4. 验证全部 13 类检测器单检测器隔离回归与 18 类合法业务零误报
+go test -race -v ./modules/appfirewall -run "TestCoreDetectors|TestRemainingTenDetectorsRegression|TestWAFBenignCorpus"
+
+# 5. 使用 tools/wafhealth 按 X-Request-ID 离线定位安全裁决
+go run ./tools/wafhealth --request-id "<X-Request-ID>" < /tmp/fasthttps-reload-evidence/round_1/safe.log.jsonl
+
+# 6. 验证安全日志限频每窗口单次清理微基准（LOG-003）
+go test -run '^$' -bench '^BenchmarkWAFLogBookkeeping$' -benchmem ./modules/appfirewall
+```
+
+![LOG-003 实际测试输出、计时与结构化日志记录](./benchmark-data/waf-log-window-20261229.png)
+
+### 3. 预期裁决、日志核对与截图提交要求
+
+- **三模式预期裁决**：
+  - `disabled`：不检测，请求到达模拟后端且正文 SHA-256 一致；
+  - `monitor`：`safe.log` 记录 `event_type="waf_monitor"`、`blocked=false`，请求仍转发至后端；
+  - `enforce`：命中阈值返回 `403`，`safe.log` 记录 `event_type="waf_block"`、`blocked=true`、`detectors` 与 `request_id`，模拟后端收达为 `0`（须附同时间窗前后正常请求到达证明，排除后端不可用）。
+- **四阶段热重载核对**：`A_monitor (gen=0)` → `B_enforce (gen=1, config_sha256 变化)` → `C_invalid (CLI 退出码非 0 且直接 SIGINT 后 reload_failed_total 递增、gen 与 config_sha256 保持 B)` → `D_restore (gen=2, config_sha256 还原为 A)`。
+- **独立 QA 截图命名规范**：`测试编号_证据编号_测试模式_YYYYMMDD.png`（需覆盖测试环境与版本、配置、客户端响应、安全日志、后端未收达证明及正常业务放行证明；失败用例须如实提交失败截图）。
+
+### 4. 独立测试人员验收签收表
+
+| 验收编号 | 验收项目 | 开发自测状态 | 独立 QA 结论 | 独立 QA 签字 / 日期 | 缺件或失败说明 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| QA-01 | 首批 3 类（SQLi / XSS / CMDi）组件与 H1/H2 服务级回归 | 已通过 | `PASS / FAIL / 未测` | `__________` | 独立授权真实渗透案例待补 |
+| QA-02 | 其余 10 类检测器单检测器隔离与零误报回归 | 已通过 | `PASS / FAIL / 未测` | `__________` | 真实渗透与服务级扩展待补 |
+| QA-03 | 服务级四阶段跨模式热重载 + `server.config_sha256` 一致性（2 轮） | 已通过 | `PASS / FAIL / 未测` | `__________` | 需附四阶段原始截图 |
+| QA-04 | `security.request_id_header` 防伪造、多协议与 `wafhealth` 联用 | 已通过 | `PASS / FAIL / 未测` | `__________` | 核对 403 响应头与 `safe.log` 一致 |
+| QA-05 | 18 类合法业务误报回归（105 子测试） | 已通过（0 误报） | `PASS / FAIL / 未测` | `__________` | — |
+
+### 5. 历史基准与漏洞映射附件索引
+
+- 50 项公开安全公告防护映射：[`benchmark-data/Fast-Https-公开漏洞防护映射.csv`](./benchmark-data/Fast-Https-公开漏洞防护映射.csv)
+- 端到端 / 微基准 / 进程资源逐轮测量：[`Fast-Https-端到端-逐轮测量.csv`](./benchmark-data/Fast-Https-端到端-逐轮测量.csv)、[`Fast-Https-微基准-逐轮测量.csv`](./benchmark-data/Fast-Https-微基准-逐轮测量.csv)、[`Fast-Https-进程资源-逐轮测量.csv`](./benchmark-data/Fast-Https-进程资源-逐轮测量.csv)
+- 安全日志限频微基准逐轮数据：[`benchmark-data/waf-log-window-20261229.csv`](./benchmark-data/waf-log-window-20261229.csv)
+- 隔离实测原始证据库与 SHA-256 清单：[`security-evidence/README.md`](./security-evidence/README.md)

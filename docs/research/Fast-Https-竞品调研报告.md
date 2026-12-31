@@ -1,4 +1,76 @@
-# Fast-Https 竞品深度调研与差异化技术演进报告
+# Fast-Https 竞品调研报告
+
+> **文档定位**：本文是 Fast-Https 项目的唯一正式竞品调研技术文档，采用长期累计维护模式，围绕“竞品优势 → Fast-Https 现状不足 → 引入方案 → 实际效果”展开。当前对应基线：`ncepu-iDealStudio/Fast-Https` `develop`（2026-12-31）。
+
+## 核心竞品改进案例总览（统一结构）
+
+### 运行时生效配置摘要（`server.config_sha256`）
+
+**参考竞品：** Caddy `v2.11.9`（[Caddy Admin API](https://caddyserver.com/docs/api)）、NGINX `1.31.11`（[Controlling NGINX](https://nginx.org/en/docs/control.html)）。
+
+**竞品优势：** Caddy 提供 `GET /config/` 直接查询进程内存中当前生效的配置，避免磁盘配置与内存运行状态脱节；NGINX 重载失败时保留旧配置继续服务。
+
+**原有不足：** 磁盘配置修改或热重载失败后，Fast-Https `/runtime` 快照仅提供 `config_generation` 与 `waf.mode`，运维人员难以一眼判断内存实际生效的是哪一版完整配置。
+
+**引入方案：** 在 `config/internal/model/digest.go` 实现内存有效配置的脱敏规范化 SHA-256 摘要（排除 Basic Auth 密码、ACME EAB 密钥、证书私钥路径与敏感代理头），经 `runtime/metrics` 暴露只读 `server.config_sha256`；仅在启动就绪与热重载成功时更新，重载失败保留旧摘要，业务请求热路径零开销。
+
+**实际效果：** 基准计算开销 `7,912 ns/op`；在真实 Linux 服务进程两轮四阶段（`A_monitor → B_enforce → C_invalid 保留 B → D_restore`）端到端测试中，合法更新摘要由 `b3e4a011...` 切换为 `c8db7df2...`，非法配置被 CLI 预检与直接 `SIGINT` 双层拒绝且保留 `c8db7df2...`，恢复原配置后精确还原 `b3e4a011...`。
+
+**相关源码：** `config/internal/model/digest.go`、`config/api.go`、`runtime/metrics/state.go`、`runtime/metrics/snapshot.go`、`runtime/server/server.go`、`tests/client_test/waf_reload_e2e_test.go`。
+
+**状态：** 已实现。
+
+### 请求追踪标识与安全事件关联（`security.request_id_header`）
+
+**参考竞品：** 雷池 SafeLine（[chaitin/SafeLine](https://github.com/chaitin/SafeLine)）。
+
+**竞品优势：** 拦截响应与攻击事件日志共享唯一事件编号，便于排查 403 来源与误报复核。
+
+**原有不足：** Fast-Https `safe.log` 虽记录 WAF 内部 `request_id`，但 HTTP 响应头未回传，且 `modules/safe` 路由限流与 `access.log` 未共享同一请求 ID，首次部署用户收到 403/405/429 后需手工按时间窗比对多路日志。
+
+**引入方案：** 在顶层 `security` 段新增可选开关 `request_id_header`（默认 `false` 保持向后兼容）；每条进入 `EventHandler` 的 HTTP/1.1 与 HTTP/2 请求由服务端独立生成 `crypto/rand` UUID v4（不信任客户端伪造头），响应出口经 `response.ReplaceHeaderFold` 大小写无关覆盖 `X-Request-ID` 防止上游或缓存泄露旧标识，并贯通 WAF `safe.log`、`modules/safe` 拒绝日志与 `access.log`，直接复用 `tools/wafhealth --request-id` 离线定位；同时明确建连阶段黑名单/限流与解析阶段 413/431 无法生成 ID 的边界。
+
+**实际效果：** 覆盖开关关闭兼容、H1/H2、防客户端伪造、覆盖上游旧头、405、内部改写、WAF `enforce`/`monitor` 与 16 并发唯一性全部 `-race` 通过；403 响应头 `X-Request-ID` 直接输入 `go run ./tools/wafhealth --request-id <ID> < safe.log` 可秒级输出裁决与检测器归属。
+
+**相关源码：** `config/internal/model/security.go`、`core/event.go`、`runtime/response/security.go`、`runtime/events/events.go`、`runtime/events/events_h2.go`、`modules/appfirewall/waf.go`、`modules/safe/safe.go`、`runtime/dynlog/dynlog.go`、`modules/appfirewall/request_id_correlation_test.go`。
+
+**状态：** 已实现。
+
+### 安全日志限频每窗口单次清理优化
+
+**参考竞品：** 高并发网关安全日志限频与有界内存保护工程实践。
+
+**竞品优势：** 避免安全日志限频表在满槽后随每次请求重复全表扫描导致延迟抖动。
+
+**原有不足：** 原有 4,096 槽限频表满槽后在每次裁决时触发全表扫描。
+
+**引入方案：** 限制同一秒窗口至多执行一次过期槽回收，仍满时仅抑制新键日志而不改变 WAF 裁决。
+
+**实际效果：** 同机微基准满表已有键中位数由 `36,521 ns/op` 降至 `56.17 ns/op`（`0 B/op`），原始逐轮数据见 [`benchmark-data/waf-log-window-20261229.csv`](./benchmark-data/waf-log-window-20261229.csv)。
+
+**相关源码：** `modules/appfirewall/stats.go`、`modules/appfirewall/log_window_test.go`。
+
+**状态：** 已实现。
+
+### 首次部署安全引导与离线事件分类汇总
+
+**参考竞品：** Caddy 默认安全体验、雷池 SafeLine 事件统计面板。
+
+**竞品优势：** 降低新用户首次开启防护的门槛，快速查看各类安全事件汇总。
+
+**原有不足：** 当前缺少 `monitor` 观察期一键模板，且 `tools/wafhealth` 仅支持单快照和单 `request_id` 查询。
+
+**引入方案：** 待评估在 CLI 提供 `monitor` 观察期预设模板，并在 `tools/wafhealth` 扩展 `--summary` 离线分类统计（不侵入服务端热路径）。
+
+**实际效果：** 待评估阶段，尚未编码实现。
+
+**相关源码：** `tools/wafhealth/`、`cmd/internal/configcmd/`。
+
+**状态：** 待评估。
+
+> **关于“雷神”的核实说明**：项目组会指定 WAF 参考对象为“雷池 SafeLine”（`chaitin/SafeLine`）；“雷神”尚未确认唯一官方产品或仓库身份，继续单独保留待核，不与雷池混同。
+
+---
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -342,7 +414,7 @@ flowchart TB
 | [Caddy v2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)，80,603 Stars | [日志源码](https://github.com/caddyserver/caddy/blob/v2.11.9/logging.go)在显式配置采样时使用 Zap 采样核心；通用抽样不能视为逐 IP 安全审计 | 不引入通用采样器，不改变现有每 IP/事件类型的配额 |
 | [SafeLine CE v9.5.0-beta.2](https://github.com/chaitin/SafeLine/releases/tag/v9.5.0-beta.2)，23,756 Stars | 2026-12-28 发布的 beta 标签；[公开仓库](https://github.com/chaitin/SafeLine)证实独立自托管 WAF 形态，未从公开材料核实日志限频内部算法 | 只对照事件排障体验；不假设闭源实现，不引入独立服务 |
 
-Star 为当日 GitHub API 快照，只作热度参考。**值得增强**：基线 6566639 已有 4,096 个日志限频槽和 20 条/秒/键的预算，但满表维护此前随每次裁决扫描。当前系列只把清理限制到每秒窗口一次，不扩张运行依赖、配置或 CLI 接口。用原生 Go 实现，无竞品源码移植。验收看 [LOG-003 交接用例](./Fast-Https-WAF安全防护测试交接与攻击验证手册.md#34-log-003日志限频维护回归)，不以单点微基准比较竞品性能。
+Star 为当日 GitHub API 快照，只作热度参考。**值得增强**：基线 6566639 已有 4,096 个日志限频槽和 20 条/秒/键的预算，但满表维护此前随每次裁决扫描。当前系列只把清理限制到每秒窗口一次，不扩张运行依赖、配置或 CLI 接口。用原生 Go 实现，无竞品源码移植。验收看 [LOG-003 交接用例](./Fast-Https-Web防火墙安全防护报告.md)，不以单点微基准比较竞品性能。
 
 ## 13. P0/P1/P2 功能优先级
 
