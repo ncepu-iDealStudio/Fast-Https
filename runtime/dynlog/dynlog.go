@@ -86,6 +86,9 @@ func Log(l *DynLogger, ev *core.Event) {
 	for _, fn := range *fields {
 		fn(event, l, ev)
 	}
+	if ev != nil && ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
+		event.Str("request_id", ev.RequestID)
+	}
 	event.Send()
 }
 

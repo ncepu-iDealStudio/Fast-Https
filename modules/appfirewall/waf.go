@@ -399,8 +399,14 @@ func logWAFEvent(ev *core.Event, mode, eventType string, blocked bool, result gu
 		Str("action", result.Action).
 		Bool("blocked", blocked)
 
-	if result.RequestID != "" {
-		logEv = logEv.Str("request_id", result.RequestID)
+	reqID := ""
+	if ev != nil && ev.RequestID != "" {
+		reqID = ev.RequestID
+	} else if result.RequestID != "" {
+		reqID = result.RequestID
+	}
+	if reqID != "" {
+		logEv = logEv.Str("request_id", reqID)
 	}
 	if prevSuppressed > 0 {
 		logEv = logEv.Int("suppressed_prev_sec", prevSuppressed)

@@ -22,8 +22,9 @@ type SecurityHeaders struct {
 
 // SecurityConfig 是顶层 security 段。
 type SecurityConfig struct {
-	HostCheck string          `json:"host_check"`
-	Headers   SecurityHeaders `json:"headers"`
+	HostCheck       string          `json:"host_check"`
+	Headers         SecurityHeaders `json:"headers"`
+	RequestIDHeader bool            `json:"request_id_header,omitempty"`
 }
 
 // ApplySecurityDefaults 补齐默认值：host_check=off，headers.nosniff=true。
@@ -69,4 +70,10 @@ func (c *SecurityConfig) NoSniffEnabled() bool {
 		return true
 	}
 	return *c.Headers.NoSniff
+}
+
+// RequestIDHeaderEnabled 报告是否在响应头回传服务端生成的 X-Request-ID 并在访问日志关联。
+// 默认 false，保持既有响应头与访问日志兼容性。
+func (c *SecurityConfig) RequestIDHeaderEnabled() bool {
+	return c != nil && c.RequestIDHeader
 }
