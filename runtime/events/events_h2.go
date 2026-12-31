@@ -282,7 +282,14 @@ func fillRequest(req *request.Request, r *http.Request) int {
 	}
 	req.Method = r.Method
 	req.Path = path
-	req.Protocol = "HTTP/2"
+	switch {
+	case r.ProtoMajor == 1 && r.ProtoMinor == 0:
+		req.Protocol = "HTTP/1.0"
+	case r.ProtoMajor == 1:
+		req.Protocol = "HTTP/1.1"
+	default:
+		req.Protocol = "HTTP/2"
+	}
 	req.Headers["Host"] = r.Host
 
 	for k, vs := range r.Header {

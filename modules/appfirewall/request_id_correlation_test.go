@@ -286,7 +286,10 @@ func TestRequestIDCorrelationAcrossH1H2AndModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read safe.log: %v", err)
 	}
-	safeMap := make(map[string]string)
+	safeMap := make(map[string]struct {
+		eventType string
+		proto     string
+	})
 	for _, line := range strings.Split(strings.TrimSpace(string(safeBytes)), "\n") {
 		if line == "" {
 			continue
@@ -294,17 +297,26 @@ func TestRequestIDCorrelationAcrossH1H2AndModes(t *testing.T) {
 		var e struct {
 			RequestID string `json:"request_id"`
 			EventType string `json:"event_type"`
+			Proto     string `json:"proto"`
 		}
 		if json.Unmarshal([]byte(line), &e) == nil && e.RequestID != "" {
-			safeMap[e.RequestID] = e.EventType
+			safeMap[e.RequestID] = struct {
+				eventType string
+				proto     string
+			}{e.EventType, e.Proto}
 		}
 	}
 	for _, want := range expectedSafeIDs {
-		if gotType, ok := safeMap[want.id]; !ok || gotType != want.eventType {
-			t.Fatalf("safe.log 缺少与响应头一致的 request_id=%s (proto=%s): got=%q want=%q",
-				want.id, want.proto, gotType, want.eventType)
+		got, ok := safeMap[want.id]
+		wantProto := "HTTP/1.1"
+		if want.proto == "H2" {
+			wantProto = "HTTP/2"
 		}
-		t.Logf("verified correlation: proto=%s event_type=%s request_id=%s", want.proto, want.eventType, want.id)
+		if !ok || got.eventType != want.eventType || got.proto != wantProto {
+			t.Fatalf("safe.log 缺少或协议不匹配的 request_id=%s (proto=%s): got=%+v want_type=%q want_proto=%q",
+				want.id, want.proto, got, want.eventType, wantProto)
+		}
+		t.Logf("verified correlation: proto=%s safe_proto=%s event_type=%s request_id=%s", want.proto, got.proto, want.eventType, want.id)
 	}
 
 	accessBytes, err := os.ReadFile(filepath.Join(logDir, "access.log"))

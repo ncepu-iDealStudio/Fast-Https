@@ -42,12 +42,19 @@ func toHTTPRequest(ev *core.Event) *http.Request {
 	proto := "HTTP/1.1"
 	protoMajor := 1
 	protoMinor := 1
-	if req.H2 || strings.HasPrefix(req.Protocol, "HTTP/2") {
+	switch {
+	case strings.HasPrefix(req.Protocol, "HTTP/2"):
 		proto = "HTTP/2.0"
 		protoMajor = 2
 		protoMinor = 0
-	} else if req.Protocol == "HTTP/1.0" {
+	case req.Protocol == "HTTP/1.0":
 		proto = "HTTP/1.0"
+		protoMinor = 0
+	case strings.HasPrefix(req.Protocol, "HTTP/1."):
+		proto = "HTTP/1.1"
+	case req.H2:
+		proto = "HTTP/2.0"
+		protoMajor = 2
 		protoMinor = 0
 	}
 
@@ -248,11 +255,14 @@ func reqProto(ev *core.Event) string {
 	if ev == nil || ev.RR.Req == nil {
 		return ""
 	}
-	if ev.RR.Req.H2 || strings.HasPrefix(ev.RR.Req.Protocol, "HTTP/2") {
+	if strings.HasPrefix(ev.RR.Req.Protocol, "HTTP/2") {
 		return "HTTP/2"
 	}
 	if ev.RR.Req.Protocol != "" {
 		return ev.RR.Req.Protocol
+	}
+	if ev.RR.Req.H2 {
+		return "HTTP/2"
 	}
 	return "HTTP/1.1"
 }
