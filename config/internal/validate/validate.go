@@ -56,6 +56,11 @@ func ValidateConfigFileWithWarnings(configPath string) ([]string, error) {
 // include 与相对证书路径按 root 解析，不读线上 conf.d；证书若不在候选树里，
 // 再查额外的解析基准（线上配置目录）与运行期证书目录。
 func ValidateConfigTree(root string, certBases ...string) ([]string, error) {
+	return ValidateTreeWithCerts(root, nil, certBases...)
+}
+
+// ValidateTreeWithCerts 用待恢复文件覆盖对应的线上路径，仅在校验时生效。
+func ValidateTreeWithCerts(root string, sources map[string]string, certBases ...string) ([]string, error) {
 	abs, err := paths.ResolveCandidateRoot(root)
 	if err != nil {
 		return nil, err
@@ -69,6 +74,7 @@ func ValidateConfigTree(root string, certBases ...string) ([]string, error) {
 		treeRoot:    abs,
 		certBase:    abs,
 		certBases:   certBases,
+		certSources: sources,
 	})
 }
 
@@ -89,7 +95,8 @@ type validateOpts struct {
 	// certBases 是候选树之外的证书解析基准（线上配置目录）。候选树只复制
 	// json、不带证书，相对路径必须按线上目录解析，不能靠进程工作目录——
 	// 桌面端从快捷方式启动时 CWD 可能根本不在安装目录。
-	certBases []string
+	certBases   []string
+	certSources map[string]string
 	// warn 非 nil 时，非致命的校验问题写进调用方的告警列表而不是报错。
 	warn *[]string
 }
@@ -547,7 +554,11 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 		for j, item := range loc.Zip {
 			v := strings.ToLower(strings.TrimSpace(item))
 			if v != "gzip" && v != "br" {
-				return fmt.Errorf("%s: location[%d].zip[%d]: unsupported compression %q (supported: gzip, br)", where, i, j, item)
+				hint := ""
+				if strings.Contains(v, "/") {
+					hint = "; remove MIME types from zip, use zip_skip_types only for types to exclude"
+				}
+				return fmt.Errorf("%s: location[%d].zip[%d]: unsupported compression %q (supported: gzip, br)%s", where, i, j, item, hint)
 			}
 		}
 		for j, item := range loc.ZipSkipTypes {
@@ -866,7 +877,7 @@ func resolveExistingPathWith(path, baseDir, rootBaseDir string, opts validateOpt
 		return "", false
 	}
 	if opts.treeRoot != "" {
-		return resolveCandidateCert(path, baseDir, opts.treeRoot, opts.certBases)
+		return resolveCandidateCert(path, baseDir, opts)
 	}
 	candidates := []string{path, paths.ETCPath(path), paths.DataPath(path)}
 	if !filepath.IsAbs(path) {
@@ -878,18 +889,18 @@ func resolveExistingPathWith(path, baseDir, rootBaseDir string, opts validateOpt
 	return firstExistingFile(candidates)
 }
 
-func resolveCandidateCert(path, fileDir, treeRoot string, extraBases []string) (string, bool) {
+func resolveCandidateCert(path, fileDir string, opts validateOpts) (string, bool) {
 	var candidates []string
 	if filepath.IsAbs(path) {
 		candidates = append(candidates, path)
 	} else {
 		candidates = append(candidates,
-			paths.PathIn(treeRoot, path),
+			paths.PathIn(opts.treeRoot, path),
 			filepath.Join(fileDir, path),
 		)
 		// 候选树只带 json，证书文件留在线上树：按调用方给的线上配置目录解析。
 		// 这样解析结果与进程 CWD 无关（桌面端可能从任意工作目录启动）。
-		for _, base := range extraBases {
+		for _, base := range opts.certBases {
 			if base == "" {
 				continue
 			}
@@ -899,14 +910,32 @@ func resolveCandidateCert(path, fileDir, treeRoot string, extraBases []string) (
 			)
 		}
 	}
-	if resolved, ok := firstExistingFile(candidates); ok {
-		return resolved, true
+	candidates = append(candidates, paths.PathIn(model.FAST_HTTPS_ETC_DIR, path), paths.PathIn(model.CERT_DIR, path))
+	if len(opts.certSources) != 0 {
+		// PathIn 只在原文件存在时去掉 config/ 前缀。回滚还要能恢复已删除的文件。
+		if rel, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(path)), "config/"); ok {
+			for _, base := range opts.certBases {
+				candidates = append(candidates, filepath.Join(base, filepath.FromSlash(rel)))
+			}
+		}
+		for _, candidate := range candidates {
+			target, err := filepath.Abs(candidate)
+			if err != nil {
+				continue
+			}
+			if src, ok := opts.certSources[target]; ok {
+				return src, true
+			}
+			if runtime.GOOS == "windows" {
+				for dst, src := range opts.certSources {
+					if strings.EqualFold(dst, target) {
+						return src, true
+					}
+				}
+			}
+		}
 	}
-	// 候选树没有时，按绝对路径（已试过）或运行期证书目录再查一次，不走 "." 兜底。
-	return firstExistingFile([]string{
-		paths.PathIn(model.FAST_HTTPS_ETC_DIR, path),
-		paths.PathIn(model.CERT_DIR, path),
-	})
+	return firstExistingFile(candidates)
 }
 
 func firstExistingFile(candidates []string) (string, bool) {

@@ -14,7 +14,7 @@
 | WebSocket | 升级劫持与双向管道 | `type: proxy` |
 | 代理缓存 | 落盘持久化 + 内存热层 LRU | `proxy_cache` |
 | 响应压缩 | gzip / brotli 内容协商 | `zip` |
-| URL 重写 | 301 重定向与开发模式 | `type: rewrite`、`type: devmod` |
+| URL 重写 | 外部重定向、内部路径改写与开发模式 | `type: rewrite`、`type: devmod` |
 | Basic 认证 | location 级 | `auth` |
 | 黑名单与限流 | per-IP 令牌桶、location 计数限流 | `blaklist`、`limit` |
 | 应用防火墙 | GuardianWAF 引擎，命中返回 403 | `waf`、`appfirewall` |
@@ -308,16 +308,18 @@ Linux / macOS 上 `stop` 发送 `SIGTERM`，服务会关闭监听并等在途请
 | 键 | 说明 |
 | --- | --- |
 | `url` | 匹配规则，支持正则，例如 `/`、`/api/`、`\.php$` |
-| `type` | `local`（静态）、`proxy`（反向代理）、`rewrite`（重定向）、`devmod`（开发模式） |
+| `type` | `local`（静态）、`proxy`（反向代理）、`rewrite`（重定向或内部改写）、`devmod`（开发模式） |
 | `root` | `local` 的站点根目录 |
 | `symlink_policy` | `local` 站点根的符号链接策略，只对 `local` 生效。`check-at-load`（默认）：加载/重载配置时扫描 root，发现链接就拒绝加载；`reject`：加载放行，但请求路径下命中任何链接（符号链接或 Windows junction）都返回 404；`allow`：保持旧行为，链接照常解析 |
 | `index` | 默认索引文件名列表 |
 | `try` | `try_files` 语义：`[{"uri": "/", "file": ["index.html"], "next": "@backend"}]` |
 | `rewrite` | `type: rewrite` 时的目标地址 |
+| `rewrite_mode` / `rewrite_status` | 默认外部重定向，GET 和 HEAD 默认 302，其他方法默认 307，可指定 301、302、307、308。设为 `internal` 时目标以 `/` 开头，不设置状态码 |
+| `proxy_upstream` | 使用 `policy` 选择轮询、加权轮询、最少连接或 IP 哈希。可设置 `max_fails` 与 `fail_timeout` 控制被动熔断 |
 | `proxy_pass` | `type: proxy` 时的上游地址，必须带 `http://` 或 `https://` |
 | `proxy_set_header` | 请求头改写，格式 `[{"HeaderKey": "X-Real-IP", "HeaderValue": "$remote_addr"}]` |
 | `proxy_cache` | 代理缓存，见 6.5 |
-| `zip` | 响应压缩，取值 `gzip`、`br`，可同时配置 |
+| `zip` | 响应压缩，取值 `gzip`、`br`，可同时配置。旧配置里的 MIME 类型请从 `zip` 移除，仅需排除的类型放入 `zip_skip_types` |
 | `zip_min_length` | 最小压缩阈值（字节），`0` 表示不限制 |
 | `zip_skip_types` | 跳过压缩的 MIME 类型列表，支持 `image/*`、`image/p*`、`*/*`；留空使用内置的已压缩类型清单 |
 | `limit` | `mem`、`rate`、`burst`、`nodelay` |
@@ -540,7 +542,7 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
 ]
 ```
 
-`valid` 的格式是 `状态码:时长`，`any` 匹配其余状态码；有效期从写入时算起，命中不会延长过期时间。
+`valid` 的格式是 `状态码:时长`，`any` 匹配其余状态码；有效期从写入时算起，命中不会延长过期时间。缓存区按正文总大小控制容量，超过 `max_size` 时优先淘汰同区最近最少使用的条目，单条过大则不写入。
 缓存键由程序生成（`$host$request_uri`，带区名前缀），方法固定 GET/HEAD。
 目录相对程序数据目录（Windows 归档为 exe 所在目录，Linux 包为 `/usr/share/fast-https`）。
 
@@ -856,7 +858,7 @@ Windows 没有 `SIGHUP`。这条断线语义只在 Unix 上实现，Windows 上�
 | ACME 通配符与 IP 证书 | 只实现 `http-01` 与 `tls-alpn-01`，通配符需要 `dns-01`，这类 `server_name` 不会发起申请，继续用自签证书 |
 | ACME 管理器重建窗口 | 配置差异触发重建时，旧实例已停、新实例的挑战 token 还没写入，这个毫秒级空窗里恰好来验证会失败一次，由 certmagic 退避重试；配置没变的 `reload` 不重建，不受影响 |
 | `engine` 配置段 | 主从注册的预留字段，当前不参与运行逻辑 |
-| 上游故障转移 | 已支持多地址 `proxy_pass` 轮询、拨号故障转移与 `upstream drain/undrain` 手动摘除；暂不支持权重调度 |
+| 上游故障转移 | 多地址 `proxy_pass` 支持轮询、加权轮询、最少连接和 IP 哈希。支持被动熔断、主动探测与 `upstream drain/undrain` 手动摘除 |
 | 配置文件自动重载 | 暂不支持，监听文件变化后自动 reload 仍未排期 |
 | `cert renew` | 服务进程没在跑、或状态目录里没有 `renew.token` 时退出码 4。Agent 不能批准这条命令 |
 | Monitor 进程 | 采集进程是独立二进制 `fast-https-monitor`，随 deb / rpm / apk 与归档发布，包内另有独立单元 `fast-https-monitor.service`；CLI 不启停它，只读 `status.json` 与 `events.jsonl`，文件不存在时 `monitor status` 为 `not_installed` |

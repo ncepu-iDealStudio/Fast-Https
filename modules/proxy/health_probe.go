@@ -110,6 +110,10 @@ var probeMgr = &activeProbeManager{
 // SyncActiveProbes 按当前生效配置启动、重载或停止后台主动健康探测任务。
 // 每次调用递增配置代次，旧代次在途探测返回的结果会被丢弃，不污染新配置。
 func SyncActiveProbes(cfg *config.Fast_Https) {
+	// 上游配置重新发布后，旧路由和权重不再占用轮询状态。
+	wrrMu.Lock()
+	clear(wrrStates)
+	wrrMu.Unlock()
 	desired := collectActiveProbeTargets(cfg)
 
 	probeMgr.mu.Lock()
@@ -307,12 +311,12 @@ func ProbeOnce(ctx context.Context, req ProbeOnceRequest) ProbeOnceResult {
 
 	dialer := &net.Dialer{Timeout: timeout}
 	tr := &http.Transport{
-		Proxy:               nil, // 显式禁用环境代理，防止绕行外部代理
-		DialContext:         dialer.DialContext,
-		TLSClientConfig:     tlsCfg,
-		DisableKeepAlives:   true,
-		ForceAttemptHTTP2:   false,
-		TLSHandshakeTimeout: timeout,
+		Proxy:                 nil, // 显式禁用环境代理，防止绕行外部代理
+		DialContext:           dialer.DialContext,
+		TLSClientConfig:       tlsCfg,
+		DisableKeepAlives:     true,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 	}
 	defer tr.CloseIdleConnections()

@@ -64,6 +64,8 @@ func updateCommonToNewLinster(common_ports []string, newLis *[]*Listener) (typeC
 				if (each.LisType == LisTypeTLS || each.LisType == LisTypeH2) && old.certs != nil {
 					if err := old.certs.replace(each.Cfg); err != nil {
 						logging.ConsoleLog.Error().Msgf("reload kept previous certificate: %s", err.Error())
+					} else {
+						old.certs.publishTLSConfig(each.LisType == LisTypeH2)
 					}
 				}
 				// 已进入处理的请求继续用旧配置跑完，新请求才读新快照；

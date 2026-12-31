@@ -596,6 +596,24 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 	}
 	logging.ConsoleLog.Info().Msgf("Automatically load certificate for %s", laddr)
 
+	certs.publishTLSConfig(h2)
+	// 每次新握手取最新快照，已有连接不受热重载影响。
+	tlsConfig := &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return certs.handshake.Load(), nil
+	}}
+
+	tcpListener, err := tryListenTcp(laddr, reuse)
+	if err != nil {
+		return nil, err
+	}
+
+	// 在TCP监听器上叠加TLS
+	listener := tls.NewListener(tcpListener, tlsConfig)
+
+	return listener, nil
+}
+
+func (certs *certSet) publishTLSConfig(h2 bool) {
 	tlsConfig := &tls.Config{
 		GetCertificate: certs.get,
 		Time:           time.Now,
@@ -613,13 +631,5 @@ func tryListenSsl(laddr string, certs *certSet, lisdata []ListenCfg, h2 bool, re
 		tlsConfig.NextProtos = []string{"http/1.1", ACMEALPNProto}
 	}
 
-	tcpListener, err := tryListenTcp(laddr, reuse)
-	if err != nil {
-		return nil, err
-	}
-
-	// 在TCP监听器上叠加TLS
-	listener := tls.NewListener(tcpListener, tlsConfig)
-
-	return listener, nil
+	certs.handshake.Store(tlsConfig)
 }

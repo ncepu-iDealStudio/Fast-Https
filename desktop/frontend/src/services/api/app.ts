@@ -11,11 +11,8 @@ export function toggleMaximiseWindow(): Promise<void> {
 export function hideWindow(): Promise<void> {
   return service.HideWindow();
 }
-/**
- * 退出桌面端。stopServices 为 true 时先停服务与 Monitor，失败会抛错且不退出；
- * 默认 false —— 只结束管理端，站点保持可访问。
- */
-export function quitApp(stopServices = false): Promise<void> {
+/** 只有明确选择停服才停止本实例的 Agent、Monitor 和 Server。 */
+export function quitApp(stopServices: boolean): Promise<void> {
   return service.QuitApp(stopServices);
 }
 export function openConfigDir(path: string): Promise<string> {

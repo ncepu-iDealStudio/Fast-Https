@@ -29,7 +29,7 @@ func trayIcon() []byte {
 // setupTray 把「关闭窗口」改成隐藏到后台托盘，托盘菜单提供显示、
 // 服务启停与退出。SystemTrayManager.New() 会在 app.Run() 时自动启动
 // 托盘，不需要手动 Run。appQuitting 标记「用户确实要退出」：托盘的
-// 「退出」和前端关闭弹窗里的「直接退出」都置位，WindowClosing hook
+// 「退出」和前端关闭弹窗里的「退出并停服」都置位，WindowClosing hook
 // 见到它才放行，否则一律隐藏到托盘。
 var appQuitting atomic.Bool
 
@@ -77,9 +77,7 @@ func setupTray(app *application.App, window *application.WebviewWindow, svc *Des
 		})
 		dialog.Show()
 	})
-	// 「退出管理端」只结束桌面端进程，不动服务与 Monitor（站点继续可访问）。
-	// 要一并停服，用上面的「退出并停止本实例」，或在关闭弹窗里勾选
-	// 「同时停止服务与 Monitor」。
+	// 只结束管理端，不改变本实例的运行状态。
 	menu.Add("退出管理端").OnClick(func(*application.Context) {
 		go func() {
 			if err := svc.QuitApp(false); err != nil {

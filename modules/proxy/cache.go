@@ -98,19 +98,14 @@ func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 		return 0, false
 	}
 	ev.CacheLookup = true
-	entry, ok := cache.GCacheContainer.ReadCache(baseKey)
+	entry, ok := cache.GCacheContainer.ReadVariant(baseKey, func(e *cache.CacheEntry) string {
+		if len(e.VaryFields) == 0 || varyMatches(ev, e.VaryFields, e.VaryValues) {
+			return ""
+		}
+		return pc.varyCacheKey(baseKey, e.VaryFields, collectVaryValues(ev, e.VaryFields))
+	})
 	if !ok {
 		return 0, false
-	}
-	if len(entry.VaryFields) > 0 {
-		if !varyMatches(ev, entry.VaryFields, entry.VaryValues) {
-			variantKey := pc.varyCacheKey(baseKey, entry.VaryFields, collectVaryValues(ev, entry.VaryFields))
-			variantEntry, vok := cache.GCacheContainer.ReadCache(variantKey)
-			if !vok || !varyMatches(ev, variantEntry.VaryFields, variantEntry.VaryValues) {
-				return 0, false
-			}
-			entry = variantEntry
-		}
 	}
 	ev.CacheHit = true
 	if entry.Status == http.StatusOK && conditionalNotModified(ev, entry) {
@@ -127,10 +122,6 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if !pc.methodAllowed(ev.RR.Req.Method) || strings.EqualFold(strings.TrimSpace(ev.RR.Req.Method), "HEAD") {
 		return
 	}
-	// 1xx、206（分段响应）和 304（无正文）禁止写入共享缓存，避免在 any:<ttl> 下造成共享缓存投毒/DoS。
-	if (status >= 100 && status < 200) || status == 206 || status == 304 {
-		return
-	}
 	// 请求 no-cache 要求回源，允许用可缓存的新响应刷新旧条目。
 	// no-store、认证凭据或 Range 分段请求不能写入共享缓存。
 	if strings.Contains(strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control")), "no-store") ||
@@ -142,13 +133,10 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if baseKey == "" || ev.RR.Res == nil {
 		return
 	}
-	if pc.responseDisablesCache(ev.RR.Res) {
+	if !pc.cacheableResponse(ev.RR.Res, status) {
 		return
 	}
 	expire := pc.ExpireFor(status)
-	if expire <= 0 {
-		return
-	}
 	varyFields, uncacheable := parseVaryHeader(getHeaderCI(ev.RR.Res.Headers, "Vary"))
 	if uncacheable {
 		return
@@ -173,6 +161,11 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 func (pc *ProxyCache) clientDisablesCache(ev *core.Event) bool {
 	directive := strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control"))
 	return strings.Contains(directive, "no-cache") || strings.Contains(directive, "no-store")
+}
+
+// 分段响应、条件请求的 304 和中间响应均不可落盘或回放给合并请求。
+func (pc *ProxyCache) cacheableResponse(res *response.Response, status int) bool {
+	return status >= 200 && status != 206 && status != 304 && !pc.responseDisablesCache(res) && pc.ExpireFor(status) > 0
 }
 
 // responseDisablesCache 判断上游响应是否声明不可进入共享缓存，

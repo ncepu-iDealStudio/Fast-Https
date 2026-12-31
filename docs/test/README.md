@@ -47,6 +47,15 @@ docs/test/
 | 实测 | [verification/agent-resource-lab.md](verification/agent-resource-lab.md) | AI Agent 任务 7 Windows 与 Ubuntu 26.04 LTS 双平台资源采集与历史指标实测 | 2026-12-24 通过 |
 | 实测 | [verification/agent-overload-lab.md](verification/agent-overload-lab.md) | AI Agent 任务 8 持续过载识别、防误重启门禁与高负载/低磁盘告警双平台演练 | 2026-12-25 通过 |
 
+## 2026-12-31 develop 复查结果
+
+两项问题均已解决，项目内的旧测试数据保持原样。Windows 上运行 `go test -p 4 -count=1 ./...`，主模块有 83 个包通过，以下两个包仍因旧数据失败。用 Go 的 `-overlay` 在项目外替换这两组数据后，85 个含测试的包全部通过。
+
+| 用例 | 处理状态 | 原测试失败原因与复验结果 |
+| --- | --- | --- |
+| [TestRollbackRestoresCerts](../../management/txn/txn_test.go) | **已解决** | `CERT-A` 和 `KEY-A` 无法通过证书配对校验。换用有效的临时证书和私钥后，回滚成功。另已验证当前证书与私钥不匹配时可恢复到有效快照。 |
+| [TestUpdateKeepsUnrecognizedZipValue](../../modules/site/site_patch_test.go) | **已解决** | `text/html` 是 MIME 类型，`zip` 仅接受 gzip 和 br。换用 `GZIP` 后，更新根目录时保留了原值和大小写。另已验证补丁保留旧值，完整配置校验拒绝写入非法值，原文件保持不变。 |
+
 ## 测试类型与入口
 
 | 层级 | 命令 | 守什么 | 结论记在哪 |

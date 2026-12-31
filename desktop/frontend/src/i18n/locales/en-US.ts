@@ -164,8 +164,7 @@ export const enUS: Record<string, string> = {
   'agent.restartHint': 'Restart only Agent. The site and Monitor stay online while waiting for a new heartbeat.',
   'agent.resume': 'Agent will start on the next server start or reload.',
   'agent.exit': 'Exit console only',
-  'agent.leave': 'Exiting only the console leaves Server, Monitor and Agent running.',
-  'agent.scope': 'Hiding keeps everything running. Quit and stop ends this instance’s Agent, Monitor and Server in order. If ownership is unclear, pause recovery and stop those processes in their original manager first.',
+  'agent.scope': 'Hide keeps the console in the tray. Exit console only leaves Server, Monitor and Agent running. Quit and stop stops this instance’s Agent, Monitor and Server in order. The console stays open if a stop fails.',
   'agent.quit': 'Quit and stop',
   // ---- Common buttons and words ----
   'common.ok': 'OK',
@@ -600,11 +599,7 @@ export const enUS: Record<string, string> = {
 
   // ---- Close window dialog ----
   'dialog.close.title': 'Choose how to close the console',
-  'dialog.close.body': 'Hide to tray: the console keeps running in the system tray; click the tray icon to restore the window.<br/>Quit: exits the console; tick the option below to stop the service too, otherwise sites stay reachable.',
-  'dialog.close.quit': 'Quit',
   'dialog.close.hide': 'Hide to tray',
-  'dialog.close.stopServices': 'Also stop the fast-https service and Monitor',
-  'dialog.close.stopHint': 'Leave unticked to exit the console only; sites stay reachable. If stopping fails, the reason stays in this dialog instead of forcing a quit.',
   'dialog.close.quitFailed': 'Quit failed: {msg}',
 
   // ---- Generic confirm dialog ----

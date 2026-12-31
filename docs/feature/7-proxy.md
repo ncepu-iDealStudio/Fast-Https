@@ -4,7 +4,31 @@
 
 ## 功能
 
-HTTP/HTTPS 反向代理：转发到 `proxy_pass` 上游、请求头改写、上游连接池复用、响应缓存接入、chunked 响应解码、上游故障的 500/错误页。`proxy_pass` 仍可以写单个字符串。数组中的地址须使用相同协议和 URI 路径，桌面端用空格分隔完整地址。多节点按轮询选路，拨号失败且尚未发送请求时可以尝试下一个地址。请求开始发送后，只允许 GET、HEAD、OPTIONS、TRACE、PUT、DELETE 重试。POST、PATCH 等请求超时后不会重放。不做权重、会话保持和主动探测。`upstream drain` 把地址放进摘除名单而不改 `proxy_pass`；某个 location 因此不再剩下地址时命令失败，名单和配置都不改。
+HTTP/HTTPS 反向代理：转发到 `proxy_pass` 上游、请求头改写、上游连接池复用、响应缓存接入、chunked 响应解码、上游故障的 500/错误页。`proxy_pass` 仍可以写单个字符串。数组中的地址须使用相同协议和 URI 路径，桌面端用空格分隔完整地址。多节点默认按轮询选路，拨号失败且尚未发送请求时可以尝试下一个地址。请求开始发送后，只允许 GET、HEAD、OPTIONS、TRACE、PUT、DELETE 重试。POST、PATCH 等请求超时后不会重放。`upstream drain` 把地址放进摘除名单而不改 `proxy_pass`；某个 location 因此不再剩下地址时命令失败，名单和配置都不改。
+
+## 配置多节点选路
+
+在站点的 location 中填写 `proxy_upstream`。例如，下面两个节点的目标权重为 2∶1。
+
+```json
+{
+  "url": "/api",
+  "type": "proxy",
+  "proxy_pass": ["http://127.0.0.1:8101", "http://127.0.0.1:8102"],
+  "proxy_upstream": {
+    "policy": "weighted_rr",
+    "weights": [2, 1],
+    "max_fails": 2,
+    "fail_timeout": 10
+  }
+}
+```
+
+- `round_robin` 轮询，`weighted_rr` 按权重平滑轮询。权重按地址顺序填写，缺省为 1。不同路由独立计算轮询进度。
+- `least_conn` 优先选择在途请求较少的节点。`ip_hash` 按连接对端 IP 选路，节点集合变化时映射可能改变。
+- `max_fails` 默认为 0，关闭被动熔断。上例中连续两次网络失败后进入 10 秒冷却。冷却结束后允许单次试探，成功后恢复。所有节点都在冷却时可兜底尝试，正在试探的节点不会被重复选用。
+- `health_check.enabled` 可单独开启主动探测。探测结果供观测使用，选路时另行检查手动摘除和被动熔断状态。
+- 可重试的 GET 即使在缓存未命中、并发请求合并回源时，也能在首节点超时后尝试其他节点。
 
 ## 使用
 
@@ -46,6 +70,6 @@ HTTP/HTTPS 反向代理：转发到 `proxy_pass` 上游、请求头改写、上�
 
 ## 已知限制
 
-- 多地址按轮询选择。名单损坏、读取出错或没有可用地址时返回代理错误。名单由直接命令和审批共用跨进程写锁。没有权重、会话保持和主动探测。摘除名单不改 `proxy_pass`。`health` 是最近一分钟的网络健康：拨号、发送或读取失败是 `unhealthy`，成功读到响应（含 HTTP 4xx/5xx）是 `healthy`，没有样本或已过窗口是 `unknown`。最近一次响应码记录在 `last_http_status`，Agent 不会把最近返回 5xx 的节点当作健康备用。`healthy` 只在 `health` 为 `healthy` 时为 true。累计失败次数仍然保留。
-- HTTPS 上游 `InsecureSkipVerify: true`（不校验上游证书）。
-- 响应不做压缩（客户端接受压缩而上游未压时透传原文）。
+- 名单损坏、读取出错或没有可用地址时返回代理错误。名单由直接命令和审批共用跨进程写锁。摘除名单不改 `proxy_pass`。`health` 是最近一分钟的网络健康：拨号、发送或读取失败是 `unhealthy`，成功读到响应（含 HTTP 4xx/5xx）是 `healthy`，没有样本或已过窗口是 `unknown`。最近一次响应码记录在 `last_http_status`，Agent 不会把最近返回 5xx 的节点当作健康备用。`healthy` 只在 `health` 为 `healthy` 时为 true。累计失败次数仍然保留。
+- HTTPS 上游默认校验证书链和主机名。可通过 `proxy_ssl.ca` 指定信任的 CA。
+- 上游未压缩时，可配置 `zip` 按客户端支持的编码压缩响应。缓存保留压缩前的正文。

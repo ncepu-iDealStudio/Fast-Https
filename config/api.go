@@ -26,6 +26,11 @@ func ValidateConfigTree(root string, certBases ...string) ([]string, error) {
 	return validate.ValidateConfigTree(root, certBases...)
 }
 
+// ValidateRollbackTree 校验还原证书后的目标配置，不修改线上文件。
+func ValidateRollbackTree(root, liveRoot string, sources map[string]string) ([]string, error) {
+	return validate.ValidateTreeWithCerts(root, sources, liveRoot)
+}
+
 func ValidateSiteFile(path string) error { return validate.ValidateSiteFile(path) }
 
 func ValidateNewSiteFile(path string) error { return validate.ValidateNewSiteFile(path) }

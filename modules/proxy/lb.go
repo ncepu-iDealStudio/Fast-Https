@@ -6,6 +6,7 @@ import (
 	"fast-https/runtime/listener"
 	"hash/fnv"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,7 +92,7 @@ func recordPeerSuccess(addr string) {
 
 func recordPeerFailure(addr string, u config.ProxyUpstream) {
 	st := getPeerState(addr)
-	st.halfOpenProbing.Store(false)
+	defer st.halfOpenProbing.Store(false)
 	if u.MaxFails <= 0 {
 		return
 	}
@@ -141,7 +142,12 @@ func orderPeers(cfg *listener.ListenCfg, ev *core.Event, peers []string) (ordere
 			}
 		}
 		if len(eligible) == 0 {
-			eligible = peers
+			// 全部冷却时保留原有兜底行为，但不能重复使用半开探测位。
+			for _, p := range peers {
+				if !getPeerState(p).halfOpenProbing.Load() {
+					eligible = append(eligible, p)
+				}
+			}
 		}
 	} else {
 		eligible = peers
@@ -185,7 +191,16 @@ func orderWeightedRR(cfg *listener.ListenCfg, peers []string) []string {
 	if len(peers) < 2 {
 		return peers
 	}
-	groupKey := strings.Join(peers, "\n")
+	// 两个路由可能共享节点，但权重与轮询进度相互独立。
+	var key strings.Builder
+	key.WriteString(strconv.Itoa(cfg.ID))
+	key.WriteString("\n" + cfg.ServerName + "\n" + cfg.Path)
+	weights := make([]int, len(peers))
+	for i, p := range peers {
+		weights[i] = peerWeight(cfg, p)
+		key.WriteString("\n" + p + "\t" + strconv.Itoa(weights[i]))
+	}
+	groupKey := key.String()
 	wrrMu.Lock()
 	cwMap, ok := wrrStates[groupKey]
 	if !ok {
@@ -196,7 +211,7 @@ func orderWeightedRR(cfg *listener.ListenCfg, peers []string) []string {
 	bestIdx := 0
 	bestCW := 0
 	for i, p := range peers {
-		w := peerWeight(cfg, p)
+		w := weights[i]
 		totalWeight += w
 		cw := cwMap[p] + w
 		cwMap[p] = cw

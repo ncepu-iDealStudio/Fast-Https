@@ -242,32 +242,64 @@ func MainFile(dir state.Dir, version string) (string, error) {
 	return p, nil
 }
 
-// RestoreCerts 把某个版本快照里的证书/私钥写回 certDir，返回恢复的相对路径。
-// 快照没有证书清单时返回空，不报错（兼容旧版本快照）。
-func RestoreCerts(snapshotDir, certDir string) ([]string, error) {
+// CertRestoreSources 按快照清单列出每个目标文件及其恢复来源。
+// 预检与实际写回使用同一规则，未列在清单中的文件仍使用线上版本。
+func CertRestoreSources(snapshotDir, certDir string) (map[string]string, error) {
 	man, err := readManifest(snapshotDir)
+	if os.IsNotExist(err) {
+		return nil, nil // 兼容没有清单的旧快照
+	}
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
 	if len(man.Certs) == 0 || certDir == "" {
 		return nil, nil
 	}
-	var restored []string
+	dir, err := filepath.Abs(certDir)
+	if err != nil {
+		return nil, err
+	}
+	sources := make(map[string]string, len(man.Certs))
 	for _, c := range man.Certs {
 		rel, ok := safeRel(c.Path)
-		if !ok {
-			return restored, fmt.Errorf("invalid cert path in snapshot: %q", c.Path)
+		if !ok || !filepath.IsLocal(filepath.FromSlash(rel)) {
+			return nil, fmt.Errorf("invalid cert path in snapshot: %q", c.Path)
 		}
-		from := filepath.Join(snapshotDir, "certs", filepath.FromSlash(rel))
-		to := filepath.Join(certDir, filepath.FromSlash(rel))
+		src := filepath.Join(snapshotDir, "certs", filepath.FromSlash(rel))
+		sum, err := fileSHA(src)
+		if err != nil {
+			return nil, err
+		}
+		if c.SHA256 != "" && sum != c.SHA256 {
+			return nil, fmt.Errorf("certificate snapshot checksum mismatch: %s", rel)
+		}
+		sources[filepath.Join(dir, filepath.FromSlash(rel))] = src
+	}
+	return sources, nil
+}
+
+// RestoreCerts 把某个版本快照里的证书/私钥写回 certDir，返回恢复的相对路径。
+func RestoreCerts(snapshotDir, certDir string) ([]string, error) {
+	sources, err := CertRestoreSources(snapshotDir, certDir)
+	if err != nil || len(sources) == 0 {
+		return nil, err
+	}
+	dir, err := filepath.Abs(certDir)
+	if err != nil {
+		return nil, err
+	}
+	var restored []string
+	for to, from := range sources {
+		rel, err := filepath.Rel(dir, to)
+		if err != nil {
+			return restored, err
+		}
 		if err := copyFile(from, to); err != nil {
 			return restored, err
 		}
-		restored = append(restored, rel)
+		restored = append(restored, filepath.ToSlash(rel))
 	}
+	sort.Strings(restored)
 	return restored, nil
 }
 

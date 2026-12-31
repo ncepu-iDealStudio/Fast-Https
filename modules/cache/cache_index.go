@@ -27,11 +27,13 @@ func (idx *CacheIndex) Set(data *CacheNode) {
 	idx.mu.Unlock()
 }
 
-// Remove 按键摘除索引节点。
-func (idx *CacheIndex) Remove(key string) {
+// Remove 原子摘除并返回节点，包括已过期但尚未清理磁盘文件的条目。
+func (idx *CacheIndex) Remove(key string) *CacheNode {
 	idx.mu.Lock()
+	node := idx.items[key]
 	delete(idx.items, key)
 	idx.mu.Unlock()
+	return node
 }
 
 // Get 按写入时确定的绝对过期时间查找索引节点，读不续期（S-02a / CACHE-004）。

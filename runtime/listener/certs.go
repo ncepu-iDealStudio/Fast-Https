@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"fast-https/config"
 	"fast-https/infra/logging"
@@ -16,8 +17,10 @@ import (
 // certSet is the certificate list served by an already-open TLS listener.
 // Reload replaces the list in place so the listening socket stays up.
 type certSet struct {
-	mu    sync.RWMutex
-	certs []tls.Certificate
+	// 握手配置发布后只读，监听器复用时只替换指针。
+	handshake atomic.Pointer[tls.Config]
+	mu        sync.RWMutex
+	certs     []tls.Certificate
 	// defaultCert 是 tls.default_certificate 指定的兜底证书，未配置为 nil。
 	defaultCert *tls.Certificate
 }

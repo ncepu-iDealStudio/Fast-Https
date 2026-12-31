@@ -5,6 +5,7 @@
 package cache
 
 import (
+	"container/list"
 	"crypto/md5"
 	"encoding/gob"
 	"encoding/hex"
@@ -12,7 +13,6 @@ import (
 	"fast-https/infra/logging"
 	"os"
 	"path/filepath"
-	"container/list"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,7 +24,7 @@ const cacheQueueSize = 1000
 // CacheNode 是内存索引里的一条缓存元数据。
 type CacheNode struct {
 	Expire int    // 过期时刻，Unix 秒
-	Valid  int    // 有效时长，秒；命中后按它顺延过期时间
+	Valid  int    // 有效时长，秒；从写入时计算
 	Path   string // 落盘目录
 	Md5    string // 缓存键
 }
@@ -34,6 +34,9 @@ type CacheHead CacheNode
 
 // CacheEntry 是一条缓存的完整内容，可直接还原成响应。
 type CacheEntry struct {
+	// 仅供异步写入使用，未导出字段不会进入 gob 文件。
+	zone       string
+	maxSize    int
 	Head       CacheHead
 	FirstLine  string            // 例如 HTTP/1.1 200 OK
 	Status     int               // 状态码，用于访问日志
@@ -54,6 +57,8 @@ const (
 // CacheContainer 持有缓存索引、容量记账与热条目副本。
 type CacheContainer struct {
 	Index *CacheIndex
+	// 串行提交落盘、淘汰和过期清理，热层命中不持有此锁。
+	commitMu sync.Mutex
 
 	mu         sync.Mutex
 	sizes      map[string]int
@@ -136,15 +141,31 @@ func GetMd5(str string) string {
 // 写成功的条目同时进入热层，首个请求即命中内存。
 func (CC *CacheContainer) WriteToDisk() {
 	for entry := range CacheChan {
-		if err := writeEntryToDisk(entry); err != nil {
-			logging.PrintErr("proxy cache write failed: ", err)
-			CC.release(entry.Head.Md5)
-			continue
-		}
-		node := CacheNode(entry.Head)
-		CC.Index.Set(&node)
-		CC.hotPut(node.Md5, &entry)
+		CC.commitEntry(entry)
 	}
+}
+
+// commitEntry 只为已写成功的条目占用容量。按队列顺序提交，避免提前淘汰
+// 尚未落盘的条目，或在队列满、写盘失败时误删原有缓存。
+func (CC *CacheContainer) commitEntry(entry CacheEntry) {
+	CC.commitMu.Lock()
+	defer CC.commitMu.Unlock()
+	if entry.Head.Expire <= int(time.Now().Unix()) {
+		return
+	}
+	if err := writeEntryToDisk(entry); err != nil {
+		logging.PrintErr("proxy cache write failed: ", err)
+		return
+	}
+	node := CacheNode(entry.Head)
+	admitted, _, _, evicted := CC.admitWithPrevZone(node.Md5, entry.zone, len(entry.Data), entry.maxSize)
+	CC.evictDiskEntries(evicted)
+	if !admitted {
+		RemoveFromDisk(node)
+		return
+	}
+	CC.hotPut(node.Md5, &entry)
+	CC.Index.Set(&node)
 }
 
 // writeEntryToDisk 把一条缓存写进 entry.Head.Path 目录。
@@ -225,6 +246,8 @@ func (CC *CacheContainer) EnsureDirs() {
 
 // LoadCache 在启动时扫描主配置里的缓存区目录，重建内存索引。
 func (CC *CacheContainer) LoadCache() {
+	CC.commitMu.Lock()
+	defer CC.commitMu.Unlock()
 	now := int(time.Now().Unix())
 	for _, zone := range config.Current().Cache {
 		if zone.Path == "" {
@@ -245,9 +268,7 @@ func (CC *CacheContainer) LoadCache() {
 			if firstLine == "" || head.Md5 == "" {
 				continue
 			}
-			// 已过期条目不得进索引：Touch 的读即续期会在首次命中时
-			// 把它刷新成"永不过期"，陈旧内容将被无限回放。顺手删掉
-			// 磁盘文件，避免它每次重启都被重新扫出来。
+			// 启动时清理已过期的磁盘条目。
 			if head.Expire <= now {
 				RemoveFromDisk(CacheNode(head))
 				continue
@@ -262,7 +283,7 @@ func (CC *CacheContainer) LoadCache() {
 // WriteCache 写入一条缓存。
 //
 // key 为请求 MD5，expire 为有效秒数，maxSize 为 0 表示不限制容量。
-// 容量上限是软上限：超限时丢弃本次写入，空间由过期清理回收，不做淘汰扫描。
+// 单条超过容量时跳过写入；累计超过容量时在落盘阶段按区淘汰。
 func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path string, entry CacheEntry) {
 	if key == "" || expire <= 0 || path == "" {
 		return
@@ -271,12 +292,10 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 		return
 	}
 
-	admitted, prevSize, hadPrev, evicted := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
-	CC.evictDiskEntries(evicted)
-	if !admitted {
+	if maxSize > 0 && len(entry.Data) > maxSize {
 		return
 	}
-
+	entry.zone, entry.maxSize = path, maxSize
 	now := int(time.Now().Unix())
 	node := CacheNode{
 		Expire: now + expire,
@@ -291,51 +310,74 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 	select {
 	case CacheChan <- entry:
 	default:
-		// 队列满时回滚容量记账：若此前已有旧条目在索引中，恢复其旧大小而非整键删除。
-		CC.rollbackAdmit(key, prevSize, hadPrev)
 		logging.PrintWarn("proxy cache queue full, dropped entry ", key)
 	}
 }
 
-// ReadCache 按写入时确定的绝对过期时间读取一条缓存，读不续期。
-// 热层命中直接返回内存副本，未命中才读盘；索引与磁盘不一致或
-// 遇到旧格式条目时按未命中处理，并清理索引与热层。
+// ReadCache 读取单键并记录一次请求结果。
 func (CC *CacheContainer) ReadCache(key string) (*CacheEntry, bool) {
+	entry := CC.lookup(key)
+	CC.recordLookup(entry != nil)
+	return entry, entry != nil
+}
+
+// ReadVariant 只统计最终结果。匹配函数返回空串表示当前版本匹配，否则返回应查的变体键。
+func (CC *CacheContainer) ReadVariant(key string, variant func(*CacheEntry) string) (*CacheEntry, bool) {
+	entry := CC.lookup(key)
+	if entry != nil {
+		if other := variant(entry); other != "" {
+			entry = CC.lookup(other)
+			if entry != nil && variant(entry) != "" {
+				entry = nil
+			}
+		}
+	}
+	CC.recordLookup(entry != nil)
+	return entry, entry != nil
+}
+
+func (CC *CacheContainer) recordLookup(hit bool) {
+	if hit {
+		CC.hits.Add(1)
+	} else {
+		CC.misses.Add(1)
+	}
+}
+
+func (CC *CacheContainer) lookup(key string) *CacheEntry {
 	node, ok := CC.Index.Get(key)
 	if !ok {
-		CC.misses.Add(1)
-		CC.hotRemove(key)
-		return nil, false
+		return nil
 	}
-
 	if entry := CC.hotGet(key); entry != nil {
-		CC.hits.Add(1)
 		CC.touchLRU(key)
-		return entry, true
+		return entry
 	}
 
 	entry, err := readEntry(filepath.Join(node.Path, key))
-	if err != nil {
-		CC.misses.Add(1)
-		logging.PrintWarn("proxy cache read failed: ", err)
-		CC.unindex(key)
-		return nil, false
+	// 冷读期间可能已经淘汰或覆盖，只允许原版本回填或清理索引。
+	CC.commitMu.Lock()
+	defer CC.commitMu.Unlock()
+	if current, valid := CC.Index.Get(key); !valid || current != node {
+		return nil
 	}
-	if entry.FirstLine == "" {
-		// 旧格式条目：没有状态行与头部，无法回放。
-		CC.misses.Add(1)
+	if err != nil || entry.FirstLine == "" {
+		if err != nil {
+			logging.PrintWarn("proxy cache read failed: ", err)
+		}
 		CC.unindex(key)
-		return nil, false
+		return nil
 	}
-	CC.hits.Add(1)
 	CC.touchLRU(key)
 	CC.hotPut(key, entry)
-	return entry, true
+	return entry
 }
 
 // ExpireCache 清理已过期条目：先在索引里摘除，再删除磁盘文件并释放
 // 容量记账与热层副本。
 func (CC *CacheContainer) ExpireCache() {
+	CC.commitMu.Lock()
+	defer CC.commitMu.Unlock()
 	now := int(time.Now().Unix())
 	for _, node := range CC.Index.TakeExpired(now) {
 		RemoveFromDisk(*node)
@@ -477,10 +519,9 @@ func (CC *CacheContainer) removeLRULocked(key string) {
 // evictDiskEntries 在锁外删除被 LRU 淘汰条目的磁盘文件、索引与热层副本。
 func (CC *CacheContainer) evictDiskEntries(keys []string) {
 	for _, k := range keys {
-		if node, ok := CC.Index.Get(k); ok {
+		if node := CC.Index.Remove(k); node != nil {
 			RemoveFromDisk(*node)
 		}
-		CC.Index.Remove(k)
 		CC.hotRemove(k)
 	}
 }
@@ -593,29 +634,6 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 	}
 	CC.lruElem[key] = l.PushFront(key)
 	return true, previous, hadPrev, evicted
-}
-
-func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) {
-	CC.mu.Lock()
-	defer CC.mu.Unlock()
-	if cur, ok := CC.sizes[key]; ok {
-		z := CC.zones[key]
-		CC.totalSize -= cur
-		if z != "" {
-			CC.zoneTotals[z] -= cur
-		}
-		if hadPrev {
-			CC.sizes[key] = prevSize
-			CC.totalSize += prevSize
-			if z != "" {
-				CC.zoneTotals[z] += prevSize
-			}
-		} else {
-			CC.removeLRULocked(key)
-			delete(CC.sizes, key)
-			delete(CC.zones, key)
-		}
-	}
 }
 
 // release 归还某个键占用的容量。

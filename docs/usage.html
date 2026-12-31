@@ -62,7 +62,7 @@ footer{max-width:1180px;margin:0 auto;padding:16px 24px 40px;color:var(--muted);
 <tr><td>WebSocket</td><td>升级劫持与双向管道</td><td><code>type: proxy</code></td></tr>
 <tr><td>代理缓存</td><td>落盘持久化 + 内存热层 LRU</td><td><code>proxy_cache</code></td></tr>
 <tr><td>响应压缩</td><td>gzip / brotli 内容协商</td><td><code>zip</code></td></tr>
-<tr><td>URL 重写</td><td>301 重定向与开发模式</td><td><code>type: rewrite</code>、<code>type: devmod</code></td></tr>
+<tr><td>URL 重写</td><td>外部重定向、内部路径改写与开发模式</td><td><code>type: rewrite</code>、<code>type: devmod</code></td></tr>
 <tr><td>Basic 认证</td><td>location 级</td><td><code>auth</code></td></tr>
 <tr><td>黑名单与限流</td><td>per-IP 令牌桶、location 计数限流</td><td><code>blaklist</code>、<code>limit</code></td></tr>
 <tr><td>应用防火墙</td><td>GuardianWAF 引擎，命中返回 403</td><td><code>waf</code>、<code>appfirewall</code></td></tr>
@@ -307,16 +307,18 @@ fast-https site delete blog --yes</code></pre>
 <thead><tr><th>键</th><th>说明</th></tr></thead>
 <tbody>
 <tr><td><code>url</code></td><td>匹配规则，支持正则，例如 <code>/</code>、<code>/api/</code>、<code>\.php$</code></td></tr>
-<tr><td><code>type</code></td><td><code>local</code>（静态）、<code>proxy</code>（反向代理）、<code>rewrite</code>（重定向）、<code>devmod</code>（开发模式）</td></tr>
+<tr><td><code>type</code></td><td><code>local</code>（静态）、<code>proxy</code>（反向代理）、<code>rewrite</code>（重定向或内部改写）、<code>devmod</code>（开发模式）</td></tr>
 <tr><td><code>root</code></td><td><code>local</code> 的站点根目录</td></tr>
 <tr><td><code>symlink_policy</code></td><td><code>local</code> 站点根的符号链接策略，只对 <code>local</code> 生效。<code>check-at-load</code>（默认）：加载/重载配置时扫描 root，发现链接就拒绝加载；<code>reject</code>：加载放行，但请求路径下命中任何链接（符号链接或 Windows junction）都返回 404；<code>allow</code>：保持旧行为，链接照常解析</td></tr>
 <tr><td><code>index</code></td><td>默认索引文件名列表</td></tr>
 <tr><td><code>try</code></td><td><code>try_files</code> 语义：<code>[{&#34;uri&#34;: &#34;/&#34;, &#34;file&#34;: [&#34;index.html&#34;], &#34;next&#34;: &#34;@backend&#34;}]</code></td></tr>
 <tr><td><code>rewrite</code></td><td><code>type: rewrite</code> 时的目标地址</td></tr>
+<tr><td><code>rewrite_mode</code> / <code>rewrite_status</code></td><td>默认外部重定向，GET 和 HEAD 默认 302，其他方法默认 307，可指定 301、302、307、308。设为 <code>internal</code> 时目标以 <code>/</code> 开头，不设置状态码</td></tr>
+<tr><td><code>proxy_upstream</code></td><td>使用 <code>policy</code> 选择轮询、加权轮询、最少连接或 IP 哈希。可设置 <code>max_fails</code> 与 <code>fail_timeout</code> 控制被动熔断</td></tr>
 <tr><td><code>proxy_pass</code></td><td><code>type: proxy</code> 时的上游地址，必须带 <code>http://</code> 或 <code>https://</code></td></tr>
 <tr><td><code>proxy_set_header</code></td><td>请求头改写，格式 <code>[{&#34;HeaderKey&#34;: &#34;X-Real-IP&#34;, &#34;HeaderValue&#34;: &#34;$remote_addr&#34;}]</code></td></tr>
 <tr><td><code>proxy_cache</code></td><td>代理缓存，见 6.5</td></tr>
-<tr><td><code>zip</code></td><td>响应压缩，取值 <code>gzip</code>、<code>br</code>，可同时配置</td></tr>
+<tr><td><code>zip</code></td><td>响应压缩，取值 <code>gzip</code>、<code>br</code>，可同时配置。旧配置里的 MIME 类型请从 <code>zip</code> 移除，仅需排除的类型放入 <code>zip_skip_types</code></td></tr>
 <tr><td><code>zip_min_length</code></td><td>最小压缩阈值（字节），<code>0</code> 表示不限制</td></tr>
 <tr><td><code>zip_skip_types</code></td><td>跳过压缩的 MIME 类型列表，支持 <code>image/*</code>、<code>image/p*</code>、<code>*/*</code>；留空使用内置的已压缩类型清单</td></tr>
 <tr><td><code>limit</code></td><td><code>mem</code>、<code>rate</code>、<code>burst</code>、<code>nodelay</code></td></tr>
@@ -476,7 +478,7 @@ fast-https config proxy set --trusted-proxies 10.0.0.0/8,192.168.1.10 --max-hops
 &#34;location&#34;: [
   { &#34;url&#34;: &#34;/&#34;, &#34;type&#34;: &#34;proxy&#34;, &#34;proxy_pass&#34;: &#34;http://127.0.0.1:8080&#34;, &#34;proxy_cache&#34;: &#34;edge&#34; }
 ]</code></pre>
-<p><code>valid</code> 的格式是 <code>状态码:时长</code>，<code>any</code> 匹配其余状态码；有效期从写入时算起，命中不会延长过期时间。 缓存键由程序生成（<code>$host$request_uri</code>，带区名前缀），方法固定 GET/HEAD。 目录相对程序数据目录（Windows 归档为 exe 所在目录，Linux 包为 <code>/usr/share/fast-https</code>）。</p>
+<p><code>valid</code> 的格式是 <code>状态码:时长</code>，<code>any</code> 匹配其余状态码；有效期从写入时算起，命中不会延长过期时间。缓存区按正文总大小控制容量，超过 <code>max_size</code> 时优先淘汰同区最近最少使用的条目，单条过大则不写入。 缓存键由程序生成（<code>$host$request_uri</code>，带区名前缀），方法固定 GET/HEAD。 目录相对程序数据目录（Windows 归档为 exe 所在目录，Linux 包为 <code>/usr/share/fast-https</code>）。</p>
 <p>缓存区可用 <code>fast-https cache list / add / update / delete</code> 管理，或到桌面端 「缓存区」页维护；站点弹窗里直接选择缓存区。删除仍被站点引用的缓存区会被拒绝。 站点命令只接受已定义的区名：<code>site add|update --cache-zone edge</code>，写错会在执行前报错。 <code>cache add/update/delete</code> 在终端里会先询问 <code>y/N</code>；脚本/非终端中需要加 <code>--yes</code>。</p>
 <h3 id="sec-27">6.6 Basic 认证与限流</h3>
 <pre><code class="language-json">{
@@ -744,7 +746,7 @@ FAST_HTTPS_LANG=en fast-https -h       # 英文</code></pre>
 <tr><td>ACME 通配符与 IP 证书</td><td>只实现 <code>http-01</code> 与 <code>tls-alpn-01</code>，通配符需要 <code>dns-01</code>，这类 <code>server_name</code> 不会发起申请，继续用自签证书</td></tr>
 <tr><td>ACME 管理器重建窗口</td><td>配置差异触发重建时，旧实例已停、新实例的挑战 token 还没写入，这个毫秒级空窗里恰好来验证会失败一次，由 certmagic 退避重试；配置没变的 <code>reload</code> 不重建，不受影响</td></tr>
 <tr><td><code>engine</code> 配置段</td><td>主从注册的预留字段，当前不参与运行逻辑</td></tr>
-<tr><td>上游故障转移</td><td>已支持多地址 <code>proxy_pass</code> 轮询、拨号故障转移与 <code>upstream drain/undrain</code> 手动摘除；暂不支持权重调度</td></tr>
+<tr><td>上游故障转移</td><td>多地址 <code>proxy_pass</code> 支持轮询、加权轮询、最少连接和 IP 哈希。支持被动熔断、主动探测与 <code>upstream drain/undrain</code> 手动摘除</td></tr>
 <tr><td>配置文件自动重载</td><td>暂不支持，监听文件变化后自动 reload 仍未排期</td></tr>
 <tr><td><code>cert renew</code></td><td>服务进程没在跑、或状态目录里没有 <code>renew.token</code> 时退出码 4。Agent 不能批准这条命令</td></tr>
 <tr><td>Monitor 进程</td><td>采集进程是独立二进制 <code>fast-https-monitor</code>，随 deb / rpm / apk 与归档发布，包内另有独立单元 <code>fast-https-monitor.service</code>；CLI 不启停它，只读 <code>status.json</code> 与 <code>events.jsonl</code>，文件不存在时 <code>monitor status</code> 为 <code>not_installed</code></td></tr>

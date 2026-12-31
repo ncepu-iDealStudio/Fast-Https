@@ -164,8 +164,7 @@ export const zhCN: Record<string, string> = {
   'agent.restartHint': '只重启 Agent。等待新心跳期间，网站和 Monitor 继续运行。',
   'agent.resume': '下次启动或重载服务时，Agent 会自动启动。',
   'agent.exit': '仅退出管理界面',
-  'agent.leave': '仅退出管理界面后，Server、Monitor 和 Agent 将继续运行。',
-  'agent.scope': '隐藏到托盘会保留当前运行状态。退出并停服将依次停止本实例的 Agent、Monitor 和 Server。无法确认归属时，请先从原托管程序暂停恢复并停止对应组件。',
+  'agent.scope': '隐藏到后台会保留管理端。仅退出管理界面会保留正在运行的 Server、Monitor 和 Agent。退出并停服会依次停止本实例的 Agent、Monitor 和 Server，停止失败时保留管理界面。',
   'agent.quit': '退出并停服',
   // ---- 通用按钮与通用词 ----
   'common.ok': '确定',
@@ -600,11 +599,7 @@ export const zhCN: Record<string, string> = {
 
   // ---- 关闭确认弹窗 ----
   'dialog.close.title': '选择关闭方式',
-  'dialog.close.body': '隐藏到后台：桌面端继续在系统托盘运行，点托盘图标可恢复窗口。<br/>直接退出：结束桌面端进程；勾选下方选项时一并停止服务，否则站点保持可访问。',
-  'dialog.close.quit': '直接退出',
   'dialog.close.hide': '隐藏到后台',
-  'dialog.close.stopServices': '同时停止 fast-https 服务与 Monitor',
-  'dialog.close.stopHint': '不勾选时只结束管理端，站点继续可访问；勾选后停止失败会留在弹窗里提示，不会强行退出。',
   'dialog.close.quitFailed': '退出失败：{msg}',
 
   // ---- 通用确认弹窗 ----

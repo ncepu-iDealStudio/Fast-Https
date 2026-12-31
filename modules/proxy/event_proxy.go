@@ -532,26 +532,8 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	status, _ := strconv.Atoi(headCode)
 	// 这里只说明响应已经读完。HTTP 500 也算网络成功，不在这里改健康判断。
 	noteHTTPResponse(p.ProxyAddr, status)
-	recordPeerSuccess(p.ProxyAddr)
 
 	return status, nil
-}
-
-func (p *Proxy) proxyNeedCache(cfg *listener.ListenCfg, pc *ProxyCache, req_data []byte, ev *core.Event) {
-	status, err := p.getDataFromServer(ev, req_data)
-	if err != nil {
-		// 上游连接状态未知，一律关闭不回收
-		p.Close()
-		ev.RR.Res = proxyErrorResponse(err)
-		ev.WriteResponseClose(nil)
-		return
-	}
-	releaseProxy(p)
-	// 缓存先存未压缩正文：后续命中要按各自请求的 Accept-Encoding 重新协商。
-	pc.Store(ev, status)
-	compressResponse(cfg, ev)
-	logProxyAccess(ev, status, len(ev.RR.Res.Body))
-	writeProxyResponse(ev)
 }
 
 // logProxyAccess 按响应状态与长度写一条访问日志。
@@ -579,65 +561,6 @@ func proxyErrorResponse(err error) *response.Response {
 		return response.DefaultBadGateway()
 	}
 	return response.DefaultServerError()
-}
-
-// proxyNoCache 仅在尚未向客户端写响应且可以换节点重试时返回 true。
-func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.Event, retry bool) bool {
-
-	status, err := p.getDataFromServer(ev, req_data)
-
-	if err != nil {
-		// 上游连接状态未知，一律关闭不回收
-		p.Close()
-		if retry && (err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout || err == ProxyErrorDialUpstream) {
-			return true
-		}
-		if err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout {
-			if ev.RR.Req != nil && ev.RR.Req.H2 {
-				// HTTP/2 多路复用共享底层连接，单流超时不得关闭整条连接。
-				ev.RR.Res = response.DefaultBadGateway()
-				ev.WriteResponseClose(nil)
-			} else {
-				ev.Close()
-				ev.Reuse = false
-			}
-		} else {
-			ev.RR.Res = proxyErrorResponse(err)
-			ev.WriteResponseClose(nil)
-		}
-		return false
-	}
-	// 仅在上游明确返回 101 Switching Protocols 且确认 Upgrade: websocket 时才进入隧道模式；
-	// 若上游拒绝或忽略升级（返回 200/401/403/404 等），必须清掉升级标记并正常释放上游连接，
-	// 防止攻击者借任意反代路由拿到绕过 WAF/鉴权/路径隔离的原始 TCP 隧道。
-	upgraded := ev.Upgrade == "websocket" &&
-		status == 101 &&
-		ev.RR.Res != nil &&
-		strings.EqualFold(strings.TrimSpace(ev.RR.Res.GetHeader("Upgrade")), "websocket")
-	if upgraded {
-		ev.Upgraded = true
-		logProxyAccess(ev, status, len(ev.RR.Res.Body))
-		ev.WriteResponse(nil)
-		ev.Reuse = true
-		return false
-	}
-	if ev.Upgrade != "" {
-		ev.Upgrade = ""
-		ev.Upgraded = false
-		ev.RR.CircleData = nil
-		ev.RR.ProxyConnInit = false
-	}
-	compressResponse(cfg, ev)
-	logProxyAccess(ev, status, len(ev.RR.Res.Body))
-	// proxy server return valid data
-	if ev.RR.Req.IsKeepalive() {
-		ev.WriteResponse(nil)
-		ev.Reuse = true
-	} else {
-		ev.WriteResponseClose(nil)
-	}
-	releaseProxy(p)
-	return false
 }
 
 /*
@@ -673,38 +596,88 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 			}
 		}
 	}
+	p, status, err := fetchUpstream(cfg, ev)
+	if err != nil {
+		if err == ProxyErrorDialUpstream {
+			ev.RR.Res = DialFailureResponse(cfg)
+		} else if pc == nil && (err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout) {
+			if !ev.RR.Req.H2 {
+				ev.Close()
+				ev.Reuse = false
+				return
+			}
+			ev.RR.Res = response.DefaultBadGateway()
+		} else {
+			ev.RR.Res = proxyErrorResponse(err)
+		}
+		ev.WriteResponseClose(nil)
+		return
+	}
+	// 仅在上游明确返回 101 Switching Protocols 且确认 Upgrade: websocket 时才进入隧道模式；
+	// 若上游拒绝或忽略升级（返回 200/401/403/404 等），必须清掉升级标记并正常释放上游连接，
+	// 防止攻击者借任意反代路由拿到绕过 WAF/鉴权/路径隔离的原始 TCP 隧道。
+	upgraded := ev.Upgrade == "websocket" &&
+		status == 101 &&
+		ev.RR.Res != nil &&
+		strings.EqualFold(strings.TrimSpace(ev.RR.Res.GetHeader("Upgrade")), "websocket")
+	if upgraded {
+		ev.Upgraded = true
+		logProxyAccess(ev, status, len(ev.RR.Res.Body))
+		ev.WriteResponse(nil)
+		ev.Reuse = true
+		return
+	}
+	if ev.Upgrade != "" {
+		ev.Upgrade = ""
+		ev.Upgraded = false
+		ev.RR.CircleData = nil
+		ev.RR.ProxyConnInit = false
+	}
+	releaseProxy(p)
+	if pc != nil {
+		// 保存上游原文，按每个客户端的编码偏好分别压缩。
+		pc.Store(ev, status)
+	}
+	compressResponse(cfg, ev)
+	logProxyAccess(ev, status, len(ev.RR.Res.Body))
+	writeProxyResponse(ev)
+}
+
+// fetchUpstream 为普通请求和合并回源共用同一套选路、重试和被动熔断规则。
+// 成功时由调用方释放连接或接管升级后的隧道。失败记账不依赖是否允许重放。
+func fetchUpstream(cfg *listener.ListenCfg, ev *core.Event) (*Proxy, int, error) {
 	peers, probes := orderPeers(cfg, ev, activePeers(cfg))
-	tried := make(map[string]bool, len(peers))
+	tried := make(map[string]bool, len(probes))
 	defer releaseUnusedProbes(probes, tried)
 	for i, addr := range peers {
-		tried[addr] = true
-		doneInflight := trackPeerInflight(addr)
+		if probes[addr] {
+			tried[addr] = true
+		}
+		done := trackPeerInflight(addr)
 		one := *cfg
 		one.ProxyAddr = addr
 		one.ProxyPeers = nil
-		proxy, err := getProxy(ev, &ev.RR, &one)
+		p, err := getProxy(ev, &ev.RR, &one)
 		if err != nil {
-			doneInflight()
+			done()
 			recordPeerFailure(addr, cfg.ProxyUpstream)
 			logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v", addr, ev.RR.Req.Path, err)
 			continue
 		}
-		req := peerRequest(&one, ev)
-		if proxy.ProxyNeedCache && pc != nil && ev.Upgrade == "" {
-			proxy.proxyNeedCache(&one, pc, req, ev)
-			doneInflight()
-			return
+		status, err := p.getDataFromServer(ev, peerRequest(&one, ev))
+		done()
+		if err == nil {
+			recordPeerSuccess(addr)
+			return p, status, nil
 		}
-		retry := i+1 < len(peers) && ev.Upgrade == "" && canReplay(ev.RR.Req.Method)
-		shouldRetry := proxy.proxyNoCache(&one, req, ev, retry)
-		doneInflight()
-		if !shouldRetry {
-			return
-		}
+		p.Close()
 		recordPeerFailure(addr, cfg.ProxyUpstream)
+		retryable := err == ProxyErrorSendToUpstreamTimeout || err == ProxyErrorReadFromUpstreamTimeout || err == ProxyErrorDialUpstream
+		if !retryable || i+1 == len(peers) || ev.Upgrade != "" || !canReplay(ev.RR.Req.Method) {
+			return nil, 0, err
+		}
 	}
-	ev.RR.Res = DialFailureResponse(cfg)
-	ev.WriteResponseClose(nil)
+	return nil, 0, ProxyErrorDialUpstream
 }
 
 // peerRequest 按本次选中的节点构造请求，保留显式 Host 覆盖及原始缓存路径。

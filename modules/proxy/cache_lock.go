@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"fast-https/core"
-	"fast-https/infra/logging"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/response"
 	"strconv"
@@ -21,7 +20,6 @@ type coalescedResult struct {
 	body      []byte
 	shareable bool
 	leaderEv  *core.Event
-	dialFail  bool
 }
 
 // canCoalesce 判断当前请求是否允许参与 singleflight 合并。
@@ -35,6 +33,12 @@ func (pc *ProxyCache) canCoalesce(ev *core.Event) (string, bool) {
 	}
 	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return "", false
+	}
+	// 分段、条件请求的响应取决于请求头，不能与同 URL 的普通 GET 合并。
+	for _, h := range []string{"Range", "If-Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since"} {
+		if ev.RR.Req.HeaderFold(h) != "" {
+			return "", false
+		}
 	}
 	key := pc.CacheKey(ev)
 	if key == "" {
@@ -63,63 +67,39 @@ func (r *coalescedResult) cloneResponse() *response.Response {
 // 调用方应回退到普通单请求回源路径。
 func fetchCoalesced(cfg *listener.ListenCfg, pc *ProxyCache, ev *core.Event, key string) bool {
 	val, err, _ := cacheFlight.Do(key, func() (any, error) {
-		peers, probes := orderPeers(cfg, ev, activePeers(cfg))
-		tried := make(map[string]bool, len(peers))
-		defer releaseUnusedProbes(probes, tried)
-		for _, addr := range peers {
-			tried[addr] = true
-			doneInflight := trackPeerInflight(addr)
-			one := *cfg
-			one.ProxyAddr = addr
-			one.ProxyPeers = nil
-			p, derr := getProxy(ev, &ev.RR, &one)
-			if derr != nil {
-				doneInflight()
-				recordPeerFailure(addr, cfg.ProxyUpstream)
-				logging.ConsoleLog.Error().Msgf("proxy: cannot dial upstream %q (path=%s): %v", addr, ev.RR.Req.Path, derr)
-				continue
-			}
-			req := peerRequest(&one, ev)
-			status, rerr := p.getDataFromServer(ev, req)
-			doneInflight()
-			if rerr != nil {
-				p.Close()
-				recordPeerFailure(addr, cfg.ProxyUpstream)
-				return &coalescedResult{leaderEv: ev}, rerr
-			}
-			releaseProxy(p)
-
-			cacheable := !pc.responseDisablesCache(ev.RR.Res) && pc.ExpireFor(status) > 0
-			if cacheable {
-				pc.Store(ev, status)
-			}
-			hasVary := strings.TrimSpace(ev.RR.Res.GetHeader("Vary")) != ""
-			hasSetCookie := strings.TrimSpace(ev.RR.Res.GetHeader("Set-Cookie")) != ""
-			shareable := cacheable && !hasVary && !hasSetCookie
-
-			res := &coalescedResult{
-				status:    status,
-				firstLine: ev.RR.Res.FirstLine,
-				shareable: shareable,
-				leaderEv:  ev,
-			}
-			if shareable {
-				res.headers = cacheableHeaders(ev.RR.Res.Headers)
-				res.body = append([]byte(nil), ev.RR.Res.Body...)
-			}
-			return res, nil
+		p, status, err := fetchUpstream(cfg, ev)
+		if err != nil {
+			return nil, err
 		}
-		return &coalescedResult{leaderEv: ev, dialFail: true}, nil
+		releaseProxy(p)
+		cacheable := pc.cacheableResponse(ev.RR.Res, status)
+		if cacheable {
+			pc.Store(ev, status)
+		}
+		hasVary := strings.TrimSpace(ev.RR.Res.GetHeader("Vary")) != ""
+		hasSetCookie := strings.TrimSpace(ev.RR.Res.GetHeader("Set-Cookie")) != ""
+		shareable := cacheable && !hasVary && !hasSetCookie
+
+		res := &coalescedResult{
+			status:    status,
+			firstLine: ev.RR.Res.FirstLine,
+			shareable: shareable,
+			leaderEv:  ev,
+		}
+		if shareable {
+			res.headers = cacheableHeaders(ev.RR.Res.Headers)
+			res.body = append([]byte(nil), ev.RR.Res.Body...)
+		}
+		return res, nil
 	})
 
 	res, _ := val.(*coalescedResult)
 	if err != nil {
-		ev.RR.Res = proxyErrorResponse(err)
-		ev.WriteResponseClose(nil)
-		return true
-	}
-	if res == nil || res.dialFail {
-		ev.RR.Res = DialFailureResponse(cfg)
+		if err == ProxyErrorDialUpstream {
+			ev.RR.Res = DialFailureResponse(cfg)
+		} else {
+			ev.RR.Res = proxyErrorResponse(err)
+		}
 		ev.WriteResponseClose(nil)
 		return true
 	}

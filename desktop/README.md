@@ -1,6 +1,6 @@
 # Fast-Https Desktop（Wails v3）
 
-本机图形化管理端。**单窗口 + 后台托盘**：从 Windows 开始菜单或 Linux 应用菜单点开；点窗口关闭按钮会弹窗询问「隐藏到后台 / 直接退出 / 取消」，隐藏后程序继续在托盘运行，左键单击托盘图标可显示／隐藏主界面。弹窗里的「直接退出」默认只结束管理端进程，不停止服务与 Monitor；需要一并停服时勾选弹窗里的「同时停止 fast-https 服务与 Monitor」（默认不勾，停止失败会留在弹窗提示且不退出）。托盘菜单同时提供「退出管理端」（不停服）与「退出并停止本实例」（确认后依次停止 Agent、Monitor 和网站服务）。Windows 下从监控中心启动网站后，进入「智能运维」检查程序和采集状态，预览并启用本机只读诊断；只停 Agent 会保留网站和 Monitor，归属不明时请先通过原托管工具处理。详见[首次启用与退出](../docs/feature/22-ai-agent.md#windows-桌面首次启用)。
+本机图形化管理端。点击窗口关闭按钮后，可以隐藏到后台、仅退出管理界面、退出并停服或取消。隐藏后点击托盘图标可恢复窗口。「仅退出管理界面」和托盘「退出管理端」都会保留运行中的 Server、Monitor 和 Agent。要一并停服，请选择「退出并停服」，或在托盘选择「退出并停止本实例」并确认。停服失败时会保留管理界面并提示原因。Windows 下从监控中心启动网站后，进入「智能运维」检查程序和采集状态，预览并启用本机只读诊断；只停 Agent 会保留网站和 Monitor，归属不明时请先通过原托管工具处理。详见[首次启用与退出](../docs/feature/22-ai-agent.md#windows-桌面首次启用)。
 
 - Wails v3 CLI：`v3.1.0`（`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`，`@latest` 指向周更稳定版，不跟 nightly）
 - 独立 Go module `fast-https-desktop`，**不 import 主项目的 `config` 包**，主项目 `go.mod` 不受影响
@@ -82,7 +82,7 @@ go build -tags production -trimpath -ldflags="-w -s -H windowsgui" -o bin/fast-h
 窗口用 `Frameless: true`，没有系统标题栏（图标、标题文字与系统按钮那条都不显示）。顶部通栏通过 `--wails-draggable: drag` 承担窗口拖拽，右侧三个自绘按钮按系统原生比例做成 46px 宽、撑满通栏高度、直角，图标是统一线宽的 SVG；分别调用 Go 侧 `MinimiseWindow` / `ToggleMaximiseWindow`。点「关闭」不直接隐藏，而是弹出询问框：
 
 - 「隐藏到后台」调 `HideWindow()`：窗口隐藏、程序留在托盘，`WindowClosing` hook 的默认行为也是隐藏（Alt+F4 同样只隐藏）。
-- 「直接退出」调 `QuitApp()`：置位 `appQuitting` 后 `app.Quit()`，hook 才会放行真正的关闭；托盘菜单的「退出」走同一条路径。
+- 窗口和托盘共用 `QuitApp(stopServices)`。仅退出管理端传入 `false`，停服退出传入 `true`。确认允许退出后置位 `appQuitting` 并调用 `app.Quit()`。
 - 「取消」或 Esc / 点遮罩关闭弹窗。
 
 Win11 的圆角与阴影保留（`DisableFramelessWindowDecorations` 保持默认 `false`）。
