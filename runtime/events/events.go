@@ -96,6 +96,10 @@ func EventHandler(ev *core.Event, fif *filters.Filter) {
 	if ev != nil {
 		ev.CacheLookup = false
 		ev.CacheHit = false
+		// 每条进入管线的 HTTP/1.1 或 HTTP/2 请求独立生成服务端追踪标识，
+		// 同一请求的内部改写、安全日志、WAF 日志与访问日志全程共享。
+		ev.ResetRequestID()
+		ev.EnsureRequestID()
 	}
 	defer func() {
 		dur := time.Since(started)

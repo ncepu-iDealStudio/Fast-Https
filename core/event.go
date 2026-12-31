@@ -2,6 +2,8 @@
 package core
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fast-https/config"
 	"fast-https/infra/logging"
 	"fast-https/runtime/listener"
@@ -67,6 +69,9 @@ type Event struct {
 	Reuse       bool
 	CacheLookup bool
 	CacheHit    bool
+	// RequestID 由服务端为每条 HTTP 请求独立生成（UUID v4 随机数，不信任客户端入参），
+	// 用于关联安全日志、WAF 事件、访问日志与可选响应头 X-Request-ID。
+	RequestID   string
 
 	EventWrite func(*Event, []byte) error
 	IsClose    bool
@@ -76,6 +81,42 @@ type Event struct {
 }
 
 func (ev *Event) EventReuse() bool { return ev.Reuse }
+
+// ResetRequestID 清空上一条 keep-alive 请求的追踪标识，防止跨请求误复用。
+func (ev *Event) ResetRequestID() {
+	if ev != nil {
+		ev.RequestID = ""
+	}
+}
+
+// EnsureRequestID 为当前请求生成并返回服务端可信随机 UUID v4 标识（不含任何隐私信息）。
+// 同一条请求（含内部改写与日志记录）内幂等返回同一个标识。
+func (ev *Event) EnsureRequestID() string {
+	if ev == nil {
+		return ""
+	}
+	if ev.RequestID != "" {
+		return ev.RequestID
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	var out [36]byte
+	hex.Encode(out[0:8], b[0:4])
+	out[8] = '-'
+	hex.Encode(out[9:13], b[4:6])
+	out[13] = '-'
+	hex.Encode(out[14:18], b[6:8])
+	out[18] = '-'
+	hex.Encode(out[19:23], b[8:10])
+	out[23] = '-'
+	hex.Encode(out[24:36], b[10:16])
+	ev.RequestID = string(out[:])
+	return ev.RequestID
+}
 
 func NewEvent(l *listener.Listener, conn net.Conn) *Event {
 	each_event := Event{
@@ -170,6 +211,10 @@ func (ev *Event) SetWriteTimeout() {
 func (ev *Event) ResponseBytes() []byte {
 	// 安全响应头在唯一出口统一补齐，各模块不必各写一遍。
 	response.ApplySecurityHeaders(ev.RR.Res)
+	// 开启请求追踪时以当前请求的服务端标识覆盖 X-Request-ID，防止缓存或上游泄露他人标识。
+	if ev != nil && ev.RR.Res != nil && ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
+		response.ReplaceHeaderFold(ev.RR.Res, "X-Request-ID", ev.RequestID)
+	}
 	if ev.RR.Req != nil && ev.RR.Req.Method == "HEAD" {
 		return ev.RR.Res.GenerateHeaderBytes()
 	}

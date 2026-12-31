@@ -33,6 +33,20 @@ func setIfEmpty(res *Response, key, value string) {
 	res.SetHeader(key, value)
 }
 
+// ReplaceHeaderFold 大小写无关地移除同名旧响应头后再写入新值，
+// 用于在开启请求追踪时确保 X-Request-ID 唯一且不被上游或缓存旧值污染。
+func ReplaceHeaderFold(res *Response, key, value string) {
+	if res == nil || res.Headers == nil || value == "" {
+		return
+	}
+	for existing := range res.Headers {
+		if strings.EqualFold(existing, key) {
+			delete(res.Headers, existing)
+		}
+	}
+	res.SetHeader(key, value)
+}
+
 // DefaultMethodNotAllowed 返回 405，并带上 location 允许的方法列表。
 func DefaultMethodNotAllowed(allow []string) *Response {
 	res := ResponseInit()

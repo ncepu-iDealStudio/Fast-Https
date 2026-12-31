@@ -102,11 +102,14 @@ func logReject(ev *core.Event, reason, rule string) {
 		conn = ev.Conn
 		remoteIP = ClientIP(ev)
 	}
-	logging.Safe().Warn().
+	logEv := logging.Safe().Warn().
 		Str(logging.FieldRemoteAddr, remoteIP).
 		Str(logging.FieldReason, reason).
 		Str(logging.FieldRejectReason, reason).
 		Str(logging.FieldRule, rule).
-		Str(logging.FieldRemoteIP, logging.RemoteIP(conn)).
-		Msg("connection rejected")
+		Str(logging.FieldRemoteIP, logging.RemoteIP(conn))
+	if ev != nil && ev.RequestID != "" {
+		logEv = logEv.Str("request_id", ev.RequestID)
+	}
+	logEv.Msg("connection rejected")
 }

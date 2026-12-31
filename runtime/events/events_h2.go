@@ -424,6 +424,10 @@ func (s *h2ResponseWriter) write(ev *core.Event) error {
 	}
 	// 与 HTTP/1.1 写出路径保持一致，统一补齐 security.headers 安全响应头。
 	response.ApplySecurityHeaders(res)
+	// 开启请求追踪时以当前请求的服务端标识覆盖 X-Request-ID，防止缓存或上游泄露他人标识。
+	if ev != nil && ev.RequestID != "" && config.Current().Security.RequestIDHeaderEnabled() {
+		response.ReplaceHeaderFold(res, "X-Request-ID", ev.RequestID)
+	}
 
 	for k, v := range res.Headers {
 		if isHopByHopHeader(k) {
