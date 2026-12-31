@@ -48,3 +48,22 @@
 仅对 POST 的完整、规范 JSON 数据块示例进行二次检查：媒体类型必须为 text/plain（可选 UTF-8），正文不超过 4096 字节，无附加内容、编码或 disposition，内部为受限字符集的有效 JSON 对象。原检查必须只报告正文中已知的两个固定启发式特征及分数。使用同一策略再次检查数据及其他请求字段；任何额外信号或不确定结果都保留原判。不会改写转发正文，也不对普通 JSON 或 HTML 免检。
 
 复核通过保留原始分数、检测器和 request_id，action=document_rechecked、blocked=false；监控模式写 waf_monitor，强制模式写 waf_log。此处的 score 是原始证据，不是最终裁决。日志仍受限频约束。
+
+
+### 可选请求追踪与拒绝来源速查（`security.request_id_header`）
+
+在主配置顶层 `security` 段开启 `"request_id_header": true`（默认 `false`，完全兼容既有行为）后：
+
+- 每条进入 HTTP/1.1 或 HTTP/2 管线的请求由服务端独立生成随机 UUID v4 `request_id`（不信任客户端传入的 `X-Request-ID`，不含隐私信息）；
+- 响应出口以当前请求的服务端标识大小写无关覆盖写出 `X-Request-ID`，防止上游或缓存响应泄露其他请求的追踪标识；
+- 同一请求在 `access.log`、`safe.log`（含 WAF 与路由限频等）中记录同一个 `request_id`，可直接执行 `go run ./tools/wafhealth --request-id "<X-Request-ID>" < logs/safe.log` 定位裁决与检测器归属。
+
+| HTTP 状态码 | 可能来源模块 | 是否写入 `safe.log` | 开启后是否含 `X-Request-ID` | 排查入口 |
+| :--- | :--- | :---: | :---: | :--- |
+| `403` | 应用防火墙（WAF `enforce`） | 是（`event_type=waf_block`） | 是 | `wafhealth --request-id <ID> < safe.log` |
+| `403` | 连接级 IP 黑名单（TCP 建连前） | 是（`reject_reason=blacklist`） | 否（尚未解析 HTTP） | 按客户端 IP 与时间窗查 `safe.log` |
+| `405` | 路由方法限制（`allow_methods`） | 否（属路由契约） | 是 | 按 `request_id` 查 `access.log` 与站点配置 |
+| `413` / `431` | 请求体/请求头超限（解析阶段） | 是（前置解析拒绝） | 否（尚未进入 `EventHandler`） | 按客户端 IP 与时间窗查 `safe.log` |
+| `421` | `security.host_check=enforce` | 否 | 是 | 按 `request_id` 查 `access.log` 与 `server_name` |
+| `429` | 路由级限流（`location_limit`） | 是（`reject_reason=location_limit`） | 是 | `wafhealth --request-id <ID> < safe.log` |
+| `429` | 连接级全局限流（`rate_limit`） | 是（`reject_reason=rate_limit`） | 否（建连阶段拒连） | 按客户端 IP 与时间窗查 `safe.log` |

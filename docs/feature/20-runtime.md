@@ -60,3 +60,11 @@ Invoke-RestMethod http://127.0.0.1:9088/runtime | ConvertTo-Json -Depth 5
 - 端口写死 9088，没有配置项。
 - Windows 的 `stop` 走 Kill，不会跑 `AfterStop`，监听由系统回收。
 - 第一阶段不探测业务端口是否仍能服务；`/runtime` 能响应不代表站点端口可用。
+
+
+## 运行时生效配置摘要（`server.config_sha256`）
+
+- 快照 `server` 对象包含可选字段 `config_sha256`（64 位小写 SHA-256 十六进制串），对应当前进程内存中已成功生效配置的脱敏规范化表示，**绝不直接读取磁盘文件计算**。
+- **更新时机**：仅在初始启动就绪（`ServerInit`）及热重载完全成功后更新，业务请求热路径零计算开销；热重载失败时保留旧摘要不变，恢复等价配置时摘要精确还原。
+- **脱敏边界**：计算前排除 Basic Auth 用户名/密码、ACME 邮箱与 EAB 密钥、证书与私钥文件内容及路径细节，并对 `proxy_set_header` 中的敏感认证/凭据头值统一替换为 `[REDACTED]`；不包含进程内控制面内存 overlay（如运行时临时黑名单）。
+- **可识别变更范围**：监听端口、虚拟主机、location 路由/类型/代理/改写/缓存/限流/方法限制/WAF 规则集，以及全局 WAF、安全响应头与 `security.request_id_header`、代理受信网段、TLS 协议与套件等有效配置变更。
