@@ -36,6 +36,7 @@ type wafReloadRuntimeSnap struct {
 		State             string `json:"state"`
 		StartedAt         string `json:"started_at"`
 		ConfigGeneration  uint64 `json:"config_generation"`
+		ConfigSHA256      string `json:"config_sha256"`
 		LastReloadOK      *bool  `json:"last_reload_ok,omitempty"`
 		LastReloadAt      string `json:"last_reload_at,omitempty"`
 		ReloadFailedTotal uint64 `json:"reload_failed_total"`
@@ -67,10 +68,11 @@ type wafReloadObs struct {
 }
 
 type wafReloadPhaseSummary struct {
-	Round             int    `json:"round"`
-	Phase             string `json:"phase"`
-	ConfigSHA256      string `json:"config_sha256"`
-	CLIExitCode       int    `json:"cli_exit_code"`
+	Round               int    `json:"round"`
+	Phase               string `json:"phase"`
+	ConfigSHA256        string `json:"config_sha256"`
+	RuntimeConfigSHA256 string `json:"runtime_config_sha256"`
+	CLIExitCode         int    `json:"cli_exit_code"`
 	CLIOutput         string `json:"cli_output,omitempty"`
 	SignalTested      bool   `json:"signal_tested"`
 	PID               int    `json:"pid"`
@@ -255,9 +257,10 @@ func runWAFReloadRound(t *testing.T, repo, bin string, round int, evidenceDir st
 
 	snapA := fetchWAFRuntimeSnap(t)
 	basePID := snapA.Server.PID
-	if basePID == 0 || snapA.WAF.Mode != "monitor" || !snapA.WAF.Enabled {
+	if basePID == 0 || snapA.WAF.Mode != "monitor" || !snapA.WAF.Enabled || len(snapA.Server.ConfigSHA256) != 64 {
 		t.Fatalf("round %d phase A unexpected runtime snap: %+v", round, snapA)
 	}
+	runtimeSHAA := snapA.Server.ConfigSHA256
 
 	h1Client := &http.Client{
 		Timeout: 5 * time.Second,
@@ -374,17 +377,18 @@ func runWAFReloadRound(t *testing.T, repo, bin string, round int, evidenceDir st
 
 	// Phase A: monitor
 	phases = append(phases, wafReloadPhaseSummary{
-		Round:             round,
-		Phase:             "A_monitor",
-		ConfigSHA256:      hashA,
-		CLIExitCode:       0,
-		PID:               snapA.Server.PID,
-		Port:              port,
-		ConfigGeneration:  snapA.Server.ConfigGeneration,
-		ReloadFailedTotal: snapA.Server.ReloadFailedTotal,
-		LastReloadOK:      snapA.Server.LastReloadOK,
-		EffectiveWAFMode:  snapA.WAF.Mode,
-		Timestamp:         time.Now().Format(time.RFC3339Nano),
+		Round:               round,
+		Phase:               "A_monitor",
+		ConfigSHA256:        hashA,
+		RuntimeConfigSHA256: snapA.Server.ConfigSHA256,
+		CLIExitCode:         0,
+		PID:                 snapA.Server.PID,
+		Port:                port,
+		ConfigGeneration:    snapA.Server.ConfigGeneration,
+		ReloadFailedTotal:   snapA.Server.ReloadFailedTotal,
+		LastReloadOK:        snapA.Server.LastReloadOK,
+		EffectiveWAFMode:    snapA.WAF.Mode,
+		Timestamp:           time.Now().Format(time.RFC3339Nano),
 	})
 	verifyPhase("A_monitor", snapA, http.StatusOK)
 
@@ -399,19 +403,24 @@ func runWAFReloadRound(t *testing.T, repo, bin string, round int, evidenceDir st
 	snapB := waitReloadCondition(t, 15*time.Second, func(s wafReloadRuntimeSnap) bool {
 		return s.Server.ConfigGeneration > snapA.Server.ConfigGeneration && s.WAF.Mode == "enforce" && s.Server.State == "running"
 	})
+	if len(snapB.Server.ConfigSHA256) != 64 || snapB.Server.ConfigSHA256 == runtimeSHAA {
+		t.Fatalf("round %d phase B runtime config_sha256 did not change: A=%s B=%s", round, runtimeSHAA, snapB.Server.ConfigSHA256)
+	}
+	runtimeSHAB := snapB.Server.ConfigSHA256
 	phases = append(phases, wafReloadPhaseSummary{
-		Round:             round,
-		Phase:             "B_enforce",
-		ConfigSHA256:      hashB,
-		CLIExitCode:       exitB,
-		CLIOutput:         strings.TrimSpace(outB),
-		PID:               snapB.Server.PID,
-		Port:              port,
-		ConfigGeneration:  snapB.Server.ConfigGeneration,
-		ReloadFailedTotal: snapB.Server.ReloadFailedTotal,
-		LastReloadOK:      snapB.Server.LastReloadOK,
-		EffectiveWAFMode:  snapB.WAF.Mode,
-		Timestamp:         time.Now().Format(time.RFC3339Nano),
+		Round:               round,
+		Phase:               "B_enforce",
+		ConfigSHA256:        hashB,
+		RuntimeConfigSHA256: snapB.Server.ConfigSHA256,
+		CLIExitCode:         exitB,
+		CLIOutput:           strings.TrimSpace(outB),
+		PID:                 snapB.Server.PID,
+		Port:                port,
+		ConfigGeneration:    snapB.Server.ConfigGeneration,
+		ReloadFailedTotal:   snapB.Server.ReloadFailedTotal,
+		LastReloadOK:        snapB.Server.LastReloadOK,
+		EffectiveWAFMode:    snapB.WAF.Mode,
+		Timestamp:           time.Now().Format(time.RFC3339Nano),
 	})
 	verifyPhase("B_enforce", snapB, http.StatusForbidden)
 
@@ -435,24 +444,25 @@ func runWAFReloadRound(t *testing.T, repo, bin string, round int, evidenceDir st
 		snapC = waitReloadCondition(t, 15*time.Second, func(s wafReloadRuntimeSnap) bool {
 			return s.Server.ReloadFailedTotal > snapB.Server.ReloadFailedTotal && s.Server.State == "running"
 		})
-		if snapC.Server.ConfigGeneration != snapB.Server.ConfigGeneration || snapC.WAF.Mode != "enforce" {
-			t.Fatalf("round %d phase C server-side rejection failed to retain B: %+v", round, snapC)
+		if snapC.Server.ConfigGeneration != snapB.Server.ConfigGeneration || snapC.WAF.Mode != "enforce" || snapC.Server.ConfigSHA256 != runtimeSHAB {
+			t.Fatalf("round %d phase C server-side rejection failed to retain B: %+v (want sha=%s)", round, snapC, runtimeSHAB)
 		}
 	}
 	phases = append(phases, wafReloadPhaseSummary{
-		Round:             round,
-		Phase:             "C_invalid_retains_B",
-		ConfigSHA256:      hashC,
-		CLIExitCode:       exitC,
-		CLIOutput:         strings.TrimSpace(outC),
-		SignalTested:      signalTested,
-		PID:               snapC.Server.PID,
-		Port:              port,
-		ConfigGeneration:  snapC.Server.ConfigGeneration,
-		ReloadFailedTotal: snapC.Server.ReloadFailedTotal,
-		LastReloadOK:      snapC.Server.LastReloadOK,
-		EffectiveWAFMode:  snapC.WAF.Mode,
-		Timestamp:         time.Now().Format(time.RFC3339Nano),
+		Round:               round,
+		Phase:               "C_invalid_retains_B",
+		ConfigSHA256:        hashC,
+		RuntimeConfigSHA256: snapC.Server.ConfigSHA256,
+		CLIExitCode:         exitC,
+		CLIOutput:           strings.TrimSpace(outC),
+		SignalTested:        signalTested,
+		PID:                 snapC.Server.PID,
+		Port:                port,
+		ConfigGeneration:    snapC.Server.ConfigGeneration,
+		ReloadFailedTotal:   snapC.Server.ReloadFailedTotal,
+		LastReloadOK:        snapC.Server.LastReloadOK,
+		EffectiveWAFMode:    snapC.WAF.Mode,
+		Timestamp:           time.Now().Format(time.RFC3339Nano),
 	})
 	verifyPhase("C_invalid_retains_B", snapC, http.StatusForbidden)
 
@@ -467,19 +477,23 @@ func runWAFReloadRound(t *testing.T, repo, bin string, round int, evidenceDir st
 	snapD := waitReloadCondition(t, 15*time.Second, func(s wafReloadRuntimeSnap) bool {
 		return s.Server.ConfigGeneration > snapC.Server.ConfigGeneration && s.WAF.Mode == "monitor" && s.Server.State == "running"
 	})
+	if snapD.Server.ConfigSHA256 != runtimeSHAA {
+		t.Fatalf("round %d phase D runtime config_sha256 did not restore to A: got=%s want=%s", round, snapD.Server.ConfigSHA256, runtimeSHAA)
+	}
 	phases = append(phases, wafReloadPhaseSummary{
-		Round:             round,
-		Phase:             "D_restore_monitor",
-		ConfigSHA256:      hashD,
-		CLIExitCode:       exitD,
-		CLIOutput:         strings.TrimSpace(outD),
-		PID:               snapD.Server.PID,
-		Port:              port,
-		ConfigGeneration:  snapD.Server.ConfigGeneration,
-		ReloadFailedTotal: snapD.Server.ReloadFailedTotal,
-		LastReloadOK:      snapD.Server.LastReloadOK,
-		EffectiveWAFMode:  snapD.WAF.Mode,
-		Timestamp:         time.Now().Format(time.RFC3339Nano),
+		Round:               round,
+		Phase:               "D_restore_monitor",
+		ConfigSHA256:        hashD,
+		RuntimeConfigSHA256: snapD.Server.ConfigSHA256,
+		CLIExitCode:         exitD,
+		CLIOutput:           strings.TrimSpace(outD),
+		PID:                 snapD.Server.PID,
+		Port:                port,
+		ConfigGeneration:    snapD.Server.ConfigGeneration,
+		ReloadFailedTotal:   snapD.Server.ReloadFailedTotal,
+		LastReloadOK:        snapD.Server.LastReloadOK,
+		EffectiveWAFMode:    snapD.WAF.Mode,
+		Timestamp:           time.Now().Format(time.RFC3339Nano),
 	})
 	verifyPhase("D_restore_monitor", snapD, http.StatusOK)
 
